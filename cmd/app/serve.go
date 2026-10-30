@@ -18,6 +18,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/users"
@@ -67,15 +68,17 @@ func runServe(args []string) error {
 
 	userSvc := users.NewService(userStore, cfg.DefaultQuota)
 	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL)
+	fileSvc := files.NewService(files.NewPostgresRepository(db), tx, store, cfg.MaxUploadBytes, log)
 
 	router := newRouter(routerDeps{
-		log:         log,
-		db:          db,
-		storage:     store,
-		issuer:      issuer,
-		authHandler: auth.NewHandler(authSvc),
-		userHandler: users.NewHandler(userSvc),
-		trustProxy:  cfg.TrustProxy,
+		log:          log,
+		db:           db,
+		storage:      store,
+		issuer:       issuer,
+		authHandler:  auth.NewHandler(authSvc),
+		userHandler:  users.NewHandler(userSvc),
+		filesHandler: files.NewHandler(fileSvc, cfg.MaxUploadBytes),
+		trustProxy:   cfg.TrustProxy,
 	})
 
 	srv := &http.Server{
@@ -121,13 +124,14 @@ func newLogger(cfg config.Config) *slog.Logger {
 }
 
 type routerDeps struct {
-	log         *slog.Logger
-	db          *sql.DB
-	storage     storage.Storage
-	issuer      *auth.TokenIssuer
-	authHandler *auth.Handler
-	userHandler *users.Handler
-	trustProxy  bool
+	log          *slog.Logger
+	db           *sql.DB
+	storage      storage.Storage
+	issuer       *auth.TokenIssuer
+	authHandler  *auth.Handler
+	userHandler  *users.Handler
+	filesHandler *files.Handler
+	trustProxy   bool
 }
 
 func newRouter(d routerDeps) http.Handler {
@@ -153,6 +157,13 @@ func newRouter(d routerDeps) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.issuer))
 			r.Get("/me", d.userHandler.Me)
+
+			r.Post("/files", d.filesHandler.Upload)
+			r.Get("/files", d.filesHandler.List)
+			r.Get("/files/{id}", d.filesHandler.Get)
+			r.Get("/files/{id}/content", d.filesHandler.Download)
+			r.Patch("/files/{id}", d.filesHandler.Update)
+			r.Delete("/files/{id}", d.filesHandler.Delete)
 		})
 	})
 
