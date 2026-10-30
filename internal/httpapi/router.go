@@ -16,6 +16,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/users"
+	"github.com/yaretsuo/gocloudengine/internal/web"
 )
 
 // Deps is the complete HTTP surface. It is assembled by the composition root
@@ -29,6 +30,7 @@ type Deps struct {
 	UserHandler   *users.Handler
 	FilesHandler  *files.Handler
 	SharesHandler *shares.Handler
+	WebHandler    *web.Handler
 	TrustProxy    bool
 }
 
@@ -46,6 +48,14 @@ func NewRouter(d Deps) http.Handler {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	r.Get("/readyz", readyzHandler(d.DB, d.Storage))
+
+	// Server-rendered web UI. The main page itself is public; the client checks
+	// the token in localStorage and redirects to /login when absent. All data
+	// API calls under /api/v1 remain behind RequireAuth.
+	r.Get("/", d.WebHandler.Index)
+	r.Get("/login", d.WebHandler.Login)
+	r.Get("/settings/2fa", d.WebHandler.Setup)
+	r.Mount("/static", http.FileServer(http.FS(web.StaticFS)))
 
 	// Public share links: the opaque token is the capability, no auth header.
 	r.Get("/s/{token}", d.SharesHandler.PublicDownload)

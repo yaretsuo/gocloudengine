@@ -113,6 +113,17 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 	return user, nil
 }
 
+// Enabled reports whether the account has two-factor authentication turned on.
+// It backs the Web UI login form, which renders the TOTP field only for such
+// accounts.
+func (s *Service) Enabled(ctx context.Context, email string) (bool, error) {
+	user, err := s.users.ByEmail(ctx, email)
+	if err != nil {
+		return false, err
+	}
+	return user.OTPSecret != "", nil
+}
+
 // SetupTOTP verifies the credentials and persists a freshly generated TOTP
 // secret for the account. The enrollment challenge (secret + QR code) is
 // returned to the caller; the user must confirm the code via ConfirmTOTP before

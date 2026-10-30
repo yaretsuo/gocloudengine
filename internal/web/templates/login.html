@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Sign in — gocloudengine</title>
+	<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+	<main class="auth-page">
+		<form id="login-form" class="auth-card" method="post" action="/login">
+			<h1 class="auth-title">gocloudengine</h1>
+			<p class="auth-subtitle">Sign in to your files</p>
+
+			<label class="field">
+				<span class="field-label">Email</span>
+				<input class="input" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" required>
+			</label>
+
+			<label class="field">
+				<span class="field-label">Password</span>
+				<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
+			</label>
+
+			{{if .Enabled}}
+			<label class="field" id="totp-field">
+				<span class="field-label">Two-factor code</span>
+				<input class="input" type="text" name="totp_code" id="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code">
+			</label>
+			{{end}}
+
+			<div id="login-error" class="alert alert-error" hidden></div>
+
+			<button class="btn btn-primary btn-block" type="submit">Sign in</button>
+		</form>
+		<p class="auth-alt">No account yet? Ask your administrator or create one via the CLI.</p>
+	</main>
+
+	 <script src="/static/js/app.js"></script>
+</body>
+</html>

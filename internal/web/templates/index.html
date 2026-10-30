@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>gocloudengine</title>
+	<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+	<div id="app" class="app" hidden>
+		<header class="topbar">
+			<div class="topbar-inner">
+				<a class="brand" href="/">gocloudengine</a>
+				<button id="sign-out" class="btn btn-ghost" type="button">Sign out</button>
+			</div>
+		</header>
+
+		<main class="content">
+			<div class="toolbar">
+				<button id="new-folder" class="btn btn-secondary" type="button">New folder</button>
+				<button id="upload" class="btn btn-primary" type="button">Upload files</button>
+				<input id="file-input" type="file" multiple hidden>
+			</div>
+
+			<div id="drop-zone" class="drop-zone">
+				<div id="folder-section" class="section">
+					<h2 class="section-title">Folders</h2>
+					<div id="folder-list" class="list"></div>
+				</div>
+				<div id="file-section" class="section">
+					<h2 class="section-title">Files</h2>
+					<div id="file-list" class="list"></div>
+				</div>
+			</div>
+
+			<div id="status" class="status" hidden></div>
+		</main>
+	</div>
+
+	 <script src="/static/js/app.js"></script>
+</body>
+</html>

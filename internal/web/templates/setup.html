@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Two-factor setup — gocloudengine</title>
+	<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+	<main class="auth-page">
+		<form id="setup-form" class="auth-card" method="post" action="/settings/2fa">
+			<h1 class="auth-title">Two-factor authentication</h1>
+			<p class="auth-subtitle">Sign in with your credentials to start enrollment</p>
+
+			<label class="field">
+				<span class="field-label">Email</span>
+				<input class="input" type="email" name="email" id="email" autocomplete="username" required>
+			</label>
+
+			<label class="field">
+				<span class="field-label">Password</span>
+				<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
+			</label>
+
+			<div id="setup-error" class="alert alert-error" hidden></div>
+
+			<button class="btn btn-primary btn-block" type="submit">Start enrollment</button>
+		</form>
+
+		<div id="setup-step" hidden>
+			<div class="auth-card setup-step-card">
+				<h2 class="setup-heading">Scan this QR code</h2>
+				<div id="qr-container" class="qr-container"></div>
+				<p class="setup-secret">Secret: <code id="secret-value"></code></p>
+				<p class="auth-subtitle">or enter the key manually</p>
+				<p class="setup-otpauth"><code id="otpauth-url"></code></p>
+				<form id="setup-confirm" method="post" action="/settings/2fa/confirm">
+					<label class="field">
+						<span class="field-label">Two-factor code</span>
+						<input class="input" type="text" id="setup-code" inputmode="numeric" autocomplete="one-time-code" required>
+					</label>
+					<button class="btn btn-primary btn-block" type="submit">Verify and enable</button>
+				</form>
+				<div id="setup-success" class="alert" hidden>Two-factor authentication is now enabled.</div>
+			</div>
+		</div>
+	</main>
+
+	<script src="/static/js/app.js"></script>
+</body>
+</html>

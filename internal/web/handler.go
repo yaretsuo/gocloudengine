@@ -1,0 +1,83 @@
+// Package web implements the server-rendered HTML UI of gocloudengine. The
+// pages are plain html/template + vanilla JS assets embedded into the binary,
+// so a single distroless binary ships the whole UI. All data operations go
+// through the existing JSON API with the Bearer access token from localStorage.
+package web
+
+import (
+	"embed"
+	"html/template"
+	"net/http"
+	"strings"
+
+	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/auth"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
+)
+
+//go:embed templates
+var templatesFS embed.FS
+
+//go:embed static
+var StaticFS embed.FS
+
+var (
+	loginTmpl = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
+	setupTmpl = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
+	indexTmpl = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
+)
+
+// Handler serves the HTML pages of the web UI and the embedded static assets.
+type Handler struct {
+	auth *auth.Service
+}
+
+func NewHandler(authSvc *auth.Service) *Handler {
+	return &Handler{auth: authSvc}
+}
+
+// Static serves the embedded CSS/JS assets under /static/. The embed patterns
+// keep the "static/" prefix, so the request path maps directly onto the FS key.
+func (h *Handler) Static(w http.ResponseWriter, r *http.Request) {
+	http.FileServer(http.FS(StaticFS)).ServeHTTP(w, r)
+}
+
+// Login renders the sign-in page. The TOTP field is rendered for accounts with
+// two-factor authentication enabled; the email is prefilled from the query.
+func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	email := strings.TrimSpace(r.URL.Query().Get("email"))
+	enabled := false
+	if email != "" {
+		if ok, err := h.auth.Enabled(r.Context(), email); err == nil {
+			enabled = ok
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := loginTmpl.ExecuteTemplate(w, "login.html", loginData{Enabled: enabled, Email: email}); err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+	}
+}
+
+// Setup renders the two-factor enrollment page: the user enters credentials,
+// the client then requests the enrollment challenge and confirms the code.
+func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := setupTmpl.ExecuteTemplate(w, "setup.html", nil); err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+	}
+}
+
+// Index renders the main files page. The route is public: the page shell is
+// served without a token, and the client redirects to /login when localStorage
+// has no access token.
+func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := indexTmpl.ExecuteTemplate(w, "index.html", nil); err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+	}
+}
+
+type loginData struct {
+	Enabled bool
+	Email   string
+}

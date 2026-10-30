@@ -20,6 +20,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/users"
+	"github.com/yaretsuo/gocloudengine/internal/web"
 )
 
 func runServe(args []string) error {
@@ -80,6 +81,7 @@ func runServe(args []string) error {
 		UserHandler:   users.NewHandler(userSvc),
 		FilesHandler:  files.NewHandler(fileSvc, cfg.MaxUploadBytes),
 		SharesHandler: shares.NewHandler(shareSvc),
+		WebHandler:    web.NewHandler(authSvc),
 		TrustProxy:    cfg.TrustProxy,
 	})
 

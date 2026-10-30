@@ -28,6 +28,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/users"
+	"github.com/yaretsuo/gocloudengine/internal/web"
 )
 
 const (
@@ -88,12 +89,12 @@ func runIntegrationTests(m *testing.M) int {
 }
 
 type harness struct {
-	t       *testing.T
-	db      *sql.DB
-	store   *storage.Local
-	server  *httptest.Server
-	users   *users.Service
-	log     *slog.Logger
+	t      *testing.T
+	db     *sql.DB
+	store  *storage.Local
+	server *httptest.Server
+	users  *users.Service
+	log    *slog.Logger
 }
 
 func newHarness(t *testing.T) *harness {
@@ -123,6 +124,7 @@ func newHarness(t *testing.T) *harness {
 		UserHandler:   users.NewHandler(userSvc),
 		FilesHandler:  files.NewHandler(fileSvc, testMaxUpload),
 		SharesHandler: shares.NewHandler(shareSvc),
+		WebHandler:    web.NewHandler(authSvc),
 	})
 
 	server := httptest.NewServer(router)
