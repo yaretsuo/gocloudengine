@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
 
 type fakeStore struct {
@@ -82,6 +83,10 @@ func (s *fakeStorage) Put(context.Context, string, io.Reader) (int64, error) { r
 
 func (s *fakeStorage) Open(context.Context, string) (io.ReadSeekCloser, int64, error) {
 	return nil, 0, errors.New("not implemented")
+}
+
+func (s *fakeStorage) Stat(context.Context, string) (storage.ObjectInfo, error) {
+	return storage.ObjectInfo{}, storage.ErrNotFound
 }
 
 func (s *fakeStorage) Delete(_ context.Context, key string) error {

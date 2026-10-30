@@ -42,6 +42,12 @@ func TestLocalRoundTrip(t *testing.T) {
 	require.Equal(t, int64(len(payload)), info.Size())
 	require.Equal(t, os.FileMode(0o640), info.Mode().Perm())
 
+	obj, err := l.Stat(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, key, obj.Key)
+	require.Equal(t, int64(len(payload)), obj.Size)
+	require.False(t, obj.ModTime.IsZero())
+
 	rc, size, err := l.Open(ctx, key)
 	require.NoError(t, err)
 	require.Equal(t, int64(len(payload)), size)
@@ -61,9 +67,13 @@ func TestLocalRoundTrip(t *testing.T) {
 	require.NoError(t, l.Delete(ctx, key))
 	_, _, err = l.Open(ctx, key)
 	require.ErrorIs(t, err, storage.ErrNotFound)
+	_, err = l.Stat(ctx, key)
+	require.ErrorIs(t, err, storage.ErrNotFound)
 
 	// Deleting twice is idempotent.
 	require.NoError(t, l.Delete(ctx, key))
+	_, err = l.Stat(ctx, "../escape")
+	require.ErrorIs(t, err, storage.ErrInvalidKey)
 }
 
 func TestLocalPutIsAtomicOnReaderError(t *testing.T) {

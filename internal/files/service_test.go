@@ -322,6 +322,14 @@ func (s *fakeStorage) Open(_ context.Context, key string) (io.ReadSeekCloser, in
 	return memObject{bytes.NewReader(b)}, int64(len(b)), nil
 }
 
+func (s *fakeStorage) Stat(_ context.Context, key string) (storage.ObjectInfo, error) {
+	b, ok := s.objects[key]
+	if !ok {
+		return storage.ObjectInfo{}, storage.ErrNotFound
+	}
+	return storage.ObjectInfo{Key: key, Size: int64(len(b))}, nil
+}
+
 func (s *fakeStorage) Delete(_ context.Context, key string) error {
 	delete(s.objects, key)
 	s.deletes = append(s.deletes, key)

@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -15,6 +16,15 @@ import (
 type FileRef struct {
 	ID         uuid.UUID
 	StorageKey string
+}
+
+// FileRecord is the metadata compared against the storage backend by fsck.
+type FileRecord struct {
+	ID         uuid.UUID
+	StorageKey string
+	Size       int64
+	SHA256     []byte
+	DeletedAt  *time.Time
 }
 
 // Store is the maintenance SQL used by the janitor. Keeping these queries in a
@@ -42,6 +52,39 @@ func NewPostgresStore(db database.Querier) *PostgresStore {
 
 func (s *PostgresStore) WithTx(q database.Querier) Store {
 	return &PostgresStore{db: q}
+}
+
+func (s *PostgresStore) AllFiles(ctx context.Context) ([]FileRecord, error) {
+	const query = `
+		SELECT id, storage_key, size, sha256, deleted_at
+		FROM files
+		ORDER BY id`
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("select all files: %w", err)
+	}
+	defer rows.Close()
+
+	records := make([]FileRecord, 0)
+	for rows.Next() {
+		var (
+			rec       FileRecord
+			deletedAt sql.NullTime
+		)
+		if err := rows.Scan(&rec.ID, &rec.StorageKey, &rec.Size, &rec.SHA256, &deletedAt); err != nil {
+			return nil, fmt.Errorf("scan file record: %w", err)
+		}
+		if deletedAt.Valid {
+			t := deletedAt.Time
+			rec.DeletedAt = &t
+		}
+		records = append(records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("select all files: %w", err)
+	}
+	return records, nil
 }
 
 func (s *PostgresStore) ExpiredFiles(ctx context.Context, cutoff time.Time, limit int) ([]FileRef, error) {

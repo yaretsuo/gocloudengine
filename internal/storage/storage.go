@@ -16,6 +16,13 @@ var (
 	ErrInvalidKey = errors.New("invalid storage key")
 )
 
+// ObjectInfo describes a stored object without opening it.
+type ObjectInfo struct {
+	Key     string
+	Size    int64
+	ModTime time.Time
+}
+
 // Storage stores immutable byte blobs addressed by an opaque, server-generated
 // key. Implementations must never interpret the key as a user-supplied path.
 type Storage interface {
@@ -24,6 +31,8 @@ type Storage interface {
 	Put(ctx context.Context, key string, r io.Reader) (written int64, err error)
 	// Open returns a seekable reader and the object size.
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error)
+	// Stat returns object metadata without opening the content.
+	Stat(ctx context.Context, key string) (ObjectInfo, error)
 	// Delete removes an object. Deleting a missing object is not an error.
 	Delete(ctx context.Context, key string) error
 	// Walk visits every stored object with its size.

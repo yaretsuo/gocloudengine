@@ -112,6 +112,26 @@ func (l *Local) Open(ctx context.Context, key string) (io.ReadSeekCloser, int64,
 	return f, info.Size(), nil
 }
 
+func (l *Local) Stat(ctx context.Context, key string) (ObjectInfo, error) {
+	if err := ValidateKey(key); err != nil {
+		return ObjectInfo{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ObjectInfo{}, err
+	}
+	info, err := l.root.Stat(filepath.FromSlash(key))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ObjectInfo{}, ErrNotFound
+		}
+		return ObjectInfo{}, fmt.Errorf("stat object: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return ObjectInfo{}, ErrNotFound
+	}
+	return ObjectInfo{Key: key, Size: info.Size(), ModTime: info.ModTime()}, nil
+}
+
 func (l *Local) Delete(ctx context.Context, key string) error {
 	if err := ValidateKey(key); err != nil {
 		return err

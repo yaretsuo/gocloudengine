@@ -24,6 +24,7 @@ Usage:
   app serve [flags]                 start the HTTP server
   app migrate <up|down|reset|version>  manage database migrations
   app user create --email x --password y [--quota-bytes N]
+  app fsck [--delete-orphans] [--grace=1h]  check metadata vs storage
   app healthcheck                   probe the local /healthz endpoint
   app version                       print the build version
 
@@ -52,6 +53,8 @@ func run(args []string) error {
 		return runMigrate(args[1:])
 	case "user":
 		return runUser(args[1:])
+	case "fsck":
+		return runFsck(args[1:])
 	case "healthcheck":
 		return runHealthcheck(args[1:])
 	case "version":

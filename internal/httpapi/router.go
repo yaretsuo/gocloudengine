@@ -1,0 +1,112 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/auth"
+	"github.com/yaretsuo/gocloudengine/internal/files"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/shares"
+	"github.com/yaretsuo/gocloudengine/internal/storage"
+	"github.com/yaretsuo/gocloudengine/internal/users"
+)
+
+// Deps is the complete HTTP surface. It is assembled by the composition root
+// and by integration tests, so the production routes are exercised verbatim.
+type Deps struct {
+	Log           *slog.Logger
+	DB            *sql.DB
+	Storage       storage.Storage
+	Issuer        *auth.TokenIssuer
+	AuthHandler   *auth.Handler
+	UserHandler   *users.Handler
+	FilesHandler  *files.Handler
+	SharesHandler *shares.Handler
+	TrustProxy    bool
+}
+
+func NewRouter(d Deps) http.Handler {
+	r := chi.NewRouter()
+	r.Use(
+		httpx.RequestID,
+		httpx.RealIP(d.TrustProxy),
+		httpx.RequestLogger(d.Log),
+		httpx.Recoverer,
+		httpx.SecurityHeaders,
+	)
+
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	r.Get("/readyz", readyzHandler(d.DB, d.Storage))
+
+	// Public share links: the opaque token is the capability, no auth header.
+	r.Get("/s/{token}", d.SharesHandler.PublicDownload)
+	r.Head("/s/{token}", d.SharesHandler.PublicDownload)
+
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Post("/auth/login", d.AuthHandler.Login)
+		r.Post("/auth/refresh", d.AuthHandler.Refresh)
+		r.Post("/auth/logout", d.AuthHandler.Logout)
+
+		r.Group(func(r chi.Router) {
+			r.Use(httpx.RequireAuth(d.Issuer))
+			r.Get("/me", d.UserHandler.Me)
+
+			r.Post("/files", d.FilesHandler.Upload)
+			r.Get("/files", d.FilesHandler.List)
+			r.Get("/files/{id}", d.FilesHandler.Get)
+			r.Get("/files/{id}/content", d.FilesHandler.Download)
+			r.Patch("/files/{id}", d.FilesHandler.Update)
+			r.Delete("/files/{id}", d.FilesHandler.Delete)
+
+			r.Post("/files/{id}/shares", d.SharesHandler.Create)
+			r.Delete("/shares/{id}", d.SharesHandler.Revoke)
+
+			r.Post("/folders", d.FilesHandler.CreateFolder)
+			r.Get("/folders", d.FilesHandler.ListFolders)
+			r.Get("/folders/{id}", d.FilesHandler.GetFolder)
+			r.Patch("/folders/{id}", d.FilesHandler.UpdateFolder)
+			r.Delete("/folders/{id}", d.FilesHandler.DeleteFolder)
+		})
+	})
+
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, apperr.NotFound("resource not found"))
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, apperr.New(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"))
+	})
+
+	return r
+}
+
+func readyzHandler(db *sql.DB, store storage.Storage) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+
+		if err := db.PingContext(ctx); err != nil {
+			httpx.LoggerFrom(r.Context()).Warn("readiness: database unavailable", "error", err)
+			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status": "unavailable", "reason": "database",
+			})
+			return
+		}
+		if err := store.Health(ctx); err != nil {
+			httpx.LoggerFrom(r.Context()).Warn("readiness: storage unavailable", "error", err)
+			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status": "unavailable", "reason": "storage",
+			})
+			return
+		}
+		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+}
