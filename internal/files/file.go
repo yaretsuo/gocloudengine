@@ -30,6 +30,16 @@ type Download struct {
 	Size int64
 }
 
+// Folder is a node of the owner's folder tree.
+type Folder struct {
+	ID        uuid.UUID
+	OwnerID   uuid.UUID
+	ParentID  *uuid.UUID
+	Name      string
+	CreatedAt time.Time
+	DeletedAt *time.Time
+}
+
 // Page is a keyset-paginated list of files.
 type Page struct {
 	Items      []File

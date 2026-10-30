@@ -178,6 +178,15 @@ func (s *Service) List(ctx context.Context, ownerID uuid.UUID, folderID *uuid.UU
 	if limit > MaxPageSize {
 		return Page{}, apperr.Validation(fmt.Sprintf("limit must be at most %d", MaxPageSize))
 	}
+	if folderID != nil {
+		owned, err := s.repo.FolderOwned(ctx, ownerID, *folderID)
+		if err != nil {
+			return Page{}, err
+		}
+		if !owned {
+			return Page{}, apperr.NotFound("folder not found")
+		}
+	}
 
 	var after *Cursor
 	if rawCursor != "" {

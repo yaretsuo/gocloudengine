@@ -164,6 +164,12 @@ func newRouter(d routerDeps) http.Handler {
 			r.Get("/files/{id}/content", d.filesHandler.Download)
 			r.Patch("/files/{id}", d.filesHandler.Update)
 			r.Delete("/files/{id}", d.filesHandler.Delete)
+
+			r.Post("/folders", d.filesHandler.CreateFolder)
+			r.Get("/folders", d.filesHandler.ListFolders)
+			r.Get("/folders/{id}", d.filesHandler.GetFolder)
+			r.Patch("/folders/{id}", d.filesHandler.UpdateFolder)
+			r.Delete("/folders/{id}", d.filesHandler.DeleteFolder)
 		})
 	})
 

@@ -1,0 +1,148 @@
+package files
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
+)
+
+type folderResponse struct {
+	ID        uuid.UUID  `json:"id"`
+	ParentID  *uuid.UUID `json:"parent_id"`
+	Name      string     `json:"name"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type folderListResponse struct {
+	Items []folderResponse `json:"items"`
+}
+
+type createFolderRequest struct {
+	Name     string       `json:"name"`
+	ParentID nullableUUID `json:"parent_id"`
+}
+
+type updateFolderRequest struct {
+	Name     *string      `json:"name"`
+	ParentID nullableUUID `json:"parent_id"`
+}
+
+func (h *Handler) CreateFolder(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	var req createFolderRequest
+	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	folder, err := h.svc.CreateFolder(ctx, ownerID, req.Name, req.ParentID.Value)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, newFolderResponse(folder))
+}
+
+func (h *Handler) ListFolders(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	parentID, err := uuidQueryParam(r, "parent_id")
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	folders, err := h.svc.ListFolders(ctx, ownerID, parentID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	items := make([]folderResponse, 0, len(folders))
+	for _, f := range folders {
+		items = append(items, newFolderResponse(f))
+	}
+	httpx.JSON(w, http.StatusOK, folderListResponse{Items: items})
+}
+
+func (h *Handler) GetFolder(w http.ResponseWriter, r *http.Request) {
+	ownerID, id, ok := h.ownerAndID(w, r, "folder")
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	folder, err := h.svc.GetFolder(ctx, ownerID, id)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, newFolderResponse(folder))
+}
+
+func (h *Handler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
+	ownerID, id, ok := h.ownerAndID(w, r, "folder")
+	if !ok {
+		return
+	}
+	var req updateFolderRequest
+	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Name == nil && !req.ParentID.Set {
+		httpx.WriteError(w, r, apperr.Validation("nothing to update"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	folder, err := h.svc.UpdateFolder(ctx, ownerID, id, FolderUpdate{
+		Name:       req.Name,
+		MoveParent: req.ParentID.Set,
+		ParentID:   req.ParentID.Value,
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, newFolderResponse(folder))
+}
+
+func (h *Handler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
+	ownerID, id, ok := h.ownerAndID(w, r, "folder")
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	if err := h.svc.DeleteFolder(ctx, ownerID, id); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.NoContent(w)
+}
+
+func newFolderResponse(f Folder) folderResponse {
+	return folderResponse{
+		ID:        f.ID,
+		ParentID:  f.ParentID,
+		Name:      f.Name,
+		CreatedAt: f.CreatedAt,
+	}
+}

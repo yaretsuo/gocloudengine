@@ -22,21 +22,47 @@ import (
 
 type fakeRepo struct {
 	files     map[uuid.UUID]File
-	folders   map[uuid.UUID]uuid.UUID // folder -> owner
+	folders   map[uuid.UUID]Folder
 	quotas    map[uuid.UUID]int64
 	used      map[uuid.UUID]int64
 	createErr error
+	folderErr error
 	now       time.Time
 }
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
 		files:   map[uuid.UUID]File{},
-		folders: map[uuid.UUID]uuid.UUID{},
+		folders: map[uuid.UUID]Folder{},
 		quotas:  map[uuid.UUID]int64{},
 		used:    map[uuid.UUID]int64{},
 		now:     time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
 	}
+}
+
+// addFolder inserts an active folder directly, bypassing the service.
+func (r *fakeRepo) addFolder(ownerID uuid.UUID, name string, parentID *uuid.UUID) Folder {
+	f := Folder{
+		ID:        uuid.New(),
+		OwnerID:   ownerID,
+		ParentID:  parentID,
+		Name:      name,
+		CreatedAt: r.now,
+	}
+	r.folders[f.ID] = f
+	return f
+}
+
+func (r *fakeRepo) folderNameTaken(ownerID uuid.UUID, parentID *uuid.UUID, name string, exclude uuid.UUID) bool {
+	for _, f := range r.folders {
+		if f.ID == exclude || f.OwnerID != ownerID || f.DeletedAt != nil || !sameFolder(f.ParentID, parentID) {
+			continue
+		}
+		if strings.EqualFold(f.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *fakeRepo) WithTx(database.Querier) Repository { return r }
@@ -134,7 +160,130 @@ func (r *fakeRepo) UsedBytes(_ context.Context, ownerID uuid.UUID) (int64, error
 }
 
 func (r *fakeRepo) FolderOwned(_ context.Context, ownerID, folderID uuid.UUID) (bool, error) {
-	return r.folders[folderID] == ownerID, nil
+	f, ok := r.folders[folderID]
+	return ok && f.OwnerID == ownerID && f.DeletedAt == nil, nil
+}
+
+func (r *fakeRepo) LockOwner(_ context.Context, _ uuid.UUID) error { return nil }
+
+func (r *fakeRepo) CreateFolder(_ context.Context, f Folder) (Folder, error) {
+	if r.folderErr != nil {
+		return Folder{}, r.folderErr
+	}
+	if r.folderNameTaken(f.OwnerID, f.ParentID, f.Name, uuid.Nil) {
+		return Folder{}, apperr.Conflict("folder with this name already exists")
+	}
+	f.ID = uuid.New()
+	if f.CreatedAt.IsZero() {
+		f.CreatedAt = r.now
+	}
+	r.folders[f.ID] = f
+	return f, nil
+}
+
+func (r *fakeRepo) FolderByID(_ context.Context, ownerID, id uuid.UUID) (Folder, error) {
+	f, ok := r.folders[id]
+	if !ok || f.OwnerID != ownerID || f.DeletedAt != nil {
+		return Folder{}, apperr.NotFound("folder not found")
+	}
+	return f, nil
+}
+
+func (r *fakeRepo) ListFolders(_ context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error) {
+	items := make([]Folder, 0)
+	for _, f := range r.folders {
+		if f.OwnerID != ownerID || f.DeletedAt != nil || !sameFolder(f.ParentID, parentID) {
+			continue
+		}
+		items = append(items, f)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		a, b := strings.ToLower(items[i].Name), strings.ToLower(items[j].Name)
+		if a == b {
+			return items[i].ID.String() < items[j].ID.String()
+		}
+		return a < b
+	})
+	return items, nil
+}
+
+func (r *fakeRepo) RenameFolder(_ context.Context, ownerID, id uuid.UUID, name string) (Folder, error) {
+	f, err := r.FolderByID(context.Background(), ownerID, id)
+	if err != nil {
+		return Folder{}, err
+	}
+	if r.folderNameTaken(ownerID, f.ParentID, name, id) {
+		return Folder{}, apperr.Conflict("folder with this name already exists")
+	}
+	f.Name = name
+	r.folders[id] = f
+	return f, nil
+}
+
+func (r *fakeRepo) MoveFolder(_ context.Context, ownerID, id uuid.UUID, parentID *uuid.UUID) (Folder, error) {
+	f, err := r.FolderByID(context.Background(), ownerID, id)
+	if err != nil {
+		return Folder{}, err
+	}
+	if r.folderNameTaken(ownerID, parentID, f.Name, id) {
+		return Folder{}, apperr.Conflict("folder with this name already exists")
+	}
+	f.ParentID = parentID
+	r.folders[id] = f
+	return f, nil
+}
+
+func (r *fakeRepo) IsFolderDescendant(_ context.Context, ownerID, ancestorID, candidateID uuid.UUID) (bool, error) {
+	current := candidateID
+	for range len(r.folders) + 1 {
+		if current == ancestorID {
+			return true, nil
+		}
+		f, ok := r.folders[current]
+		if !ok || f.OwnerID != ownerID || f.DeletedAt != nil || f.ParentID == nil {
+			return false, nil
+		}
+		current = *f.ParentID
+	}
+	return false, nil
+}
+
+func (r *fakeRepo) SoftDeleteFolderTree(_ context.Context, ownerID, id uuid.UUID, at time.Time) (int64, int64, error) {
+	subtree := map[uuid.UUID]bool{}
+	queue := []uuid.UUID{id}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		f, ok := r.folders[current]
+		if !ok || f.OwnerID != ownerID || f.DeletedAt != nil {
+			continue
+		}
+		subtree[current] = true
+		for _, child := range r.folders {
+			if child.OwnerID == ownerID && child.DeletedAt == nil && child.ParentID != nil && *child.ParentID == current {
+				queue = append(queue, child.ID)
+			}
+		}
+	}
+	if len(subtree) == 0 {
+		return 0, 0, nil
+	}
+	for folderID := range subtree {
+		f := r.folders[folderID]
+		deletedAt := at
+		f.DeletedAt = &deletedAt
+		r.folders[folderID] = f
+	}
+	var files int64
+	for fileID, file := range r.files {
+		if file.OwnerID == ownerID && file.DeletedAt == nil && file.FolderID != nil && subtree[*file.FolderID] {
+			deletedAt := at
+			file.DeletedAt = &deletedAt
+			r.files[fileID] = file
+			files++
+		}
+	}
+	return int64(len(subtree)), files, nil
 }
 
 type memObject struct{ *bytes.Reader }
@@ -313,8 +462,7 @@ func TestUploadRollsBackObjectWhenDBFails(t *testing.T) {
 
 func TestUploadRejectsForeignFolder(t *testing.T) {
 	svc, repo, store := newTestService(t, 1<<20, 1<<20)
-	foreign := uuid.New()
-	repo.folders[foreign] = uuid.New() // another owner
+	foreign := repo.addFolder(uuid.New(), "foreign", nil).ID // another owner
 
 	_, err := svc.Upload(context.Background(), UploadInput{
 		OwnerID:  testOwner(),
@@ -328,8 +476,7 @@ func TestUploadRejectsForeignFolder(t *testing.T) {
 
 func TestUploadIntoOwnedFolder(t *testing.T) {
 	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
-	folder := uuid.New()
-	repo.folders[folder] = testOwner()
+	folder := repo.addFolder(testOwner(), "docs", nil).ID
 
 	f, err := svc.Upload(context.Background(), UploadInput{
 		OwnerID:  testOwner(),
@@ -447,7 +594,7 @@ func TestListPagination(t *testing.T) {
 
 func TestListFiltersByFolderAndOwner(t *testing.T) {
 	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
-	folder := uuid.New()
+	folder := repo.addFolder(testOwner(), "in-folder-dir", nil).ID
 	_, err := repo.CreateFile(context.Background(), File{OwnerID: testOwner(), Name: "root"})
 	require.NoError(t, err)
 	_, err = repo.CreateFile(context.Background(), File{OwnerID: testOwner(), Name: "in-folder", FolderID: &folder})
@@ -466,6 +613,14 @@ func TestListFiltersByFolderAndOwner(t *testing.T) {
 	require.Equal(t, "in-folder", inFolder.Items[0].Name)
 }
 
+func TestListRejectsForeignFolder(t *testing.T) {
+	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
+	foreign := repo.addFolder(uuid.New(), "foreign", nil).ID
+
+	_, err := svc.List(context.Background(), testOwner(), &foreign, 10, "")
+	requireAppError(t, err, 404, "not_found")
+}
+
 func TestListRejectsBadCursorAndLimit(t *testing.T) {
 	svc, _, _ := newTestService(t, 1<<20, 1<<20)
 
@@ -478,8 +633,7 @@ func TestListRejectsBadCursorAndLimit(t *testing.T) {
 
 func TestUpdateRenameAndMove(t *testing.T) {
 	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
-	folder := uuid.New()
-	repo.folders[folder] = testOwner()
+	folder := repo.addFolder(testOwner(), "docs", nil).ID
 	f, err := repo.CreateFile(context.Background(), File{OwnerID: testOwner(), Name: "old.txt"})
 	require.NoError(t, err)
 
@@ -500,8 +654,7 @@ func TestUpdateRenameAndMove(t *testing.T) {
 
 func TestUpdateRejectsForeignFolder(t *testing.T) {
 	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
-	foreign := uuid.New()
-	repo.folders[foreign] = uuid.New()
+	foreign := repo.addFolder(uuid.New(), "foreign", nil).ID
 	f, err := repo.CreateFile(context.Background(), File{OwnerID: testOwner(), Name: "a.txt"})
 	require.NoError(t, err)
 

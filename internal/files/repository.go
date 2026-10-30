@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
@@ -25,13 +26,30 @@ type Repository interface {
 	MoveFile(ctx context.Context, ownerID, id uuid.UUID, folderID *uuid.UUID) (File, error)
 	SoftDeleteFile(ctx context.Context, ownerID, id uuid.UUID, at time.Time) (File, error)
 
+	CreateFolder(ctx context.Context, f Folder) (Folder, error)
+	FolderByID(ctx context.Context, ownerID, id uuid.UUID) (Folder, error)
+	ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error)
+	RenameFolder(ctx context.Context, ownerID, id uuid.UUID, name string) (Folder, error)
+	MoveFolder(ctx context.Context, ownerID, id uuid.UUID, parentID *uuid.UUID) (Folder, error)
+	IsFolderDescendant(ctx context.Context, ownerID, ancestorID, candidateID uuid.UUID) (bool, error)
+	SoftDeleteFolderTree(ctx context.Context, ownerID, id uuid.UUID, at time.Time) (folders, files int64, err error)
+
 	QuotaUsage(ctx context.Context, ownerID uuid.UUID) (quota, used int64, err error)
+	LockOwner(ctx context.Context, ownerID uuid.UUID) error
 	LockUserQuota(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	UsedBytes(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	FolderOwned(ctx context.Context, ownerID, folderID uuid.UUID) (bool, error)
 }
 
-const fileColumns = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at`
+const (
+	fileColumns   = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at`
+	folderColumns = `id, owner_id, parent_id, name, created_at, deleted_at`
+
+	// MaxFolderChildren bounds a single folder listing. One extra row is fetched
+	// so the service can tell "exactly at the cap" from "over the cap".
+	MaxFolderChildren = 1000
+	folderListLimit   = MaxFolderChildren + 1
+)
 
 type PostgresRepository struct {
 	db database.Querier
@@ -176,6 +194,140 @@ func (r *PostgresRepository) FolderOwned(ctx context.Context, ownerID, folderID 
 	return owned, nil
 }
 
+func (r *PostgresRepository) CreateFolder(ctx context.Context, f Folder) (Folder, error) {
+	query := `INSERT INTO folders (owner_id, parent_id, name)
+		VALUES ($1, $2, $3)
+		RETURNING ` + folderColumns
+	folder, err := scanFolder(r.db.QueryRowContext(ctx, query, f.OwnerID, nullUUID(f.ParentID), f.Name))
+	if err != nil {
+		return Folder{}, mapFolderConflict(err)
+	}
+	return folder, nil
+}
+
+func (r *PostgresRepository) FolderByID(ctx context.Context, ownerID, id uuid.UUID) (Folder, error) {
+	query := `SELECT ` + folderColumns + ` FROM folders
+		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL`
+	return scanFolder(r.db.QueryRowContext(ctx, query, ownerID, id))
+}
+
+func (r *PostgresRepository) ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error) {
+	query := `SELECT ` + folderColumns + ` FROM folders
+		WHERE owner_id = $1
+		  AND deleted_at IS NULL
+		  AND parent_id IS NOT DISTINCT FROM $2
+		ORDER BY lower(name), id
+		LIMIT $3`
+
+	rows, err := r.db.QueryContext(ctx, query, ownerID, nullUUID(parentID), folderListLimit)
+	if err != nil {
+		return nil, fmt.Errorf("list folders: %w", err)
+	}
+	defer rows.Close()
+
+	folders := make([]Folder, 0)
+	for rows.Next() {
+		f, err := scanFolder(rows)
+		if err != nil {
+			return nil, err
+		}
+		folders = append(folders, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list folders: %w", err)
+	}
+	return folders, nil
+}
+
+func (r *PostgresRepository) RenameFolder(ctx context.Context, ownerID, id uuid.UUID, name string) (Folder, error) {
+	query := `UPDATE folders SET name = $3
+		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
+		RETURNING ` + folderColumns
+	folder, err := scanFolder(r.db.QueryRowContext(ctx, query, ownerID, id, name))
+	if err != nil {
+		return Folder{}, mapFolderConflict(err)
+	}
+	return folder, nil
+}
+
+func (r *PostgresRepository) MoveFolder(ctx context.Context, ownerID, id uuid.UUID, parentID *uuid.UUID) (Folder, error) {
+	query := `UPDATE folders SET parent_id = $3
+		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
+		RETURNING ` + folderColumns
+	folder, err := scanFolder(r.db.QueryRowContext(ctx, query, ownerID, id, nullUUID(parentID)))
+	if err != nil {
+		return Folder{}, mapFolderConflict(err)
+	}
+	return folder, nil
+}
+
+// IsFolderDescendant reports whether candidateID is ancestorID itself or lives
+// anywhere below it. Used to reject moves that would create a cycle.
+func (r *PostgresRepository) IsFolderDescendant(ctx context.Context, ownerID, ancestorID, candidateID uuid.UUID) (bool, error) {
+	const query = `
+		WITH RECURSIVE descendants AS (
+			SELECT id FROM folders
+			WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
+			UNION ALL
+			SELECT f.id FROM folders f
+			JOIN descendants d ON f.parent_id = d.id
+			WHERE f.owner_id = $1 AND f.deleted_at IS NULL
+		)
+		SELECT EXISTS (SELECT 1 FROM descendants WHERE id = $3)`
+
+	var found bool
+	if err := r.db.QueryRowContext(ctx, query, ownerID, ancestorID, candidateID).Scan(&found); err != nil {
+		return false, fmt.Errorf("check folder descendants: %w", err)
+	}
+	return found, nil
+}
+
+// SoftDeleteFolderTree marks the folder subtree and all its files as deleted.
+// Objects stay on disk for the retention janitor.
+func (r *PostgresRepository) SoftDeleteFolderTree(ctx context.Context, ownerID, id uuid.UUID, at time.Time) (int64, int64, error) {
+	const query = `
+		WITH RECURSIVE subtree AS (
+			SELECT id FROM folders
+			WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
+			UNION ALL
+			SELECT f.id FROM folders f
+			JOIN subtree s ON f.parent_id = s.id
+			WHERE f.owner_id = $1 AND f.deleted_at IS NULL
+		),
+		deleted_files AS (
+			UPDATE files SET deleted_at = $3
+			WHERE owner_id = $1 AND deleted_at IS NULL
+			  AND folder_id IN (SELECT id FROM subtree)
+			RETURNING 1
+		),
+		deleted_folders AS (
+			UPDATE folders SET deleted_at = $3
+			WHERE owner_id = $1 AND deleted_at IS NULL
+			  AND id IN (SELECT id FROM subtree)
+			RETURNING 1
+		)
+		SELECT (SELECT count(*) FROM deleted_folders), (SELECT count(*) FROM deleted_files)`
+
+	var folders, files int64
+	if err := r.db.QueryRowContext(ctx, query, ownerID, id, at).Scan(&folders, &files); err != nil {
+		return 0, 0, fmt.Errorf("soft delete folder tree: %w", err)
+	}
+	return folders, files, nil
+}
+
+func (r *PostgresRepository) LockOwner(ctx context.Context, ownerID uuid.UUID) error {
+	const query = `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`
+	var one int
+	err := r.db.QueryRowContext(ctx, query, ownerID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperr.NotFound("user not found")
+	}
+	if err != nil {
+		return fmt.Errorf("lock owner: %w", err)
+	}
+	return nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -205,6 +357,38 @@ func scanFile(row rowScanner) (File, error) {
 		f.DeletedAt = &t
 	}
 	return f, nil
+}
+
+func scanFolder(row rowScanner) (Folder, error) {
+	var (
+		f         Folder
+		parentID  uuid.NullUUID
+		deletedAt sql.NullTime
+	)
+	err := row.Scan(&f.ID, &f.OwnerID, &parentID, &f.Name, &f.CreatedAt, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Folder{}, apperr.NotFound("folder not found")
+	}
+	if err != nil {
+		return Folder{}, fmt.Errorf("scan folder: %w", err)
+	}
+	if parentID.Valid {
+		id := parentID.UUID
+		f.ParentID = &id
+	}
+	if deletedAt.Valid {
+		t := deletedAt.Time
+		f.DeletedAt = &t
+	}
+	return f, nil
+}
+
+func mapFolderConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return apperr.Conflict("folder with this name already exists")
+	}
+	return err
 }
 
 func nullUUID(id *uuid.UUID) uuid.NullUUID {

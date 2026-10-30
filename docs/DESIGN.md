@@ -384,7 +384,7 @@ POST   /api/v1/auth/logout          {refresh_token} -> 204 (idempotent)
 GET    /api/v1/me                   {id,email,quota_bytes,used_bytes}
 
 POST   /api/v1/folders              {name,parent_id?}
-GET    /api/v1/folders?parent_id=   list (array, capped)
+GET    /api/v1/folders?parent_id=   list (array, cap 1000 -> 409 beyond)
 PATCH  /api/v1/folders/{id}         {name?,parent_id?} (move + cycle check)
 DELETE /api/v1/folders/{id}         recursive soft delete
 

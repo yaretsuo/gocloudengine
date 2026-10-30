@@ -116,7 +116,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	ownerID, id, ok := h.ownerAndID(w, r)
+	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return
 	}
@@ -132,7 +132,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
-	ownerID, id, ok := h.ownerAndID(w, r)
+	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return
 	}
@@ -157,7 +157,7 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
-	ownerID, id, ok := h.ownerAndID(w, r)
+	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return
 	}
@@ -187,7 +187,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
-	ownerID, id, ok := h.ownerAndID(w, r)
+	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return
 	}
@@ -200,7 +200,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	httpx.NoContent(w)
 }
 
-func (h *Handler) ownerAndID(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, bool) {
+func (h *Handler) ownerAndID(w http.ResponseWriter, r *http.Request, kind string) (uuid.UUID, uuid.UUID, bool) {
 	ownerID, ok := httpx.UserID(r.Context())
 	if !ok {
 		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
@@ -208,7 +208,7 @@ func (h *Handler) ownerAndID(w http.ResponseWriter, r *http.Request) (uuid.UUID,
 	}
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, r, apperr.Validation("invalid file id"))
+		httpx.WriteError(w, r, apperr.Validation("invalid "+kind+" id"))
 		return uuid.Nil, uuid.Nil, false
 	}
 	return ownerID, id, true
@@ -299,13 +299,19 @@ func writeUploadError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func folderIDFromQuery(r *http.Request) (*uuid.UUID, error) {
-	raw := r.URL.Query().Get("folder_id")
+	return uuidQueryParam(r, "folder_id")
+}
+
+// uuidQueryParam parses an optional UUID query parameter. An empty value means
+// "not provided" and yields nil.
+func uuidQueryParam(r *http.Request, key string) (*uuid.UUID, error) {
+	raw := r.URL.Query().Get(key)
 	if raw == "" {
 		return nil, nil
 	}
 	id, err := uuid.Parse(raw)
 	if err != nil {
-		return nil, apperr.Validation("invalid folder_id")
+		return nil, apperr.Validation("invalid " + key)
 	}
 	return &id, nil
 }
