@@ -337,6 +337,8 @@ func (s *fakeStorage) Walk(_ context.Context, fn func(string, int64) error) erro
 	return nil
 }
 
+func (s *fakeStorage) CleanupTemp(context.Context, time.Time) (int64, error) { return 0, nil }
+
 func (s *fakeStorage) Health(context.Context) error { return nil }
 
 type fakeTransactor struct{ calls int }

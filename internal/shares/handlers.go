@@ -1,0 +1,124 @@
+package shares
+
+import (
+	"context"
+	"encoding/hex"
+	"mime"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
+)
+
+const metadataTimeout = 10 * time.Second
+
+type Handler struct {
+	svc *Service
+}
+
+func NewHandler(svc *Service) *Handler {
+	return &Handler{svc: svc}
+}
+
+type createRequest struct {
+	ExpiresInSeconds *int64 `json:"expires_in_seconds"`
+}
+
+type createResponse struct {
+	ID        uuid.UUID `json:"id"`
+	FileID    uuid.UUID `json:"file_id"`
+	Token     string    `json:"token"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	fileID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Validation("invalid file id"))
+		return
+	}
+
+	var req createRequest
+	if r.ContentLength != 0 {
+		if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	created, err := h.svc.Create(ctx, CreateInput{
+		OwnerID:          ownerID,
+		FileID:           fileID,
+		ExpiresInSeconds: req.ExpiresInSeconds,
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+
+	w.Header().Set("Location", "/api/v1/shares/"+created.Share.ID.String())
+	httpx.JSON(w, http.StatusCreated, createResponse{
+		ID:        created.Share.ID,
+		FileID:    created.Share.FileID,
+		Token:     created.Token,
+		URL:       created.URL,
+		ExpiresAt: created.Share.ExpiresAt,
+	})
+}
+
+func (h *Handler) Revoke(w http.ResponseWriter, r *http.Request) {
+	ownerID, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	shareID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Validation("invalid share id"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	defer cancel()
+	if err := h.svc.Revoke(ctx, ownerID, shareID); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.NoContent(w)
+}
+
+// PublicDownload is unauthenticated: the token is the only capability. Expiry is
+// enforced by the service/repository before any bytes are opened.
+func (h *Handler) PublicDownload(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	download, err := h.svc.Open(ctx, chi.URLParam(r, "token"))
+	cancel()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	defer download.Body.Close()
+
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": download.File.Name})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Type", download.File.MIME)
+	w.Header().Set("Content-Disposition", disposition)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-SHA256", hex.EncodeToString(download.File.SHA256))
+
+	http.ServeContent(w, r, download.File.Name, download.File.CreatedAt, download.Body)
+}

@@ -20,6 +20,8 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/maintenance"
+	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 )
@@ -69,16 +71,20 @@ func runServe(args []string) error {
 	userSvc := users.NewService(userStore, cfg.DefaultQuota)
 	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL)
 	fileSvc := files.NewService(files.NewPostgresRepository(db), tx, store, cfg.MaxUploadBytes, log)
+	shareSvc := shares.NewService(shares.NewPostgresRepository(db), fileSvc, cfg.PublicURL)
+	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
+	go maintenanceSvc.Run(ctx, cfg.JanitorInterval)
 
 	router := newRouter(routerDeps{
-		log:          log,
-		db:           db,
-		storage:      store,
-		issuer:       issuer,
-		authHandler:  auth.NewHandler(authSvc),
-		userHandler:  users.NewHandler(userSvc),
-		filesHandler: files.NewHandler(fileSvc, cfg.MaxUploadBytes),
-		trustProxy:   cfg.TrustProxy,
+		log:           log,
+		db:            db,
+		storage:       store,
+		issuer:        issuer,
+		authHandler:   auth.NewHandler(authSvc),
+		userHandler:   users.NewHandler(userSvc),
+		filesHandler:  files.NewHandler(fileSvc, cfg.MaxUploadBytes),
+		sharesHandler: shares.NewHandler(shareSvc),
+		trustProxy:    cfg.TrustProxy,
 	})
 
 	srv := &http.Server{
@@ -124,14 +130,15 @@ func newLogger(cfg config.Config) *slog.Logger {
 }
 
 type routerDeps struct {
-	log          *slog.Logger
-	db           *sql.DB
-	storage      storage.Storage
-	issuer       *auth.TokenIssuer
-	authHandler  *auth.Handler
-	userHandler  *users.Handler
-	filesHandler *files.Handler
-	trustProxy   bool
+	log           *slog.Logger
+	db            *sql.DB
+	storage       storage.Storage
+	issuer        *auth.TokenIssuer
+	authHandler   *auth.Handler
+	userHandler   *users.Handler
+	filesHandler  *files.Handler
+	sharesHandler *shares.Handler
+	trustProxy    bool
 }
 
 func newRouter(d routerDeps) http.Handler {
@@ -149,6 +156,10 @@ func newRouter(d routerDeps) http.Handler {
 	})
 	r.Get("/readyz", readyzHandler(d.db, d.storage))
 
+	// Public share links: the opaque token is the capability, no auth header.
+	r.Get("/s/{token}", d.sharesHandler.PublicDownload)
+	r.Head("/s/{token}", d.sharesHandler.PublicDownload)
+
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/login", d.authHandler.Login)
 		r.Post("/auth/refresh", d.authHandler.Refresh)
@@ -164,6 +175,9 @@ func newRouter(d routerDeps) http.Handler {
 			r.Get("/files/{id}/content", d.filesHandler.Download)
 			r.Patch("/files/{id}", d.filesHandler.Update)
 			r.Delete("/files/{id}", d.filesHandler.Delete)
+
+			r.Post("/files/{id}/shares", d.sharesHandler.Create)
+			r.Delete("/shares/{id}", d.sharesHandler.Revoke)
 
 			r.Post("/folders", d.filesHandler.CreateFolder)
 			r.Get("/folders", d.filesHandler.ListFolders)

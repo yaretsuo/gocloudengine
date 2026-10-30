@@ -103,9 +103,9 @@ func (s *PostgresTokenStore) RevokeFamily(ctx context.Context, familyID uuid.UUI
 }
 
 func (s *PostgresTokenStore) DeleteExpired(ctx context.Context, before time.Time) (int64, error) {
-	const query = `
-		DELETE FROM refresh_tokens
-		WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`
+	// Only delete tokens whose family lifetime is over. Revoked-but-unexpired
+	// rows are kept so reuse detection can still revoke the whole family.
+	const query = `DELETE FROM refresh_tokens WHERE expires_at < $1`
 	res, err := s.db.ExecContext(ctx, query, before)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired refresh tokens: %w", err)

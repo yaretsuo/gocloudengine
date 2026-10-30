@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -27,6 +28,8 @@ type Storage interface {
 	Delete(ctx context.Context, key string) error
 	// Walk visits every stored object with its size.
 	Walk(ctx context.Context, fn func(key string, size int64) error) error
+	// CleanupTemp removes abandoned staging files older than olderThan.
+	CleanupTemp(ctx context.Context, olderThan time.Time) (int64, error)
 	// Health verifies that the backend is usable.
 	Health(ctx context.Context) error
 }

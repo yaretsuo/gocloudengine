@@ -1,0 +1,216 @@
+package maintenance
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/yaretsuo/gocloudengine/internal/database"
+)
+
+type fakeStore struct {
+	files       []FileRef
+	folders     int64
+	folderCalls int
+	shares      int64
+	sharesErr   error
+	foldersErr  error
+}
+
+func (s *fakeStore) WithTx(database.Querier) Store { return s }
+
+func (s *fakeStore) ExpiredFiles(_ context.Context, _ time.Time, limit int) ([]FileRef, error) {
+	n := min(limit, len(s.files))
+	return append([]FileRef(nil), s.files[:n]...), nil
+}
+
+func (s *fakeStore) DeleteFile(_ context.Context, id uuid.UUID) error {
+	for i, f := range s.files {
+		if f.ID == id {
+			s.files = append(s.files[:i], s.files[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *fakeStore) DeleteEmptyFolders(_ context.Context, _ time.Time, limit int) (int64, error) {
+	s.folderCalls++
+	if s.foldersErr != nil {
+		return 0, s.foldersErr
+	}
+	n := min(int64(limit), s.folders)
+	s.folders -= n
+	return n, nil
+}
+
+func (s *fakeStore) DeleteExpiredShares(context.Context, time.Time) (int64, error) {
+	if s.sharesErr != nil {
+		return 0, s.sharesErr
+	}
+	return s.shares, nil
+}
+
+type fakeTokens struct {
+	deleted int64
+	err     error
+}
+
+func (t *fakeTokens) DeleteExpired(context.Context, time.Time) (int64, error) {
+	return t.deleted, t.err
+}
+
+type fakeStorage struct {
+	objects  map[string]bool
+	failKeys map[string]bool
+	deleted  []string
+	temp     int64
+	tempErr  error
+}
+
+func newFakeStorage() *fakeStorage {
+	return &fakeStorage{objects: map[string]bool{}, failKeys: map[string]bool{}}
+}
+
+func (s *fakeStorage) Put(context.Context, string, io.Reader) (int64, error) { return 0, nil }
+
+func (s *fakeStorage) Open(context.Context, string) (io.ReadSeekCloser, int64, error) {
+	return nil, 0, errors.New("not implemented")
+}
+
+func (s *fakeStorage) Delete(_ context.Context, key string) error {
+	if s.failKeys[key] {
+		return errors.New("disk failure")
+	}
+	delete(s.objects, key)
+	s.deleted = append(s.deleted, key)
+	return nil
+}
+
+func (s *fakeStorage) Walk(context.Context, func(string, int64) error) error { return nil }
+
+func (s *fakeStorage) CleanupTemp(context.Context, time.Time) (int64, error) {
+	return s.temp, s.tempErr
+}
+
+func (s *fakeStorage) Health(context.Context) error { return nil }
+
+func newTestJanitor(t *testing.T) (*Service, *fakeStore, *fakeStorage, *fakeTokens) {
+	t.Helper()
+	store := &fakeStore{}
+	blobs := newFakeStorage()
+	tokens := &fakeTokens{}
+	svc := New(store, &fakeTransactor{}, blobs, tokens, 7*24*time.Hour,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.now = func() time.Time { return time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC) }
+	return svc, store, blobs, tokens
+}
+
+type fakeTransactor struct{ calls int }
+
+func (t *fakeTransactor) WithTx(ctx context.Context, fn func(context.Context, database.Querier) error) error {
+	t.calls++
+	return fn(ctx, nil)
+}
+
+func addFiles(store *fakeStore, blobs *fakeStorage, n int) []FileRef {
+	files := make([]FileRef, 0, n)
+	for range n {
+		f := FileRef{ID: uuid.New(), StorageKey: uuid.NewString()}
+		files = append(files, f)
+		store.files = append(store.files, f)
+		blobs.objects[f.StorageKey] = true
+	}
+	return files
+}
+
+func TestRunOncePurgesFilesAndObjectsInBatches(t *testing.T) {
+	svc, store, blobs, _ := newTestJanitor(t)
+	svc.batch = 2
+	files := addFiles(store, blobs, 5)
+
+	stats, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(5), stats.Files)
+	require.Empty(t, store.files)
+	require.Empty(t, blobs.objects)
+	require.ElementsMatch(t, []string{files[0].StorageKey, files[1].StorageKey, files[2].StorageKey, files[3].StorageKey, files[4].StorageKey}, blobs.deleted)
+	require.Equal(t, 3, svc.tx.(*fakeTransactor).calls)
+}
+
+func TestRunOnceKeepsRowWhenObjectDeleteFails(t *testing.T) {
+	svc, store, blobs, _ := newTestJanitor(t)
+	svc.batch = 2
+	files := addFiles(store, blobs, 2)
+	blobs.failKeys[files[0].StorageKey] = true
+
+	stats, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(1), stats.Files)
+	require.Len(t, store.files, 1)
+	require.Equal(t, files[0].ID, store.files[0].ID)
+	require.Contains(t, blobs.objects, files[0].StorageKey, "unremoved object stays for the next run")
+}
+
+func TestRunOnceStopsWhenWholeBatchFails(t *testing.T) {
+	svc, store, blobs, _ := newTestJanitor(t)
+	svc.batch = 1
+	files := addFiles(store, blobs, 2)
+	for _, f := range files {
+		blobs.failKeys[f.StorageKey] = true
+	}
+
+	stats, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, stats.Files)
+	require.Len(t, store.files, 2)
+	require.Equal(t, 1, svc.tx.(*fakeTransactor).calls, "must not loop forever on a failing batch")
+}
+
+func TestRunOncePurgesFoldersBottomUpInBatches(t *testing.T) {
+	svc, store, _, _ := newTestJanitor(t)
+	svc.batch = 100
+	store.folders = 250
+
+	stats, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(250), stats.Folders)
+	require.Zero(t, store.folders)
+	require.Equal(t, 3, store.folderCalls)
+}
+
+func TestRunOnceRunsEveryCleanupStep(t *testing.T) {
+	svc, store, blobs, tokens := newTestJanitor(t)
+	addFiles(store, blobs, 1)
+	store.folders = 2
+	store.shares = 3
+	tokens.deleted = 4
+	blobs.temp = 5
+
+	stats, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, Stats{Files: 1, Folders: 2, Shares: 3, Tokens: 4, TempFiles: 5}, stats)
+	require.True(t, stats.Any())
+}
+
+func TestRunOnceContinuesAfterAStepFails(t *testing.T) {
+	svc, store, blobs, _ := newTestJanitor(t)
+	addFiles(store, blobs, 1)
+	store.sharesErr = errors.New("shares unavailable")
+	blobs.temp = 7
+
+	stats, err := svc.RunOnce(context.Background())
+	require.ErrorContains(t, err, "shares unavailable")
+	require.Equal(t, int64(1), stats.Files)
+	require.Equal(t, int64(7), stats.TempFiles)
+}
+
+func TestZeroStatsIsNotLoggedAsWork(t *testing.T) {
+	require.False(t, Stats{}.Any())
+}

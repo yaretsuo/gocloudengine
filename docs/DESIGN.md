@@ -159,7 +159,8 @@ foreign folder.
 - Janitor ticker (`JANITOR_INTERVAL`, 15m): hard-deletes expired soft-deleted files in
   batches (`FOR UPDATE SKIP LOCKED`), deleting the object first and the row second; a failed
   object delete leaves the row for the next run. Then removes empty soft-deleted folders
-  bottom-up, expired refresh-token families, and stale `tmp/` upload files.
+  bottom-up, expired refresh-token families, expired share rows, and stale `.tmp/` upload
+  files (older than 24h).
 - `app fsck` reports:
   - objects on disk with no DB row (orphans; `--delete-orphans --grace=1h` removes old ones),
   - DB rows whose object is missing (`missing`),
@@ -167,7 +168,20 @@ foreign folder.
   It never deletes metadata automatically. Missing objects make downloads return 500 and are
   visible in logs/metrics-friendly output.
 
-### 2.10 Timeouts, shutdown, logging
+### 2.10 Public shares
+
+- `POST /files/{id}/shares` verifies file ownership first; a foreign or deleted file yields 404
+  and no row. TTL defaults to 7 days, is capped at 90 days, and is requested with
+  `expires_in_seconds`.
+- Token: 32 bytes from `crypto/rand`, base64url. The database stores only `sha256(token)`;
+  the raw token and full URL are returned exactly once.
+- Public `GET /s/{token}` resolves the token with `expires_at > now` and joins `files` with
+  `deleted_at IS NULL`, then opens the object through the files service. Unknown, expired,
+  revoked and deleted-file links are all 404 and support Range via `http.ServeContent`.
+- Revoke is a row delete scoped through `shares.file_id -> files.owner_id`; a foreign share
+  id is 404. Expired share rows are removed by the janitor.
+
+### 2.11 Timeouts, shutdown, logging
 
 - `http.Server`: `ReadHeaderTimeout=10s`, `IdleTimeout=60s`, no `WriteTimeout` (would kill
   large downloads). DB-only handlers wrap `r.Context()` with a short timeout (5–10s).
@@ -208,16 +222,18 @@ gocloudengine/
 │   │   └── pagination_test.go
 │   ├── shares/
 │   │   ├── share.go
+│   │   ├── token.go         # 32-byte tokens, SHA-256 at rest
 │   │   ├── repository.go
 │   │   ├── service.go
 │   │   ├── handlers.go      # owner API + public /s/{token}
 │   │   └── service_test.go
 │   ├── storage/
 │   │   ├── storage.go       # Storage port, Object, key gen/validation
-│   │   ├── local.go         # atomic Put, os.Root, fsync, Walk
+│   │   ├── local.go         # atomic Put, os.Root, fsync, Walk, temp cleanup
 │   │   └── local_test.go
 │   ├── maintenance/
 │   │   ├── janitor.go
+│   │   ├── janitor_test.go
 │   │   ├── fsck.go
 │   │   └── fsck_test.go
 │   ├── httpx/
@@ -395,7 +411,7 @@ GET    /api/v1/files/{id}/content   Range-capable stream
 PATCH  /api/v1/files/{id}           {name?,folder_id?}
 DELETE /api/v1/files/{id}           soft delete
 
-POST   /api/v1/files/{id}/shares    {expires_in_seconds?} -> {token,url,expires_at}
+POST   /api/v1/files/{id}/shares    {expires_in_seconds?} -> {id,file_id,token,url,expires_at}
 DELETE /api/v1/shares/{id}          revoke
 
 GET    /s/{token}                   public download (Range, expiry checked, no auth)

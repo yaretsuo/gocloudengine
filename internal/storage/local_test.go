@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -102,6 +103,29 @@ func TestLocalWalkSkipsTempFiles(t *testing.T) {
 	var count int
 	require.NoError(t, l.Walk(ctx, func(string, int64) error { count++; return nil }))
 	require.Zero(t, count)
+}
+
+func TestLocalCleanupTempRemovesOnlyStaleFiles(t *testing.T) {
+	ctx := context.Background()
+	l, root := newLocal(t)
+	tmp := filepath.Join(root, "objects", ".tmp")
+
+	old := filepath.Join(tmp, "old-upload")
+	fresh := filepath.Join(tmp, "fresh-upload")
+	require.NoError(t, os.WriteFile(old, []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(fresh, []byte("fresh"), 0o600))
+
+	past := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(old, past, past))
+
+	removed, err := l.CleanupTemp(ctx, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), removed)
+
+	_, err = os.Stat(old)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(fresh)
+	require.NoError(t, err)
 }
 
 func TestLocalRejectsTraversalKeys(t *testing.T) {

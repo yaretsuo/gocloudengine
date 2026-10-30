@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -157,6 +158,47 @@ func (l *Local) Walk(ctx context.Context, fn func(key string, size int64) error)
 		return fmt.Errorf("walk storage: %w", err)
 	}
 	return nil
+}
+
+func (l *Local) CleanupTemp(ctx context.Context, olderThan time.Time) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	dir, err := l.root.Open(tempDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("open temp directory: %w", err)
+	}
+	defer dir.Close()
+
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, fmt.Errorf("read temp directory: %w", err)
+	}
+
+	var removed int64
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return removed, fmt.Errorf("stat temp file: %w", err)
+		}
+		if !info.ModTime().Before(olderThan) {
+			continue
+		}
+		if err := l.root.Remove(filepath.Join(tempDir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return removed, fmt.Errorf("remove temp file: %w", err)
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 func (l *Local) Health(ctx context.Context) error {
