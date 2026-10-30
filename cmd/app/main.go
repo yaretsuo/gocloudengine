@@ -1,0 +1,67 @@
+// Command app is the single binary for the gocloudengine server, migrations,
+// user provisioning and maintenance tasks.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+)
+
+// Version is set at build time via -ldflags.
+var Version = "dev"
+
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	return fs
+}
+
+const usage = `gocloudengine
+
+Usage:
+  app serve [flags]                 start the HTTP server
+  app migrate <up|down|reset|version>  manage database migrations
+  app user create --email x --password y [--quota-bytes N]
+  app healthcheck                   probe the local /healthz endpoint
+  app version                       print the build version
+
+Environment is documented in .env.example.
+`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return errors.New("command is required")
+	}
+	switch args[0] {
+	case "serve":
+		return runServe(args[1:])
+	case "migrate":
+		return runMigrate(args[1:])
+	case "user":
+		return runUser(args[1:])
+	case "healthcheck":
+		return runHealthcheck(args[1:])
+	case "version":
+		fmt.Println(Version)
+		return nil
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
