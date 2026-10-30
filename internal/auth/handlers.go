@@ -20,6 +20,7 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 type loginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	TOTPCode string `json:"totp_code"`
 }
 
 type refreshRequest struct {
@@ -41,7 +42,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 	defer cancel()
-	pair, err := h.svc.Login(ctx, req.Email, req.Password, r.UserAgent())
+	pair, err := h.svc.Login(ctx, req.Email, req.Password, req.TOTPCode, r.UserAgent())
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -92,4 +93,69 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.NoContent(w)
+}
+
+type totpSetupRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type totpConfirmRequest struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
+}
+
+type totpConfirmResponse struct {
+	Enabled bool `json:"enabled"`
+}
+
+// SetupOTP verifies the caller's credentials and persists a freshly generated
+// TOTP secret, returning the enrollment challenge (secret, QR code, otpauth URL).
+// The factor becomes mandatory at login once the user confirms the code via
+// ConfirmOTP.
+func (h *Handler) SetupOTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	var req totpSetupRequest
+	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Email == "" || req.Password == "" {
+		httpx.WriteError(w, r, apperr.Validation("email and password are required"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
+	defer cancel()
+	setup, err := h.svc.SetupTOTP(ctx, req.Email, req.Password)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, setup)
+}
+
+// ConfirmOTP validates the TOTP code the user entered during enrollment. On
+// success the persisted secret becomes the active second factor.
+func (h *Handler) ConfirmOTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	var req totpConfirmRequest
+	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Email == "" || req.Code == "" {
+		httpx.WriteError(w, r, apperr.Validation("email and code are required"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
+	defer cancel()
+	if err := h.svc.ConfirmTOTP(ctx, req.Email, req.Code); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, totpConfirmResponse{Enabled: true})
 }

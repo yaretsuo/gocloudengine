@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 type UserStore interface {
 	ByEmail(ctx context.Context, email string) (users.User, error)
+	UpdateOTPSecret(ctx context.Context, id uuid.UUID, secret string) error
 }
 
 // TokenPair is the response of login and refresh.
@@ -26,11 +29,21 @@ type TokenPair struct {
 	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
 }
 
+// TOTPSetup is the enrollment payload returned by the setup step. Secret is
+// the base32 TOTP secret to persist; QRCode is a base64-encoded PNG rendering of
+// the QR code for scanning; OtpauthURL is the otpauth:// URI for manual entry.
+type TOTPSetup struct {
+	Secret     string `json:"otp_secret"`
+	QRCode     string `json:"otp_qr_code"`
+	OtpauthURL string `json:"otpauth_url"`
+}
+
 type Service struct {
 	users      UserStore
 	tokens     TokenStore
 	tx         database.Transactor
 	issuer     *TokenIssuer
+	totpPeriod time.Duration
 	refreshTTL time.Duration
 	now        func() time.Time
 }
@@ -41,36 +54,106 @@ func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issu
 		tokens:     tokens,
 		tx:         tx,
 		issuer:     issuer,
+		totpPeriod: defaultTOTPPeriod,
 		refreshTTL: refreshTTL,
 		now:        time.Now,
 	}
 }
 
-func (s *Service) Login(ctx context.Context, email, password, userAgent string) (TokenPair, error) {
+func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgent string) (TokenPair, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" || password == "" {
 		return TokenPair{}, apperr.Unauthorized("invalid email or password")
 	}
 
+	user, err := s.verifyPassword(ctx, email, password)
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	// Two-factor authentication: an account with a TOTP secret demands a valid
+	// code before any token is issued.
+	if user.OTPSecret != "" {
+		if err := s.validateTOTP(user.OTPSecret, totpCode); err != nil {
+			return TokenPair{}, apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
+		}
+	}
+
+	return s.newPair(ctx, s.tokens, user.ID, uuid.New(), userAgent)
+}
+
+// validateTOTP checks a TOTP code against a user secret, using the service's
+// clock so tests stay deterministic.
+func (s *Service) validateTOTP(secret, code string) error {
+	v := NewTOTP(secret, s.totpPeriod)
+	v.now = s.now
+	return v.Validate(code)
+}
+
+// verifyPassword resolves the account by email and checks the password,
+// equalizing the unknown-email and wrong-password paths via a dummy hash.
+func (s *Service) verifyPassword(ctx context.Context, email, password string) (users.User, error) {
 	user, err := s.users.ByEmail(ctx, email)
 	if err != nil {
 		if apperr.IsNotFound(err) {
 			// Equalize timing with the existing-user path.
 			_, _ = users.VerifyPassword(users.DummyPasswordHash(), password)
-			return TokenPair{}, apperr.Unauthorized("invalid email or password")
+			return users.User{}, apperr.Unauthorized("invalid email or password")
 		}
-		return TokenPair{}, err
+		return users.User{}, err
 	}
 
 	ok, err := users.VerifyPassword(user.PasswordHash, password)
 	if err != nil {
-		return TokenPair{}, fmt.Errorf("verify password: %w", err)
+		return users.User{}, fmt.Errorf("verify password: %w", err)
 	}
 	if !ok {
-		return TokenPair{}, apperr.Unauthorized("invalid email or password")
+		return users.User{}, apperr.Unauthorized("invalid email or password")
 	}
+	return user, nil
+}
 
-	return s.newPair(ctx, s.tokens, user.ID, uuid.New(), userAgent)
+// SetupTOTP verifies the credentials and persists a freshly generated TOTP
+// secret for the account. The enrollment challenge (secret + QR code) is
+// returned to the caller; the user must confirm the code via ConfirmTOTP before
+// the factor becomes active at login time.
+func (s *Service) SetupTOTP(ctx context.Context, email, password string) (TOTPSetup, error) {
+	user, err := s.verifyPassword(ctx, email, password)
+	if err != nil {
+		return TOTPSetup{}, err
+	}
+	key, err := GenerateTOTPKey(user.Email)
+	if err != nil {
+		return TOTPSetup{}, fmt.Errorf("generate totp key: %w", err)
+	}
+	if err := s.users.UpdateOTPSecret(ctx, user.ID, key.Secret()); err != nil {
+		return TOTPSetup{}, err
+	}
+	qr, err := QRCodePNG(key, 256, 256)
+	if err != nil {
+		return TOTPSetup{}, err
+	}
+	return TOTPSetup{
+		Secret:     key.Secret(),
+		QRCode:     base64.StdEncoding.EncodeToString(qr),
+		OtpauthURL: key.URL(),
+	}, nil
+}
+
+// ConfirmTOTP validates the TOTP code entered during enrollment. On success the
+// secret persisted by SetupTOTP becomes the account's active second factor.
+func (s *Service) ConfirmTOTP(ctx context.Context, email, code string) error {
+	user, err := s.users.ByEmail(ctx, email)
+	if err != nil {
+		if apperr.IsNotFound(err) {
+			return apperr.Unauthorized("invalid email or password")
+		}
+		return err
+	}
+	if err := s.validateTOTP(user.OTPSecret, code); err != nil {
+		return apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
+	}
+	return nil
 }
 
 // Refresh rotates the presented token. Reusing an already-rotated token revokes

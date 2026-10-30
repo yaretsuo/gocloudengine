@@ -18,6 +18,7 @@ type Store interface {
 	ByEmail(ctx context.Context, email string) (User, error)
 	ByID(ctx context.Context, id uuid.UUID) (User, error)
 	Profile(ctx context.Context, id uuid.UUID) (Profile, error)
+	UpdateOTPSecret(ctx context.Context, id uuid.UUID, secret string) error
 }
 
 type PostgresStore struct {
@@ -49,7 +50,7 @@ func (s *PostgresStore) Create(ctx context.Context, email, passwordHash string, 
 
 func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error) {
 	const query = `
-		SELECT id, email, password_hash, quota_bytes, created_at
+		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret
 		FROM users
 		WHERE email = $1`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, email))
@@ -57,10 +58,20 @@ func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error)
 
 func (s *PostgresStore) ByID(ctx context.Context, id uuid.UUID) (User, error) {
 	const query = `
-		SELECT id, email, password_hash, quota_bytes, created_at
+		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret
 		FROM users
 		WHERE id = $1`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, id))
+}
+
+// UpdateOTPSecret persists the base32 TOTP secret of an account. An empty
+// secret disables two-factor authentication.
+func (s *PostgresStore) UpdateOTPSecret(ctx context.Context, id uuid.UUID, secret string) error {
+	const query = `UPDATE users SET otp_secret = $2 WHERE id = $1`
+	if _, err := s.db.ExecContext(ctx, query, id, secret); err != nil {
+		return fmt.Errorf("update otp secret: %w", err)
+	}
+	return nil
 }
 
 // Profile performs a cross-domain read to report quota usage. It is read-only
@@ -88,13 +99,19 @@ func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, err
 }
 
 func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
-	var u User
-	err := row.Scan(&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt)
+	var (
+		u         User
+		otpSecret sql.NullString
+	)
+	err := row.Scan(
+		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, apperr.NotFound("user not found")
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("load user: %w", err)
 	}
+	u.OTPSecret = otpSecret.String
 	return u, nil
 }

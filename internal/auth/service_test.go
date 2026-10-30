@@ -19,6 +19,7 @@ import (
 
 type fakeUserStore struct {
 	byEmail map[string]users.User
+	byID    map[uuid.UUID]users.User
 	err     error
 }
 
@@ -31,6 +32,19 @@ func (f *fakeUserStore) ByEmail(_ context.Context, email string) (users.User, er
 		return users.User{}, apperr.NotFound("user not found")
 	}
 	return u, nil
+}
+
+func (f *fakeUserStore) UpdateOTPSecret(_ context.Context, id uuid.UUID, secret string) error {
+	if f.err != nil {
+		return f.err
+	}
+	u, ok := f.byID[id]
+	if !ok {
+		return apperr.NotFound("user not found")
+	}
+	u.OTPSecret = secret
+	f.byID[id] = u
+	return nil
 }
 
 type fakeTokenStore struct {
@@ -102,7 +116,10 @@ func newTestService(t *testing.T) (*Service, *fakeTokenStore, *clock, users.User
 		QuotaBytes:   1 << 30,
 		CreatedAt:    time.Now(),
 	}
-	userStore := &fakeUserStore{byEmail: map[string]users.User{user.Email: user}}
+	userStore := &fakeUserStore{
+		byEmail: map[string]users.User{user.Email: user},
+		byID:    map[uuid.UUID]users.User{user.ID: user},
+	}
 	tokens := newFakeTokenStore()
 	c := &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 
@@ -125,7 +142,7 @@ func requireStatus(t *testing.T, err error, status int) {
 func TestLoginIssuesTokenPair(t *testing.T) {
 	svc, tokens, _, user := newTestService(t)
 
-	pair, err := svc.Login(context.Background(), " Alice@Example.COM ", testPassword, "curl/8")
+	pair, err := svc.Login(context.Background(), " Alice@Example.COM ", testPassword, "", "curl/8")
 	require.NoError(t, err)
 	require.Equal(t, "Bearer", pair.TokenType)
 	require.Equal(t, 900, pair.ExpiresIn)
@@ -148,14 +165,14 @@ func TestLoginIssuesTokenPair(t *testing.T) {
 func TestLoginRejectsWrongPassword(t *testing.T) {
 	svc, _, _, _ := newTestService(t)
 
-	_, err := svc.Login(context.Background(), "alice@example.com", "wrong", "")
+	_, err := svc.Login(context.Background(), "alice@example.com", "wrong", "", "")
 	requireStatus(t, err, http.StatusUnauthorized)
 }
 
 func TestLoginRejectsUnknownEmail(t *testing.T) {
 	svc, _, _, _ := newTestService(t)
 
-	_, err := svc.Login(context.Background(), "nobody@example.com", testPassword, "")
+	_, err := svc.Login(context.Background(), "nobody@example.com", testPassword, "", "")
 	requireStatus(t, err, http.StatusUnauthorized)
 }
 
@@ -163,13 +180,13 @@ func TestLoginPropagatesStoreFailure(t *testing.T) {
 	svc, _, _, _ := newTestService(t)
 	svc.users = &fakeUserStore{err: errors.New("db is down")}
 
-	_, err := svc.Login(context.Background(), "alice@example.com", testPassword, "")
+	_, err := svc.Login(context.Background(), "alice@example.com", testPassword, "", "")
 	require.Error(t, err)
 }
 
 func TestRefreshRotatesAndKeepsFamily(t *testing.T) {
 	svc, tokens, c, _ := newTestService(t)
-	first, err := svc.Login(context.Background(), "alice@example.com", testPassword, "curl")
+	first, err := svc.Login(context.Background(), "alice@example.com", testPassword, "", "curl")
 	require.NoError(t, err)
 
 	c.Advance(time.Minute)
@@ -197,7 +214,7 @@ func TestRefreshRotatesAndKeepsFamily(t *testing.T) {
 
 func TestRefreshReuseRevokesFamily(t *testing.T) {
 	svc, _, c, _ := newTestService(t)
-	first, err := svc.Login(context.Background(), "alice@example.com", testPassword, "")
+	first, err := svc.Login(context.Background(), "alice@example.com", testPassword, "", "")
 	require.NoError(t, err)
 
 	c.Advance(time.Minute)
@@ -215,7 +232,7 @@ func TestRefreshReuseRevokesFamily(t *testing.T) {
 
 func TestRefreshRejectsExpiredToken(t *testing.T) {
 	svc, _, c, _ := newTestService(t)
-	pair, err := svc.Login(context.Background(), "alice@example.com", testPassword, "")
+	pair, err := svc.Login(context.Background(), "alice@example.com", testPassword, "", "")
 	require.NoError(t, err)
 
 	c.Advance(31 * 24 * time.Hour)
@@ -231,7 +248,7 @@ func TestRefreshRejectsUnknownToken(t *testing.T) {
 
 func TestLogoutRevokesAndIsIdempotent(t *testing.T) {
 	svc, _, _, _ := newTestService(t)
-	pair, err := svc.Login(context.Background(), "alice@example.com", testPassword, "")
+	pair, err := svc.Login(context.Background(), "alice@example.com", testPassword, "", "")
 	require.NoError(t, err)
 
 	require.NoError(t, svc.Logout(context.Background(), pair.RefreshToken))
@@ -244,4 +261,106 @@ func TestLogoutRevokesAndIsIdempotent(t *testing.T) {
 func TestLogoutUnknownTokenIsNoop(t *testing.T) {
 	svc, _, _, _ := newTestService(t)
 	require.NoError(t, svc.Logout(context.Background(), "unknown"))
+}
+
+func TestLoginWithoutTOTPDoesNotRequireCode(t *testing.T) {
+	svc, _, _, _ := newTestService(t)
+
+	// The default test user has no TOTP secret, so the code is ignored.
+	pair, err := svc.Login(context.Background(), "alice@example.com", testPassword, "ignored", "")
+	require.NoError(t, err)
+	require.NotEmpty(t, pair.AccessToken)
+}
+
+func TestLoginWithTOTPValidCodeIssuesTokens(t *testing.T) {
+	svc, tokens, c, user := newTestService(t)
+	user.OTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	store := svc.users.(*fakeUserStore)
+	store.byEmail[user.Email] = user
+	store.byID[user.ID] = user
+
+	totp := NewTOTP(user.OTPSecret, defaultTOTPPeriod)
+	totp.now = c.Now
+	code, err := totp.GenerateCode()
+	require.NoError(t, err)
+
+	pair, err := svc.Login(context.Background(), user.Email, testPassword, code, "curl/8")
+	require.NoError(t, err)
+	require.NotEmpty(t, pair.AccessToken)
+	require.NotEmpty(t, pair.RefreshToken)
+
+	require.Len(t, tokens.tokens, 1)
+	for _, tok := range tokens.tokens {
+		require.Equal(t, user.ID, tok.UserID)
+	}
+}
+
+func TestLoginWithTOTPInvalidCodeRejected(t *testing.T) {
+	svc, _, c, user := newTestService(t)
+	user.OTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	store := svc.users.(*fakeUserStore)
+	store.byEmail[user.Email] = user
+	store.byID[user.ID] = user
+
+	totp := NewTOTP(user.OTPSecret, defaultTOTPPeriod)
+	totp.now = c.Now
+	code, err := totp.GenerateCode()
+	require.NoError(t, err)
+	require.NoError(t, svc.ConfirmTOTP(context.Background(), user.Email, code))
+
+	// A wrong code at login time is rejected with a dedicated error code.
+	_, err = svc.Login(context.Background(), user.Email, testPassword, "000000", "")
+	var ae *apperr.Error
+	require.True(t, errors.As(err, &ae))
+	require.Equal(t, http.StatusUnauthorized, ae.Status)
+	require.Equal(t, "invalid_otp", ae.Code)
+}
+
+func TestSetupTOTPVerifiesPasswordAndStoresSecret(t *testing.T) {
+	svc, _, _, user := newTestService(t)
+
+	setup, err := svc.SetupTOTP(context.Background(), user.Email, testPassword)
+	require.NoError(t, err)
+	require.NotEmpty(t, setup.Secret)
+	require.NotEmpty(t, setup.QRCode)
+	require.Contains(t, setup.OtpauthURL, "otpauth://totp/")
+
+	stored, ok := svc.users.(*fakeUserStore).byID[user.ID]
+	require.True(t, ok)
+	require.Equal(t, setup.Secret, stored.OTPSecret)
+}
+
+func TestSetupTOTPRejectsWrongPassword(t *testing.T) {
+	svc, _, _, _ := newTestService(t)
+
+	_, err := svc.SetupTOTP(context.Background(), "alice@example.com", "wrong")
+	var ae *apperr.Error
+	require.True(t, errors.As(err, &ae))
+	require.Equal(t, http.StatusUnauthorized, ae.Status)
+}
+
+func TestConfirmTOTPValidAndInvalidCodes(t *testing.T) {
+	ctx := context.Background()
+	svc, _, c, user := newTestService(t)
+	store := svc.users.(*fakeUserStore)
+	user.OTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	store.byEmail[user.Email] = user
+	store.byID[user.ID] = user
+
+	setup, err := svc.SetupTOTP(ctx, user.Email, testPassword)
+	require.NoError(t, err)
+	store.byEmail[user.Email] = store.byID[user.ID]
+
+	enabled := NewTOTP(setup.Secret, defaultTOTPPeriod)
+	enabled.now = c.Now
+	code, err := enabled.GenerateCode()
+	require.NoError(t, err)
+	require.NoError(t, svc.ConfirmTOTP(ctx, user.Email, code))
+
+	err = svc.ConfirmTOTP(ctx, user.Email, "000000")
+	require.Error(t, err)
+	var ae *apperr.Error
+	require.True(t, errors.As(err, &ae))
+	require.Equal(t, http.StatusUnauthorized, ae.Status)
+	require.Equal(t, "invalid_otp", ae.Code)
 }

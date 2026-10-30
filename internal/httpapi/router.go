@@ -56,6 +56,9 @@ func NewRouter(d Deps) http.Handler {
 		r.Post("/auth/refresh", d.AuthHandler.Refresh)
 		r.Post("/auth/logout", d.AuthHandler.Logout)
 
+		r.Post("/auth/otp/setup", d.AuthHandler.SetupOTP)
+		r.Post("/auth/otp/confirm", d.AuthHandler.ConfirmOTP)
+
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			r.Get("/me", d.UserHandler.Me)
