@@ -70,6 +70,20 @@ a:hover { text-decoration: none; }
 
 [hidden] { display: none !important; }
 
+/* Visually hidden but still rendered: keeps programmatic .click() on the file
+   input working in browsers that ignore hidden inputs. */
+.visually-hidden {
+	position: absolute !important;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
 ::selection { background: var(--accent); color: #fff; }
 
 /* ---------- buttons / inputs ---------- */
@@ -744,6 +758,13 @@ body.modal-open { overflow: hidden; }
 	color: var(--accent-text);
 }
 .empty-icon svg { width: 23px; height: 23px; }
+.empty-icon-action {
+	cursor: pointer;
+	transition: background-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+.empty-icon-action:hover { background: var(--accent); color: #fff; }
+.empty-icon-action:active { transform: translateY(1px); }
+.empty-icon-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .empty-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
 .empty-text { max-width: 320px; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 

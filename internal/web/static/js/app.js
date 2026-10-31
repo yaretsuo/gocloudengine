@@ -328,9 +328,12 @@ function renderBreadcrumbs() {
 	refreshIcons();
 }
 
-function emptyState(icon, title, text) {
+function emptyState(icon, title, text, uploadAction) {
+	const iconMarkup = uploadAction
+		? `<label for="file-input" class="empty-icon empty-icon-action" aria-label="Choose files to upload"><i data-lucide="${icon}"></i></label>`
+		: `<div class="empty-icon"><i data-lucide="${icon}"></i></div>`;
 	return `<div class="empty-state">
-		<div class="empty-icon"><i data-lucide="${icon}"></i></div>
+		${iconMarkup}
 		<p class="empty-title">${title}</p>
 		<p class="empty-text">${text}</p>
 	</div>`;
@@ -389,7 +392,7 @@ function renderFiles(items) {
 	setCount("file-count", items.length);
 
 	if (!items.length) {
-		el.innerHTML = emptyState("file-up", "No files yet", "Drag files here or use the Upload button to add your first file.");
+		el.innerHTML = emptyState("file-up", "No files yet", "Click the icon, use the Upload button, or drop files anywhere on this page.", true);
 		refreshIcons();
 		return;
 	}
@@ -812,13 +815,24 @@ function bindIndex() {
 	const sidebarClose = document.getElementById("sidebar-close");
 	const sidebarBackdrop = document.getElementById("sidebar-backdrop");
 
-	uploadBtn.addEventListener("click", () => {
-		closeSidebar();
-		fileInput.click();
-	});
-	fileInput.addEventListener("change", async () => {
-		if (fileInput.files && fileInput.files.length) { await uploadFiles([...fileInput.files]); fileInput.value = ""; }
-	});
+	// Upload (the sidebar label and the empty-state icon) opens the picker
+	// natively through <label for="file-input">, so no programmatic .click()
+	// is needed. Only the mobile sidebar needs closing here.
+	if (uploadBtn) { uploadBtn.addEventListener("click", closeSidebar); }
+	if (fileInput) {
+		fileInput.addEventListener("change", async () => {
+			const files = fileInput.files ? Array.from(fileInput.files) : [];
+			// Reset the field immediately so selecting the same file again
+			// still fires a `change` event.
+			fileInput.value = "";
+			if (!files.length) { return; }
+			try {
+				await uploadFiles(files);
+			} catch (err) {
+				showStatus(`Upload failed: ${errorMessage(err)}`, true);
+			}
+		});
+	}
 
 	if (newFolderBtn && newFolderForm && newFolderName) {
 		newFolderBtn.addEventListener("click", () => {
