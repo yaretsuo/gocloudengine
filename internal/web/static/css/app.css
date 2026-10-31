@@ -733,6 +733,24 @@ a:hover { text-decoration: none; }
 
 body.modal-open { overflow: hidden; }
 
+/* ---------- media preview ---------- */
+
+.preview-backdrop-anim { animation: preview-fade 0.2s ease-out; }
+.preview-anim { animation: preview-zoom 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
+
+@keyframes preview-fade {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+@keyframes preview-zoom {
+	from { opacity: 0; transform: translateY(6px) scale(0.96); }
+	to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.preview-anim,
+	.preview-backdrop-anim { animation: none; }
+}
+
 @keyframes modal-fade {
 	from { opacity: 0; }
 	to { opacity: 1; }

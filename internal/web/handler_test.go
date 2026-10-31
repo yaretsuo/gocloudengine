@@ -139,8 +139,12 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `id="preview-modal"`)
 	require.Contains(t, body, `id="preview-image"`)
 	require.Contains(t, body, `id="preview-pdf"`)
+	require.Contains(t, body, `id="preview-pdf-wrap"`)
 	require.Contains(t, body, `id="preview-spinner"`)
 	require.Contains(t, body, `id="preview-close"`)
+	require.Contains(t, body, `max-h-[85vh]`)
+	require.Contains(t, body, `max-w-[90vw]`)
+	require.Contains(t, body, `rounded-full`)
 }
 
 func TestAppJSWiresPreviewFlow(t *testing.T) {
@@ -159,6 +163,8 @@ func TestAppJSWiresPreviewFlow(t *testing.T) {
 	require.Contains(t, body, "URL.revokeObjectURL")
 	require.Contains(t, body, "application/pdf")
 	require.Contains(t, body, `mime.startsWith("image/")`)
+	require.Contains(t, body, "#toolbar=0&navpanes=0&scrollbar=0")
+	require.Contains(t, body, `"preview-pdf-wrap"`)
 }
 
 func TestStaticServesEmbeddedAsset(t *testing.T) {

@@ -572,8 +572,9 @@ function closePreview() {
 	}
 
 	const frame = document.getElementById("preview-pdf");
+	const pdfWrap = document.getElementById("preview-pdf-wrap");
+	if (pdfWrap) { pdfWrap.hidden = true; }
 	if (frame) {
-		frame.hidden = true;
 		// Unload the PDF viewer before invalidating the blob URL.
 		frame.removeAttribute("src");
 	}
@@ -614,10 +615,12 @@ async function openPreview(file, trigger) {
 	if (nameEl) { nameEl.textContent = file.name; }
 	const img = document.getElementById("preview-image");
 	const frame = document.getElementById("preview-pdf");
+	const pdfWrap = document.getElementById("preview-pdf-wrap");
 	const spinner = document.getElementById("preview-spinner");
 	const errorEl = document.getElementById("preview-error");
 	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
-	if (frame) { frame.hidden = true; frame.removeAttribute("src"); }
+	if (pdfWrap) { pdfWrap.hidden = true; }
+	if (frame) { frame.removeAttribute("src"); }
 	if (spinner) { spinner.hidden = false; }
 	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
 	if (img) {
@@ -652,8 +655,9 @@ async function openPreview(file, trigger) {
 		previewUrl = URL.createObjectURL(blob);
 		if (String(file.mime || "").toLowerCase() === "application/pdf") {
 			if (frame) {
-				frame.src = previewUrl;
-				frame.hidden = false;
+				// Hide the browser PDF toolbar/thumbnail pane where supported.
+				frame.src = previewUrl + "#toolbar=0&navpanes=0&scrollbar=0";
+				if (pdfWrap) { pdfWrap.hidden = false; }
 			}
 		} else if (img) {
 			img.alt = file.name;
