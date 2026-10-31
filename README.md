@@ -40,6 +40,7 @@ TOTP two-factor authentication, streaming transfers and public share links.
 - 📤 **Streaming uploads** — request bodies are streamed to a staging file and committed
   with an atomic rename, so large files never sit in memory.
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
+- 🖼️ **Image and PDF preview** — click a file card to inspect it in a modal without downloading.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before bytes are committed.
 - 🗑️ **Soft delete + background janitor** — deleted files are retained for a configurable

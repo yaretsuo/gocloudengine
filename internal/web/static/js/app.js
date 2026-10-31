@@ -11,6 +11,10 @@ let statusTimer = null;
 let activeMenuFile = null;
 let activeMenuButton = null;
 let lastFocusedBeforeModal = null;
+let previewUrl = null;
+let previewRequest = null;
+let previewFile = null;
+let previewTrigger = null;
 
 function getToken() { return localStorage.getItem(TOKEN_KEY); }
 function getRefreshToken() { return localStorage.getItem(REFRESH_KEY); }
@@ -481,6 +485,24 @@ function renderFiles(items) {
 			e.stopPropagation();
 			openFileMenu(menuButton, f);
 		});
+
+		if (isPreviewable(f)) {
+			card.classList.add("file-card-preview");
+			card.tabIndex = 0;
+			card.setAttribute("role", "button");
+			card.setAttribute("aria-label", `Preview ${f.name}`);
+			card.addEventListener("click", (e) => {
+				if (e.target.closest('[data-action="menu"]')) { return; }
+				openPreview(f, card);
+			});
+			card.addEventListener("keydown", (e) => {
+				if (e.target !== card) { return; }
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					openPreview(f, card);
+				}
+			});
+		}
 		el.appendChild(card);
 	}
 	refreshIcons();
@@ -510,6 +532,170 @@ function fileVisual(f) {
 		return { icon: "file-text", cls: "icon-text", label: "Document" };
 	}
 	return { icon: "file", cls: "icon-generic", label: "File" };
+}
+
+/* ---------------- preview ---------------- */
+
+function isPreviewable(file) {
+	const mime = String((file && file.mime) || "").toLowerCase();
+	return mime.startsWith("image/") || mime === "application/pdf";
+}
+
+function showPreviewError(message) {
+	const spinner = document.getElementById("preview-spinner");
+	const errorEl = document.getElementById("preview-error");
+	if (spinner) { spinner.hidden = true; }
+	if (errorEl) {
+		errorEl.textContent = message || "Could not load this preview.";
+		errorEl.hidden = false;
+	}
+}
+
+function closePreview() {
+	if (previewRequest) {
+		previewRequest.abort();
+		previewRequest = null;
+	}
+
+	const modal = document.getElementById("preview-modal");
+	if (!modal) { return; }
+
+	modal.hidden = true;
+	document.body.classList.remove("modal-open");
+
+	const img = document.getElementById("preview-image");
+	if (img) {
+		img.hidden = true;
+		img.removeAttribute("src");
+		img.alt = "";
+		img.onerror = null;
+	}
+
+	const frame = document.getElementById("preview-pdf");
+	if (frame) {
+		frame.hidden = true;
+		// Unload the PDF viewer before invalidating the blob URL.
+		frame.removeAttribute("src");
+	}
+
+	if (previewUrl) {
+		URL.revokeObjectURL(previewUrl);
+		previewUrl = null;
+	}
+
+	const spinner = document.getElementById("preview-spinner");
+	if (spinner) { spinner.hidden = true; }
+	const errorEl = document.getElementById("preview-error");
+	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
+	const fileName = document.getElementById("preview-file-name");
+	if (fileName) { fileName.textContent = ""; }
+
+	if (previewTrigger && typeof previewTrigger.focus === "function") {
+		previewTrigger.focus({ preventScroll: true });
+	}
+	previewTrigger = null;
+	previewFile = null;
+}
+
+async function openPreview(file, trigger) {
+	if (!isPreviewable(file)) { return; }
+
+	closePreview();
+
+	const modal = document.getElementById("preview-modal");
+	if (!modal) { return; }
+
+	previewFile = file;
+	previewTrigger = trigger || null;
+	modal.hidden = false;
+	document.body.classList.add("modal-open");
+
+	const nameEl = document.getElementById("preview-file-name");
+	if (nameEl) { nameEl.textContent = file.name; }
+	const img = document.getElementById("preview-image");
+	const frame = document.getElementById("preview-pdf");
+	const spinner = document.getElementById("preview-spinner");
+	const errorEl = document.getElementById("preview-error");
+	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
+	if (frame) { frame.hidden = true; frame.removeAttribute("src"); }
+	if (spinner) { spinner.hidden = false; }
+	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
+	if (img) {
+		img.onerror = () => {
+			img.hidden = true;
+			showPreviewError("This image could not be displayed.");
+		};
+	}
+	refreshIcons();
+
+	const closeBtn = document.getElementById("preview-close");
+	if (closeBtn) { closeBtn.focus({ preventScroll: true }); }
+
+	const controller = new AbortController();
+	previewRequest = controller;
+
+	try {
+		const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
+			signal: controller.signal,
+		});
+		if (!res.ok) {
+			let data = null;
+			try { data = await res.json(); } catch { /* non-JSON error body */ }
+			if (controller.signal.aborted) { return; }
+			showPreviewError(errorMessage(data) || `Preview failed (${res.status})`);
+			return;
+		}
+
+		const blob = await res.blob();
+		if (controller.signal.aborted) { return; }
+
+		previewUrl = URL.createObjectURL(blob);
+		if (String(file.mime || "").toLowerCase() === "application/pdf") {
+			if (frame) {
+				frame.src = previewUrl;
+				frame.hidden = false;
+			}
+		} else if (img) {
+			img.alt = file.name;
+			img.src = previewUrl;
+			img.hidden = false;
+		}
+	} catch (err) {
+		if (err && err.name === "AbortError") { return; }
+		showPreviewError(errorMessage(err) || "Could not load this preview.");
+	} finally {
+		if (previewRequest === controller) {
+			previewRequest = null;
+			const activeSpinner = document.getElementById("preview-spinner");
+			if (activeSpinner) { activeSpinner.hidden = true; }
+		}
+	}
+}
+
+function bindPreview() {
+	const modal = document.getElementById("preview-modal");
+	if (!modal) { return; }
+
+	const closeBtn = document.getElementById("preview-close");
+	if (closeBtn) { closeBtn.addEventListener("click", closePreview); }
+
+	const downloadBtn = document.getElementById("preview-download");
+	if (downloadBtn) {
+		downloadBtn.addEventListener("click", () => {
+			if (previewFile) { downloadFile(previewFile); }
+		});
+	}
+
+	modal.addEventListener("click", (e) => {
+		if (e.target === modal) { closePreview(); }
+	});
+
+	document.addEventListener("keydown", (e) => {
+		if (e.key === "Escape" && !modal.hidden) {
+			e.preventDefault();
+			closePreview();
+		}
+	});
 }
 
 async function loadProfile() {
@@ -989,6 +1175,7 @@ function bindIndex() {
 	}
 
 	bindFileMenu();
+	bindPreview();
 }
 
 /* ---------------- bootstrap ---------------- */

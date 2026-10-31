@@ -134,7 +134,31 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "text/html; charset=utf-8", rec.Header().Get("Content-Type"))
-	require.Contains(t, rec.Body.String(), `<div id="app"`)
+	body := rec.Body.String()
+	require.Contains(t, body, `<div id="app"`)
+	require.Contains(t, body, `id="preview-modal"`)
+	require.Contains(t, body, `id="preview-image"`)
+	require.Contains(t, body, `id="preview-pdf"`)
+	require.Contains(t, body, `id="preview-spinner"`)
+	require.Contains(t, body, `id="preview-close"`)
+}
+
+func TestAppJSWiresPreviewFlow(t *testing.T) {
+	h := NewHandler(newTestAuthService(t, false))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/static/js/app.js", nil)
+	h.Static(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, "function openPreview")
+	require.Contains(t, body, "function closePreview")
+	require.Contains(t, body, "fetchWithAuth")
+	require.Contains(t, body, "URL.createObjectURL")
+	require.Contains(t, body, "URL.revokeObjectURL")
+	require.Contains(t, body, "application/pdf")
+	require.Contains(t, body, `mime.startsWith("image/")`)
 }
 
 func TestStaticServesEmbeddedAsset(t *testing.T) {
