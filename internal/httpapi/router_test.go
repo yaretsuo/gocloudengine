@@ -53,6 +53,7 @@ func TestSecurityHeadersIncludeCSP(t *testing.T) {
 	require.Contains(t, csp, "frame-ancestors 'none'")
 	require.Contains(t, csp, "img-src 'self' data: blob:")
 	require.Contains(t, csp, "frame-src 'self' blob:")
+	require.Contains(t, csp, "worker-src 'self' blob:")
 	require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 }
 

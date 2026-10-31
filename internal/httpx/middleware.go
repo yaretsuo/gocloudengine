@@ -185,7 +185,7 @@ func SecurityHeaders(next http.Handler) http.Handler {
 			"default-src 'self'; base-uri 'none'; object-src 'none'; "+
 				"frame-ancestors 'none'; script-src 'self'; style-src 'self'; "+
 				"img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; "+
-				"frame-src 'self' blob:; form-action 'self'; worker-src 'none'")
+				"frame-src 'self' blob:; form-action 'self'; worker-src 'self' blob:")
 		next.ServeHTTP(w, r)
 	})
 }

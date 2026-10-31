@@ -15,6 +15,12 @@ let previewUrl = null;
 let previewRequest = null;
 let previewFile = null;
 let previewTrigger = null;
+let pdfDoc = null;
+let pdfLoadingTask = null;
+let pdfRenderTask = null;
+let pdfRenderId = 0;
+let pdfPageNumber = 1;
+let pdfScale = 1;
 
 function getToken() { return localStorage.getItem(TOKEN_KEY); }
 function getRefreshToken() { return localStorage.getItem(REFRESH_KEY); }
@@ -541,14 +547,63 @@ function isPreviewable(file) {
 	return mime.startsWith("image/") || mime === "application/pdf";
 }
 
+function getPDFJS() {
+	const lib = window.pdfjsLib;
+	if (!lib) {
+		throw new Error("PDF viewer is not available. Reload the page and try again.");
+	}
+	if (lib.GlobalWorkerOptions && !lib.GlobalWorkerOptions.workerSrc) {
+		lib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.js";
+	}
+	return lib;
+}
+
 function showPreviewError(message) {
 	const spinner = document.getElementById("preview-spinner");
 	const errorEl = document.getElementById("preview-error");
+	const img = document.getElementById("preview-image");
+	const pdfWrap = document.getElementById("preview-pdf-wrap");
 	if (spinner) { spinner.hidden = true; }
+	if (img) { img.hidden = true; }
+	if (pdfWrap) { pdfWrap.hidden = true; }
 	if (errorEl) {
 		errorEl.textContent = message || "Could not load this preview.";
 		errorEl.hidden = false;
 	}
+}
+
+function clearPDFViewer() {
+	if (pdfRenderTask) {
+		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
+		pdfRenderTask = null;
+	}
+	if (pdfLoadingTask) {
+		try { void pdfLoadingTask.destroy(); } catch { /* already finished */ }
+		pdfLoadingTask = null;
+	}
+	if (pdfDoc) {
+		try { void pdfDoc.destroy(); } catch { /* already finished */ }
+		pdfDoc = null;
+	}
+	pdfRenderId++;
+	pdfPageNumber = 1;
+	pdfScale = 1;
+
+	const canvas = document.getElementById("pdf-canvas");
+	if (canvas) {
+		const ctx = canvas.getContext("2d");
+		if (ctx) {
+			ctx.setTransform(1, 0, 0, 1, 0, 0);
+			ctx.clearRect(0, 0, canvas.width, canvas.height);
+		}
+		canvas.width = 0;
+		canvas.height = 0;
+		canvas.style.width = "";
+		canvas.style.height = "";
+	}
+
+	const wrap = document.getElementById("preview-pdf-wrap");
+	if (wrap) { wrap.hidden = true; }
 }
 
 function closePreview() {
@@ -571,13 +626,7 @@ function closePreview() {
 		img.onerror = null;
 	}
 
-	const frame = document.getElementById("preview-pdf");
-	const pdfWrap = document.getElementById("preview-pdf-wrap");
-	if (pdfWrap) { pdfWrap.hidden = true; }
-	if (frame) {
-		// Unload the PDF viewer before invalidating the blob URL.
-		frame.removeAttribute("src");
-	}
+	clearPDFViewer();
 
 	if (previewUrl) {
 		URL.revokeObjectURL(previewUrl);
@@ -598,6 +647,142 @@ function closePreview() {
 	previewFile = null;
 }
 
+function fitPDFScale(page) {
+	const scroll = document.getElementById("pdf-scroll");
+	const width = scroll ? Math.max(0, scroll.clientWidth - 32) : 0;
+	const base = page.getViewport({ scale: 1 });
+	if (!width || !base.width) { return 1; }
+	return Math.min(3, Math.max(0.5, width / base.width));
+}
+
+async function renderPDFPage(pageNumber) {
+	const doc = pdfDoc;
+	if (!doc) { return; }
+	const renderId = ++pdfRenderId;
+
+	if (pdfRenderTask) {
+		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
+		pdfRenderTask = null;
+	}
+
+	const page = await doc.getPage(pageNumber);
+	if (!pdfDoc || pdfDoc !== doc || renderId !== pdfRenderId) { return; }
+
+	const viewport = page.getViewport({ scale: pdfScale });
+	const canvas = document.getElementById("pdf-canvas");
+	if (!canvas) { return; }
+	const ctx = canvas.getContext("2d");
+	if (!ctx) { throw new Error("Canvas is not supported in this browser."); }
+
+	const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+	canvas.width = Math.floor(viewport.width * outputScale);
+	canvas.height = Math.floor(viewport.height * outputScale);
+	canvas.style.width = `${Math.floor(viewport.width)}px`;
+	canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+	ctx.setTransform(1, 0, 0, 1, 0, 0);
+	ctx.clearRect(0, 0, canvas.width, canvas.height);
+	ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+
+	const task = page.render({ canvasContext: ctx, viewport });
+	pdfRenderTask = task;
+	try {
+		await task.promise;
+	} catch (err) {
+		if (!err || err.name !== "RenderingCancelledException") { throw err; }
+	} finally {
+		if (pdfRenderTask === task) { pdfRenderTask = null; }
+	}
+}
+
+function updatePDFControls() {
+	const pageInfo = document.getElementById("pdf-page-info");
+	const zoomInfo = document.getElementById("pdf-zoom-info");
+	const prev = document.getElementById("pdf-prev");
+	const next = document.getElementById("pdf-next");
+	const total = pdfDoc ? pdfDoc.numPages : 0;
+	if (pageInfo) {
+		pageInfo.textContent = `Страница ${pdfDoc ? pdfPageNumber : 0} из ${total}`;
+	}
+	if (zoomInfo) { zoomInfo.textContent = `${Math.round(pdfScale * 100)}%`; }
+	if (prev) { prev.disabled = !pdfDoc || pdfPageNumber <= 1; }
+	if (next) { next.disabled = !pdfDoc || pdfPageNumber >= total; }
+}
+
+async function loadPDF(blob, controller) {
+	const pdfjs = getPDFJS();
+	const data = await blob.arrayBuffer();
+	if (controller.signal.aborted) { return; }
+
+	const wrap = document.getElementById("preview-pdf-wrap");
+	// Unhide before measuring: the scroll container has no width while hidden.
+	if (wrap) { wrap.hidden = false; }
+
+	const loadingTask = pdfjs.getDocument({
+		data: new Uint8Array(data),
+		// Keep the strict CSP: PDF.js can disable eval-based optimizations.
+		isEvalSupported: false,
+	});
+	pdfLoadingTask = loadingTask;
+	let doc;
+	try {
+		doc = await loadingTask.promise;
+	} catch (err) {
+		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
+		throw err;
+	}
+	if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
+
+	if (controller.signal.aborted) {
+		try { void doc.destroy(); } catch { /* already closed */ }
+		return;
+	}
+
+	pdfDoc = doc;
+	pdfPageNumber = 1;
+	const firstPage = await doc.getPage(1);
+	if (controller.signal.aborted) { return; }
+	pdfScale = fitPDFScale(firstPage);
+	await renderPDFPage(1);
+	if (controller.signal.aborted) { return; }
+	updatePDFControls();
+
+	const spinner = document.getElementById("preview-spinner");
+	if (spinner) { spinner.hidden = true; }
+}
+
+async function goToPDFPage(delta) {
+	if (!pdfDoc) { return; }
+	const next = Math.min(Math.max(1, pdfPageNumber + delta), pdfDoc.numPages);
+	if (next === pdfPageNumber) { return; }
+	pdfPageNumber = next;
+	updatePDFControls();
+	try {
+		await renderPDFPage(pdfPageNumber);
+	} catch (err) {
+		if (pdfDoc && err && err.name !== "RenderingCancelledException") {
+			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
+		}
+	}
+	updatePDFControls();
+}
+
+async function changePDFZoom(factor) {
+	if (!pdfDoc) { return; }
+	const next = Math.min(4, Math.max(0.25, pdfScale * factor));
+	if (next === pdfScale) { return; }
+	pdfScale = next;
+	updatePDFControls();
+	try {
+		await renderPDFPage(pdfPageNumber);
+	} catch (err) {
+		if (pdfDoc && err && err.name !== "RenderingCancelledException") {
+			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
+		}
+	}
+	updatePDFControls();
+}
+
 async function openPreview(file, trigger) {
 	if (!isPreviewable(file)) { return; }
 
@@ -606,6 +791,8 @@ async function openPreview(file, trigger) {
 	const modal = document.getElementById("preview-modal");
 	if (!modal) { return; }
 
+	const mime = String(file.mime || "").toLowerCase();
+	const isPDF = mime === "application/pdf";
 	previewFile = file;
 	previewTrigger = trigger || null;
 	modal.hidden = false;
@@ -614,13 +801,9 @@ async function openPreview(file, trigger) {
 	const nameEl = document.getElementById("preview-file-name");
 	if (nameEl) { nameEl.textContent = file.name; }
 	const img = document.getElementById("preview-image");
-	const frame = document.getElementById("preview-pdf");
-	const pdfWrap = document.getElementById("preview-pdf-wrap");
 	const spinner = document.getElementById("preview-spinner");
 	const errorEl = document.getElementById("preview-error");
 	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
-	if (pdfWrap) { pdfWrap.hidden = true; }
-	if (frame) { frame.removeAttribute("src"); }
 	if (spinner) { spinner.hidden = false; }
 	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
 	if (img) {
@@ -629,6 +812,7 @@ async function openPreview(file, trigger) {
 			showPreviewError("This image could not be displayed.");
 		};
 	}
+	updatePDFControls();
 	refreshIcons();
 
 	const closeBtn = document.getElementById("preview-close");
@@ -652,26 +836,25 @@ async function openPreview(file, trigger) {
 		const blob = await res.blob();
 		if (controller.signal.aborted) { return; }
 
-		previewUrl = URL.createObjectURL(blob);
-		if (String(file.mime || "").toLowerCase() === "application/pdf") {
-			if (frame) {
-				// Hide the browser PDF toolbar/thumbnail pane where supported.
-				frame.src = previewUrl + "#toolbar=0&navpanes=0&scrollbar=0";
-				if (pdfWrap) { pdfWrap.hidden = false; }
-			}
+		if (isPDF) {
+			await loadPDF(blob, controller);
 		} else if (img) {
+			previewUrl = URL.createObjectURL(blob);
 			img.alt = file.name;
 			img.src = previewUrl;
 			img.hidden = false;
 		}
 	} catch (err) {
+		if (controller.signal.aborted) { return; }
 		if (err && err.name === "AbortError") { return; }
 		showPreviewError(errorMessage(err) || "Could not load this preview.");
 	} finally {
 		if (previewRequest === controller) {
 			previewRequest = null;
-			const activeSpinner = document.getElementById("preview-spinner");
-			if (activeSpinner) { activeSpinner.hidden = true; }
+			if (!isPDF) {
+				const activeSpinner = document.getElementById("preview-spinner");
+				if (activeSpinner) { activeSpinner.hidden = true; }
+			}
 		}
 	}
 }
@@ -689,6 +872,22 @@ function bindPreview() {
 			if (previewFile) { downloadFile(previewFile); }
 		});
 	}
+
+	const pdfDownload = document.getElementById("pdf-download");
+	if (pdfDownload) {
+		pdfDownload.addEventListener("click", () => {
+			if (previewFile) { downloadFile(previewFile); }
+		});
+	}
+
+	const prev = document.getElementById("pdf-prev");
+	if (prev) { prev.addEventListener("click", () => { void goToPDFPage(-1); }); }
+	const next = document.getElementById("pdf-next");
+	if (next) { next.addEventListener("click", () => { void goToPDFPage(1); }); }
+	const zoomOut = document.getElementById("pdf-zoom-out");
+	if (zoomOut) { zoomOut.addEventListener("click", () => { void changePDFZoom(1 / 1.2); }); }
+	const zoomIn = document.getElementById("pdf-zoom-in");
+	if (zoomIn) { zoomIn.addEventListener("click", () => { void changePDFZoom(1.2); }); }
 
 	modal.addEventListener("click", (e) => {
 		if (e.target === modal) { closePreview(); }

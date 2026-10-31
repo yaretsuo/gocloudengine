@@ -217,8 +217,36 @@
 							</div>
 							<div id="preview-error" class="max-w-md rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-center text-sm text-red-300" hidden></div>
 							<img id="preview-image" class="max-h-[85vh] max-w-[90vw] object-contain rounded-lg shadow-2xl" alt="" hidden>
-							<div id="preview-pdf-wrap" class="absolute inset-0 flex items-center justify-center p-4" hidden>
-								<iframe id="preview-pdf" class="h-[80vh] w-full rounded-lg overflow-hidden border-0 bg-white" title="PDF preview"></iframe>
+							<div id="preview-pdf-wrap" class="absolute inset-0 overflow-hidden" aria-label="PDF preview" hidden>
+								<div class="flex h-full flex-col">
+									<div class="mx-3 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-900 px-3 py-2 shadow-lg sm:px-4">
+										<div class="flex min-w-0 items-center gap-1.5">
+											<button id="pdf-prev" type="button" class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous page" title="Previous page">
+												<i data-lucide="chevron-left" class="h-4 w-4"></i>
+											</button>
+											<span id="pdf-page-info" class="min-w-[7.5rem] text-center text-xs font-medium text-slate-300" aria-live="polite">Страница 0 из 0</span>
+											<button id="pdf-next" type="button" class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next page" title="Next page">
+												<i data-lucide="chevron-right" class="h-4 w-4"></i>
+											</button>
+										</div>
+										<div class="flex flex-none items-center gap-1.5">
+											<button id="pdf-zoom-out" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Zoom out" title="Zoom out">
+												<i data-lucide="zoom-out" class="h-4 w-4"></i>
+											</button>
+											<span id="pdf-zoom-info" class="min-w-[3rem] text-center text-xs font-medium text-slate-400" aria-live="polite">100%</span>
+											<button id="pdf-zoom-in" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Zoom in" title="Zoom in">
+												<i data-lucide="zoom-in" class="h-4 w-4"></i>
+											</button>
+											<button id="pdf-download" type="button" class="ml-1 inline-flex h-8 items-center gap-2 rounded-lg border border-white/15 bg-white/10 px-2.5 text-xs font-medium text-white transition hover:bg-white/20 sm:px-3">
+												<i data-lucide="download" class="h-4 w-4"></i>
+												<span class="hidden sm:inline">Скачать</span>
+											</button>
+										</div>
+									</div>
+									<div id="pdf-scroll" class="flex min-h-0 flex-1 items-start justify-center overflow-auto bg-gray-950/60 p-4">
+										<canvas id="pdf-canvas" class="rounded-lg bg-white shadow-2xl" aria-label="PDF page"></canvas>
+									</div>
+								</div>
 							</div>
 						</div>
 					</div>
@@ -228,6 +256,7 @@
 	</div>
 
 	<script src="/static/vendor/lucide.min.js"></script>
+	<script src="/static/vendor/pdfjs/pdf.min.js" defer></script>
 	<script src="/static/js/app.js"></script>
 </body>
 </html>

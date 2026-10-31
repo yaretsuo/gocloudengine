@@ -138,13 +138,20 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `<div id="app"`)
 	require.Contains(t, body, `id="preview-modal"`)
 	require.Contains(t, body, `id="preview-image"`)
-	require.Contains(t, body, `id="preview-pdf"`)
 	require.Contains(t, body, `id="preview-pdf-wrap"`)
+	require.Contains(t, body, `id="pdf-canvas"`)
+	require.Contains(t, body, `id="pdf-prev"`)
+	require.Contains(t, body, `id="pdf-next"`)
+	require.Contains(t, body, `id="pdf-page-info"`)
+	require.Contains(t, body, `id="pdf-zoom-in"`)
+	require.Contains(t, body, `id="pdf-zoom-out"`)
+	require.Contains(t, body, `id="pdf-download"`)
 	require.Contains(t, body, `id="preview-spinner"`)
 	require.Contains(t, body, `id="preview-close"`)
 	require.Contains(t, body, `max-h-[85vh]`)
 	require.Contains(t, body, `max-w-[90vw]`)
 	require.Contains(t, body, `rounded-full`)
+	require.Contains(t, body, `/static/vendor/pdfjs/pdf.min.js`)
 }
 
 func TestAppJSWiresPreviewFlow(t *testing.T) {
@@ -163,7 +170,12 @@ func TestAppJSWiresPreviewFlow(t *testing.T) {
 	require.Contains(t, body, "URL.revokeObjectURL")
 	require.Contains(t, body, "application/pdf")
 	require.Contains(t, body, `mime.startsWith("image/")`)
-	require.Contains(t, body, "#toolbar=0&navpanes=0&scrollbar=0")
+	require.Contains(t, body, "pdfjsLib")
+	require.Contains(t, body, "getDocument")
+	require.Contains(t, body, "pdf.worker.min.js")
+	require.Contains(t, body, "isEvalSupported: false")
+	require.Contains(t, body, "pdfDoc.destroy()")
+	require.Contains(t, body, `"pdf-canvas"`)
 	require.Contains(t, body, `"preview-pdf-wrap"`)
 }
 
@@ -186,6 +198,8 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 		"/static/vendor/tailwind.min.css",
 		"/static/vendor/lucide.min.js",
 		"/static/vendor/InterVariable.woff2",
+		"/static/vendor/pdfjs/pdf.min.js",
+		"/static/vendor/pdfjs/pdf.worker.min.js",
 		"/static/js/theme-init.js",
 	} {
 		t.Run(path, func(t *testing.T) {
