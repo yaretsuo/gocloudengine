@@ -1,41 +1,143 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="h-full">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Sign in — gocloudengine</title>
+	<title>Sign in — GoCloudEngine</title>
+
+	<script>
+		try {
+			if (localStorage.getItem("theme") === "dark") {
+				document.documentElement.classList.add("dark");
+			}
+		} catch (e) { /* localStorage can be unavailable in private mode */ }
+	</script>
+
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+	<script src="https://cdn.tailwindcss.com"></script>
+	<script>
+		tailwind.config = {
+			darkMode: "class",
+			theme: {
+				extend: {
+					fontFamily: {
+						sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"]
+					}
+				}
+			}
+		};
+	</script>
+
 	<link rel="stylesheet" href="/static/css/app.css">
+	<script src="https://unpkg.com/lucide@latest"></script>
 </head>
-<body>
-	<main class="auth-page">
-		<form id="login-form" class="auth-card" method="post" action="/login">
-			<h1 class="auth-title">gocloudengine</h1>
-			<p class="auth-subtitle">Sign in to your files</p>
+<body class="h-full bg-slate-50 font-sans text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+	<main class="login-page">
+		<button id="theme-toggle" type="button" class="icon-btn login-theme" aria-label="Toggle theme" title="Switch to dark theme">
+			<i data-lucide="sun" class="theme-icon theme-icon-sun"></i>
+			<i data-lucide="moon" class="theme-icon theme-icon-moon"></i>
+		</button>
 
-			<label class="field">
-				<span class="field-label">Email</span>
-				<input class="input" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" required>
-			</label>
+		<div class="login-shell">
+			<section class="login-brand-panel" aria-label="GoCloudEngine">
+				<div class="relative z-10 flex items-center gap-3">
+					<span class="logo-mark logo-mark-invert"><i data-lucide="cloud"></i></span>
+					<span class="text-[17px] font-semibold tracking-tight text-white">
+						GoCloud<span class="text-blue-100">Engine</span>
+					</span>
+				</div>
 
-			<label class="field">
-				<span class="field-label">Password</span>
-				<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
-			</label>
+				<div class="relative z-10 my-10">
+					<h1 class="max-w-sm text-3xl font-bold leading-tight tracking-tight text-white">
+						All your files.<br>One calm place.
+					</h1>
+					<p class="mt-4 max-w-sm text-sm leading-relaxed text-blue-100/90">
+						Fast, secure and private storage for your whole team — hosted on your own infrastructure.
+					</p>
 
-			{{if .Enabled}}
-			<label class="field" id="totp-field">
-				<span class="field-label">Two-factor code</span>
-				<input class="input" type="text" name="totp_code" id="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code">
-			</label>
-			{{end}}
+					<ul class="mt-8 space-y-4">
+						<li class="login-feature">
+							<span class="login-feature-icon"><i data-lucide="lock"></i></span>
+							<div>
+								<p class="text-sm font-semibold text-white">Private by default</p>
+								<p class="text-xs text-blue-100/80">Your data never leaves your server.</p>
+							</div>
+						</li>
+						<li class="login-feature">
+							<span class="login-feature-icon"><i data-lucide="shield-check"></i></span>
+							<div>
+								<p class="text-sm font-semibold text-white">Two-factor ready</p>
+								<p class="text-xs text-blue-100/80">Protect your account with TOTP.</p>
+							</div>
+						</li>
+						<li class="login-feature">
+							<span class="login-feature-icon"><i data-lucide="folder-open"></i></span>
+							<div>
+								<p class="text-sm font-semibold text-white">Any file, organized</p>
+								<p class="text-xs text-blue-100/80">Folders, uploads and quick downloads.</p>
+							</div>
+						</li>
+					</ul>
+				</div>
 
-			<div id="login-error" class="alert alert-error" hidden></div>
+				<p class="relative z-10 text-xs text-blue-100/70">Self-hosted file storage</p>
+			</section>
 
-			<button class="btn btn-primary btn-block" type="submit">Sign in</button>
-		</form>
-		<p class="auth-alt">No account yet? Ask your administrator or create one via the CLI.</p>
+			<section class="login-form-panel">
+				<div class="mb-8">
+					<div class="mb-6 flex items-center gap-2.5 lg:hidden">
+						<span class="logo-mark"><i data-lucide="cloud"></i></span>
+						<span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
+							GoCloud<span class="text-blue-600 dark:text-blue-400">Engine</span>
+						</span>
+					</div>
+					<h2 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Welcome back</h2>
+					<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to your workspace.</p>
+				</div>
+
+				<form id="login-form" method="post" action="/login">
+					<label class="field">
+						<span class="field-label">Email</span>
+						<div class="input-icon-wrap">
+							<i data-lucide="mail" class="input-icon" aria-hidden="true"></i>
+							<input class="input with-icon" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" placeholder="you@example.com" required>
+						</div>
+					</label>
+
+					<label class="field">
+						<span class="field-label">Password</span>
+						<div class="input-icon-wrap">
+							<i data-lucide="key-round" class="input-icon" aria-hidden="true"></i>
+							<input class="input with-icon" type="password" name="password" id="password" autocomplete="current-password" placeholder="Enter your password" required>
+						</div>
+					</label>
+
+					{{if .Enabled}}
+					<label class="field" id="totp-field">
+						<span class="field-label">Two-factor code</span>
+						<div class="input-icon-wrap">
+							<i data-lucide="shield-check" class="input-icon" aria-hidden="true"></i>
+							<input class="input with-icon" type="text" name="totp_code" id="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code">
+						</div>
+					</label>
+					{{end}}
+
+					<div id="login-error" class="alert alert-error" hidden></div>
+
+					<button class="btn btn-primary login-submit" type="submit">
+						<span>Sign in</span>
+						<i data-lucide="arrow-right"></i>
+					</button>
+				</form>
+
+				<p class="auth-alt">No account yet? Ask your administrator or create one via the CLI.</p>
+			</section>
+		</div>
 	</main>
 
-	 <script src="/static/js/app.js"></script>
+	<script src="/static/js/app.js"></script>
 </body>
 </html>

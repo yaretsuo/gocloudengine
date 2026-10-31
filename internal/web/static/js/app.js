@@ -3,8 +3,14 @@
 
 const TOKEN_KEY = "access_token";
 const REFRESH_KEY = "refresh_token";
+const THEME_KEY = "theme";
 
 let currentFolderId = null; // null = root
+let folderPath = []; // [{ id, name }] from root to the current folder
+let statusTimer = null;
+let activeMenuFile = null;
+let activeMenuButton = null;
+let lastFocusedBeforeModal = null;
 
 function getToken() { return localStorage.getItem(TOKEN_KEY); }
 function getRefreshToken() { return localStorage.getItem(REFRESH_KEY); }
@@ -17,15 +23,141 @@ function clearSession() {
 	localStorage.removeItem(REFRESH_KEY);
 }
 
+/* ---------------- theme & icons ---------------- */
+
+function refreshIcons() {
+	if (window.lucide && typeof window.lucide.createIcons === "function") {
+		window.lucide.createIcons();
+	}
+}
+
+function applyTheme(dark, persist) {
+	document.documentElement.classList.toggle("dark", dark);
+	if (persist) {
+		try { localStorage.setItem(THEME_KEY, dark ? "dark" : "light"); } catch { /* ignore */ }
+	}
+	document.querySelectorAll("#theme-toggle").forEach((btn) => {
+		btn.setAttribute("aria-pressed", dark ? "true" : "false");
+		btn.setAttribute("title", dark ? "Switch to light theme" : "Switch to dark theme");
+	});
+}
+
+function initTheme() {
+	let stored = null;
+	try { stored = localStorage.getItem(THEME_KEY); } catch { /* ignore */ }
+	applyTheme(stored === "dark", false);
+
+	const toggle = document.getElementById("theme-toggle");
+	if (!toggle) { return; }
+	toggle.addEventListener("click", () => {
+		const dark = !document.documentElement.classList.contains("dark");
+		applyTheme(dark, true);
+	});
+}
+
+/* ---------------- mobile sidebar ---------------- */
+
+function setSidebarOpen(open) {
+	const sidebar = document.getElementById("sidebar");
+	const backdrop = document.getElementById("sidebar-backdrop");
+	if (sidebar) { sidebar.classList.toggle("is-open", open); }
+	if (backdrop) { backdrop.classList.toggle("is-open", open); }
+}
+
+function closeSidebar() { setSidebarOpen(false); }
+
+/* ---------------- authenticated requests ---------------- */
+
+// One in-flight silent refresh shared by every request that receives a 401 at
+// the same time. Without this, concurrent refreshes would rotate the refresh
+// token several times and the backend would revoke the whole token family.
+let refreshPromise = null;
+
+// Public auth endpoints never carry a bearer token and never trigger a silent
+// refresh (a 401 there means bad credentials, not an expired access token).
+const PUBLIC_AUTH_PATHS = new Set([
+	"/api/v1/auth/login",
+	"/api/v1/auth/refresh",
+	"/api/v1/auth/logout",
+	"/api/v1/auth/otp/setup",
+	"/api/v1/auth/otp/confirm",
+]);
+
+function redirectToLogin() {
+	clearSession();
+	if (window.location.pathname !== "/login") {
+		window.location.href = "/login";
+	}
+}
+
+async function requestNewTokens() {
+	const refreshToken = getRefreshToken();
+	if (!refreshToken) { throw new Error("No refresh token"); }
+
+	// Use the raw fetch here: fetchWithAuth must never call itself.
+	const res = await fetch("/api/v1/auth/refresh", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ refresh_token: refreshToken }),
+	});
+	if (!res.ok) { throw new Error("Refresh failed"); }
+
+	let data = null;
+	try { data = await res.json(); } catch { /* invalid body */ }
+	if (!data || !data.access_token || !data.refresh_token) {
+		throw new Error("Invalid refresh response");
+	}
+
+	setSession(data.access_token, data.refresh_token);
+	return data.access_token;
+}
+
+function refreshAccessToken() {
+	if (!refreshPromise) {
+		refreshPromise = requestNewTokens().finally(() => { refreshPromise = null; });
+	}
+	return refreshPromise;
+}
+
+async function fetchWithAuth(input, init = {}) {
+	const request = new Request(input, init);
+	const path = new URL(request.url, window.location.origin).pathname;
+	const isPublicAuth = PUBLIC_AUTH_PATHS.has(path);
+
+	if (!isPublicAuth) {
+		const token = getToken();
+		if (token) { request.headers.set("Authorization", `Bearer ${token}`); }
+	}
+
+	// Clone before fetch() consumes the body: a Request body can be read only
+	// once, which is critical for multipart file uploads that need to be
+	// replayed after a silent refresh.
+	const retryRequest = request.clone();
+
+	let response = await fetch(request);
+	if (response.status !== 401 || isPublicAuth) { return response; }
+
+	let token;
+	try {
+		token = await refreshAccessToken();
+	} catch {
+		redirectToLogin();
+		return response;
+	}
+
+	retryRequest.headers.set("Authorization", `Bearer ${token}`);
+	// Retry at most once; any further 401 is returned to the caller.
+	return fetch(retryRequest);
+}
+
 async function api(path, options = {}) {
-	const token = getToken();
-	const headers = { Authorization: `Bearer ${token}` };
+	const headers = { ...(options.headers || {}) };
 	if (options.body instanceof FormData) {
 		// Let the browser set the multipart boundary.
 	} else {
 		headers["Content-Type"] = "application/json";
 	}
-	const res = await fetch(path, { ...options, headers });
+	const res = await fetchWithAuth(path, { ...options, headers });
 	let data = null;
 	const text = await res.text();
 	if (text) { try { data = JSON.parse(text); } catch { /* non-JSON body */ } }
@@ -44,6 +176,11 @@ function showStatus(msg, isError) {
 	el.textContent = msg;
 	el.classList.toggle("error", !!isError);
 	el.hidden = false;
+	if (statusTimer) { clearTimeout(statusTimer); }
+	statusTimer = setTimeout(() => {
+		el.hidden = true;
+		statusTimer = null;
+	}, isError ? 6000 : 3500);
 }
 
 /* ---------------- login ---------------- */
@@ -129,47 +266,457 @@ async function handleSetupConfirm(e) {
 
 async function loadFolder(folderId) {
 	currentFolderId = folderId;
-	const foldersRes = await api("/api/v1/folders?parent_id=" + (folderId || ""));
-	const filesRes = await api("/api/v1/files?folder_id=" + (folderId || "") + "&limit=100");
+	renderBreadcrumbs();
 
-	renderFolders(foldersRes.data ? foldersRes.data.items : []);
-	renderFiles(filesRes.data ? filesRes.data.items : []);
+	const [foldersRes, filesRes] = await Promise.all([
+		api("/api/v1/folders?parent_id=" + (folderId || "")),
+		api("/api/v1/files?folder_id=" + (folderId || "") + "&limit=100"),
+	]);
+
+	const folders = foldersRes.data && Array.isArray(foldersRes.data.items) ? foldersRes.data.items : [];
+	const files = filesRes.data && Array.isArray(filesRes.data.items) ? filesRes.data.items : [];
+	renderFolders(folders);
+	renderFiles(files);
+}
+
+function openFolder(folder) {
+	folderPath.push({ id: folder.id, name: folder.name });
+	closeSidebar();
+	loadFolder(folder.id);
+}
+
+function goToCrumb(index) {
+	if (index === 0) {
+		folderPath = [];
+		loadFolder(null);
+		return;
+	}
+	folderPath = folderPath.slice(0, index);
+	loadFolder(folderPath[index - 1].id);
+}
+
+function renderBreadcrumbs() {
+	const nav = document.getElementById("breadcrumbs");
+	if (!nav) { return; }
+
+	const parts = [{ id: null, name: "My files" }, ...folderPath];
+	nav.innerHTML = "";
+	parts.forEach((part, index) => {
+		if (index > 0) {
+			const sep = document.createElement("span");
+			sep.className = "crumb-sep";
+			sep.innerHTML = '<i data-lucide="chevron-right"></i>';
+			nav.appendChild(sep);
+		}
+
+		const btn = document.createElement("button");
+		btn.type = "button";
+		btn.className = "crumb" + (index === parts.length - 1 ? " crumb-current" : "");
+		if (index === 0) {
+			btn.innerHTML = '<i data-lucide="home"></i>';
+			const label = document.createElement("span");
+			label.textContent = part.name;
+			btn.appendChild(label);
+		} else {
+			btn.textContent = part.name;
+		}
+		if (index !== parts.length - 1) {
+			btn.addEventListener("click", () => goToCrumb(index));
+		}
+		nav.appendChild(btn);
+	});
+	refreshIcons();
+}
+
+function emptyState(icon, title, text) {
+	return `<div class="empty-state">
+		<div class="empty-icon"><i data-lucide="${icon}"></i></div>
+		<p class="empty-title">${title}</p>
+		<p class="empty-text">${text}</p>
+	</div>`;
+}
+
+function setCount(id, count) {
+	const el = document.getElementById(id);
+	if (el) { el.textContent = String(count); }
 }
 
 function renderFolders(items) {
 	const el = document.getElementById("folder-list");
+	if (!el) { return; }
 	el.innerHTML = "";
-	if (!items.length) { el.innerHTML = '<p class="empty">No folders yet.</p>'; return; }
-	for (const f of items) {
-		const row = document.createElement("div");
-		row.className = "list-row folder-row";
-		row.dataset.id = f.id;
-		row.innerHTML = `<span class="list-icon">📁</span><span class="list-name"></span><span class="list-meta"></span>`;
-		row.querySelector(".list-name").textContent = f.name;
-		row.querySelector(".list-meta").textContent = new Date(f.created_at).toLocaleDateString();
-		row.addEventListener("click", () => loadFolder(f.id));
-	 el.appendChild(row);
+	setCount("folder-count", items.length);
+
+	if (!items.length) {
+		el.innerHTML = emptyState("folder-plus", "No folders yet", "Create a folder to keep your files organized.");
+		refreshIcons();
+		return;
 	}
+
+	for (const f of items) {
+		const card = document.createElement("div");
+		card.className = "file-card folder-card folder-row";
+		card.dataset.id = f.id;
+		card.setAttribute("role", "button");
+		card.tabIndex = 0;
+		card.innerHTML = `
+			<div class="file-card-top">
+				<span class="file-icon icon-folder"><i data-lucide="folder"></i></span>
+			</div>
+			<div class="file-card-body">
+				<p class="file-name"></p>
+				<p class="file-meta"><span>Folder</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span></p>
+			</div>`;
+		const name = card.querySelector(".file-name");
+		name.textContent = f.name;
+		name.title = f.name;
+		card.addEventListener("click", () => openFolder(f));
+		card.addEventListener("keydown", (e) => {
+			if (e.key === "Enter" || e.key === " ") {
+				e.preventDefault();
+				openFolder(f);
+			}
+		});
+		el.appendChild(card);
+	}
+	refreshIcons();
 }
 
 function renderFiles(items) {
 	const el = document.getElementById("file-list");
+	if (!el) { return; }
 	el.innerHTML = "";
-	if (!items.length) { el.innerHTML = '<p class="empty">No files yet.</p>'; return; }
-	for (const f of items) {
-		const row = document.createElement("div");
-		row.className = "list-row file-row";
-		row.dataset.id = f.id;
-		row.innerHTML = `
-			<span class="list-icon">📄</span>
-			<span class="list-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
-			<span class="list-meta">${formatSize(f.size)}</span>
-			<button class="btn btn-ghost btn-sm" type="button" data-action="download">Download</button>
-			<button class="btn btn-ghost btn-sm" type="button" data-action="delete">Delete</button>`;
-		row.querySelector('[data-action="download"]').addEventListener("click", () => downloadFile(f));
-		row.querySelector('[data-action="delete"]').addEventListener("click", () => deleteFile(f));
-		el.appendChild(row);
+	setCount("file-count", items.length);
+
+	if (!items.length) {
+		el.innerHTML = emptyState("file-up", "No files yet", "Drag files here or use the Upload button to add your first file.");
+		refreshIcons();
+		return;
 	}
+
+	for (const f of items) {
+		const visual = fileVisual(f);
+		const card = document.createElement("div");
+		card.className = "file-card file-row";
+		card.dataset.id = f.id;
+		card.innerHTML = `
+			<div class="file-card-top">
+				<span class="file-icon ${visual.cls}"><i data-lucide="${visual.icon}"></i></span>
+				<div class="file-card-actions">
+					<button class="icon-btn" type="button" data-action="menu" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">
+						<i data-lucide="more-vertical"></i>
+					</button>
+				</div>
+			</div>
+			<div class="file-card-body">
+				<p class="file-name"></p>
+				<p class="file-meta">
+					<span>${visual.label}</span><span class="dot"></span><span>${formatSize(f.size)}</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span>
+				</p>
+			</div>`;
+		const name = card.querySelector(".file-name");
+		name.textContent = f.name;
+		name.title = f.name;
+
+		const menuButton = card.querySelector('[data-action="menu"]');
+		menuButton.addEventListener("click", (e) => {
+			e.stopPropagation();
+			openFileMenu(menuButton, f);
+		});
+		el.appendChild(card);
+	}
+	refreshIcons();
+}
+
+function fileVisual(f) {
+	const name = String(f.name || "").toLowerCase();
+	const mime = String(f.mime || "").toLowerCase();
+	const ext = name.includes(".") ? name.split(".").pop() : "";
+
+	if (mime === "application/pdf" || ext === "pdf") {
+		return { icon: "file-text", cls: "icon-pdf", label: "PDF" };
+	}
+	if (mime.startsWith("image/")) {
+		return { icon: "image", cls: "icon-image", label: "Image" };
+	}
+	if (mime.startsWith("video/")) {
+		return { icon: "video", cls: "icon-video", label: "Video" };
+	}
+	if (mime.startsWith("audio/")) {
+		return { icon: "music", cls: "icon-audio", label: "Audio" };
+	}
+	if (/zip|rar|7z|tar|gzip/.test(mime) || ["zip", "rar", "7z", "tar", "gz"].includes(ext)) {
+		return { icon: "archive", cls: "icon-archive", label: "Archive" };
+	}
+	if (mime.startsWith("text/") || ["txt", "md", "csv", "json", "log"].includes(ext)) {
+		return { icon: "file-text", cls: "icon-text", label: "Document" };
+	}
+	return { icon: "file", cls: "icon-generic", label: "File" };
+}
+
+async function loadProfile() {
+	const res = await api("/api/v1/me");
+	if (!res.ok || !res.data) { return; }
+
+	const email = res.data.email || "";
+	const used = Number(res.data.used_bytes) || 0;
+	const quota = Number(res.data.quota_bytes) || 0;
+
+	const emailEl = document.getElementById("profile-email");
+	if (emailEl) { emailEl.textContent = email || "Account"; }
+
+	const initialEl = document.getElementById("profile-initial");
+	if (initialEl) {
+		initialEl.textContent = (email.trim().charAt(0) || "U").toUpperCase();
+		initialEl.title = email;
+	}
+
+	const storageText = document.getElementById("storage-text");
+	if (storageText) { storageText.textContent = quota > 0 ? `${formatSize(used)} / ${formatSize(quota)}` : formatSize(used); }
+
+	const detail = document.getElementById("storage-detail");
+	if (detail) {
+		detail.textContent = quota > 0
+			? `${formatSize(used)} used of ${formatSize(quota)}`
+			: `${formatSize(used)} used`;
+	}
+
+	const pct = quota > 0 ? Math.min(100, Math.max(0, (used / quota) * 100)) : 0;
+	const fill = document.getElementById("storage-fill");
+	if (fill) {
+		fill.style.width = `${pct.toFixed(1)}%`;
+		fill.classList.toggle("is-warn", pct >= 80 && pct < 95);
+		fill.classList.toggle("is-danger", pct >= 95);
+	}
+	const bar = fill ? fill.parentElement : null;
+	if (bar && bar.hasAttribute("role")) {
+		bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+	}
+}
+
+/* ---------------- file menu & sharing ---------------- */
+
+function openFileMenu(button, file) {
+	const menu = document.getElementById("file-menu");
+	if (!menu) { return; }
+	if (activeMenuButton === button && !menu.hidden) {
+		closeFileMenu();
+		return;
+	}
+	closeFileMenu();
+
+	activeMenuFile = file;
+	activeMenuButton = button;
+	button.setAttribute("aria-expanded", "true");
+
+	menu.hidden = false;
+	const rect = button.getBoundingClientRect();
+	const menuRect = menu.getBoundingClientRect();
+
+	let left = rect.right - menuRect.width;
+	let top = rect.bottom + 6;
+	if (left < 8) { left = 8; }
+	if (left + menuRect.width > window.innerWidth - 8) {
+		left = window.innerWidth - menuRect.width - 8;
+	}
+	if (top + menuRect.height > window.innerHeight - 8) {
+		top = rect.top - menuRect.height - 6;
+	}
+	if (top < 8) { top = 8; }
+
+	menu.style.left = `${left}px`;
+	menu.style.top = `${top}px`;
+	refreshIcons();
+
+	const firstItem = menu.querySelector(".context-menu-item");
+	// preventScroll keeps the page from jumping when the fixed-position menu
+	// is focused; a scroll would otherwise trigger closeFileMenu().
+	if (firstItem) { firstItem.focus({ preventScroll: true }); }
+}
+
+function closeFileMenu() {
+	const menu = document.getElementById("file-menu");
+	if (menu) { menu.hidden = true; }
+	if (activeMenuButton) {
+		activeMenuButton.setAttribute("aria-expanded", "false");
+		activeMenuButton = null;
+	}
+	activeMenuFile = null;
+}
+
+async function shareFile(file, trigger) {
+	showStatus("Creating share link…");
+	const res = await api(`/api/v1/files/${file.id}/shares`, {
+		method: "POST",
+		body: JSON.stringify({}),
+	});
+	if (!res.ok) {
+		showStatus(`Share failed: ${errorMessage(res.data)}`, true);
+		return;
+	}
+
+	const data = res.data || {};
+	const url = data.url || (data.token ? `${location.origin}/s/${data.token}` : "");
+	if (!url) {
+		showStatus("Share failed: empty link", true);
+		return;
+	}
+	openShareModal(file, url, data.expires_at, trigger);
+}
+
+function openShareModal(file, url, expiresAt, trigger) {
+	const modal = document.getElementById("share-modal");
+	if (!modal) { return; }
+
+	lastFocusedBeforeModal = trigger || document.activeElement;
+
+	const nameEl = document.getElementById("share-file-name");
+	if (nameEl) { nameEl.textContent = file.name; }
+
+	const input = document.getElementById("share-link");
+	if (input) { input.value = url; }
+
+	const expiresEl = document.getElementById("share-expires");
+	if (expiresEl) {
+		const date = expiresAt ? new Date(expiresAt) : null;
+		expiresEl.textContent = date && !Number.isNaN(date.getTime())
+			? `Ссылка действует до ${date.toLocaleString()}`
+			: "";
+	}
+
+	const copyBtn = document.getElementById("share-copy");
+	if (copyBtn) {
+		copyBtn.classList.remove("is-copied");
+		const label = copyBtn.querySelector("span");
+		if (label) { label.textContent = "Скопировать"; }
+	}
+
+	modal.hidden = false;
+	document.body.classList.add("modal-open");
+	refreshIcons();
+
+	if (input) {
+		setTimeout(() => { input.focus(); input.select(); }, 0);
+	}
+}
+
+function closeShareModal() {
+	const modal = document.getElementById("share-modal");
+	if (!modal || modal.hidden) { return; }
+	modal.hidden = true;
+	document.body.classList.remove("modal-open");
+
+	if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
+		lastFocusedBeforeModal.focus();
+	}
+	lastFocusedBeforeModal = null;
+}
+
+async function copyShareLink() {
+	const input = document.getElementById("share-link");
+	const button = document.getElementById("share-copy");
+	if (!input) { return; }
+
+	let copied = false;
+	try {
+		if (navigator.clipboard && window.isSecureContext) {
+			await navigator.clipboard.writeText(input.value);
+			copied = true;
+		}
+	} catch {
+		// Clipboard API may be blocked (permissions, headless browser, etc.).
+		// Fall back to the legacy selection-based copy below.
+	}
+
+	if (!copied) {
+		try {
+			input.focus();
+			input.select();
+			copied = document.execCommand("copy");
+		} catch {
+			copied = false;
+		}
+	}
+
+	if (!copied) {
+		showStatus("Не удалось скопировать ссылку", true);
+		return;
+	}
+
+	if (button) {
+		const label = button.querySelector("span");
+		button.classList.add("is-copied");
+		if (label) { label.textContent = "Скопировано"; }
+		setTimeout(() => {
+			button.classList.remove("is-copied");
+			if (label) { label.textContent = "Скопировать"; }
+		}, 1800);
+	}
+}
+
+function bindFileMenu() {
+	const menu = document.getElementById("file-menu");
+	const modal = document.getElementById("share-modal");
+	if (!menu) { return; }
+
+	menu.addEventListener("click", async (e) => {
+		const item = e.target.closest("[data-menu-action]");
+		if (!item) { return; }
+		const file = activeMenuFile;
+		const trigger = activeMenuButton;
+		const action = item.dataset.menuAction;
+		closeFileMenu();
+		if (!file) { return; }
+
+		if (action === "download") { await downloadFile(file); }
+		if (action === "delete") { await deleteFile(file); }
+		if (action === "share") { await shareFile(file, trigger); }
+	});
+
+	menu.addEventListener("keydown", (e) => {
+		const items = [...menu.querySelectorAll(".context-menu-item")];
+		if (!items.length) { return; }
+		const index = items.indexOf(document.activeElement);
+		if (e.key === "ArrowDown") {
+			e.preventDefault();
+			items[(index + 1) % items.length].focus();
+		}
+		if (e.key === "ArrowUp") {
+			e.preventDefault();
+			items[(index - 1 + items.length) % items.length].focus();
+		}
+		if (e.key === "Escape") {
+			e.preventDefault();
+			closeFileMenu();
+		}
+	});
+
+	document.addEventListener("click", (e) => {
+		if (!e.target.closest("#file-menu") && !e.target.closest('[data-action="menu"]')) {
+			closeFileMenu();
+		}
+	});
+	window.addEventListener("resize", closeFileMenu);
+	window.addEventListener("scroll", closeFileMenu, true);
+
+	if (modal) {
+		modal.addEventListener("click", (e) => {
+			if (e.target === modal) { closeShareModal(); }
+		});
+		const closeBtn = document.getElementById("share-close");
+		const doneBtn = document.getElementById("share-done");
+		const copyBtn = document.getElementById("share-copy");
+		if (closeBtn) { closeBtn.addEventListener("click", closeShareModal); }
+		if (doneBtn) { doneBtn.addEventListener("click", closeShareModal); }
+		if (copyBtn) { copyBtn.addEventListener("click", copyShareLink); }
+	}
+
+	document.addEventListener("keydown", (e) => {
+		if (e.key === "Escape") {
+			closeFileMenu();
+			closeShareModal();
+		}
+	});
 }
 
 async function createFolder(name) {
@@ -193,18 +740,28 @@ async function uploadFiles(files) {
 		if (!res.ok) { showStatus(`Upload failed: ${errorMessage(res.data)}`, true); return; }
 	}
 	await loadFolder(currentFolderId);
+	await loadProfile();
 	showStatus("Upload complete");
 }
 
 async function deleteFile(f) {
 	const res = await api(`/api/v1/files/${f.id}`, { method: "DELETE" });
-	if (res.ok) { await loadFolder(currentFolderId); }
-	else { showStatus(`Delete failed: ${errorMessage(res.data)}`, true); }
+	if (res.ok) {
+		await loadFolder(currentFolderId);
+		await loadProfile();
+	} else {
+		showStatus(`Delete failed: ${errorMessage(res.data)}`, true);
+	}
 }
 
 async function downloadFile(f) {
-	const res = await api(`/api/v1/files/${f.id}/content`);
-	if (!res.ok) { showStatus(`Download failed: ${errorMessage(res.data)}`, true); return; }
+	const res = await fetchWithAuth(`/api/v1/files/${f.id}/content`);
+	if (!res.ok) {
+		let data = null;
+		try { data = await res.json(); } catch { /* non-JSON body */ }
+		showStatus(`Download failed: ${errorMessage(data)}`, true);
+		return;
+	}
 	const blob = await res.blob();
 	const url = URL.createObjectURL(blob);
 	const a = document.createElement("a");
@@ -218,12 +775,6 @@ async function downloadFile(f) {
 
 /* ---------------- helpers ---------------- */
 
-function escapeHtml(s) {
-	return String(s).replace(/[&<>"']/g, (c) => ({
-		"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-	}[c]));
-}
-
 function formatSize(bytes) {
 	if (bytes == null) { return ""; }
 	if (bytes < 1024) { return `${bytes} B`; }
@@ -233,42 +784,68 @@ function formatSize(bytes) {
 	return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
+function formatDate(value) {
+	if (!value) { return ""; }
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) { return ""; }
+	return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
 /* ---------------- index page wiring ---------------- */
 
 async function initIndex() {
 	if (!getToken()) { location.href = "/login"; return; }
 	document.getElementById("app").hidden = false;
-	await loadFolder(null);
+	await Promise.all([loadFolder(null), loadProfile()]);
 }
 
 function bindIndex() {
 	const fileInput = document.getElementById("file-input");
 	const uploadBtn = document.getElementById("upload");
 	const newFolderBtn = document.getElementById("new-folder");
+	const newFolderForm = document.getElementById("new-folder-form");
+	const newFolderName = document.getElementById("new-folder-name");
+	const newFolderCancel = document.getElementById("new-folder-cancel");
 	const signOutBtn = document.getElementById("sign-out");
 	const dropZone = document.getElementById("drop-zone");
-	const folderSection = document.getElementById("folder-section");
-	const fileSection = document.getElementById("file-section");
+	const sidebarToggle = document.getElementById("sidebar-toggle");
+	const sidebarClose = document.getElementById("sidebar-close");
+	const sidebarBackdrop = document.getElementById("sidebar-backdrop");
 
-	uploadBtn.addEventListener("click", () => fileInput.click());
+	uploadBtn.addEventListener("click", () => {
+		closeSidebar();
+		fileInput.click();
+	});
 	fileInput.addEventListener("change", async () => {
 		if (fileInput.files && fileInput.files.length) { await uploadFiles([...fileInput.files]); fileInput.value = ""; }
 	});
-	newFolderBtn.addEventListener("click", () => {
-		const toolbar = document.querySelector(".toolbar");
-		if (toolbar.querySelector("form.new-folder-form")) { return; }
-		const form = document.createElement("form");
-		form.className = "new-folder-form";
-		form.innerHTML = `<input class="input" placeholder="Folder name" required><button class="btn btn-primary" type="submit">Create</button><button class="btn btn-ghost" type="button">Cancel</button>`;
-		form.addEventListener("submit", async (ev) => {
-			ev.preventDefault();
-			const input = form.querySelector("input");
-			if (!input.value || !input.value.trim()) { return; }
-			const ok = await createFolder(input.value.trim());
-			if (ok) { form.remove(); }
+
+	if (newFolderBtn && newFolderForm && newFolderName) {
+		newFolderBtn.addEventListener("click", () => {
+			closeSidebar();
+			newFolderForm.hidden = false;
+			newFolderName.focus();
+			refreshIcons();
 		});
-		toolbar.appendChild(form);
-	});
+		newFolderForm.addEventListener("submit", async (ev) => {
+			ev.preventDefault();
+			const name = newFolderName.value.trim();
+			if (!name) { return; }
+			const ok = await createFolder(name);
+			if (ok) {
+				newFolderForm.reset();
+				newFolderForm.hidden = true;
+				showStatus("Folder created");
+			}
+		});
+		if (newFolderCancel) {
+			newFolderCancel.addEventListener("click", () => {
+				newFolderForm.reset();
+				newFolderForm.hidden = true;
+			});
+		}
+	}
+
 	signOutBtn.addEventListener("click", async () => {
 		const refresh = getRefreshToken();
 		if (refresh) { try { await api("/api/v1/auth/logout", { method: "POST", body: JSON.stringify({ refresh_token: refresh }) }); } catch { /* ignore */ } }
@@ -276,34 +853,81 @@ function bindIndex() {
 		location.href = "/login";
 	});
 
-	dropZone.addEventListener("dragover", (e) => { e.preventDefault(); dropZone.classList.add("drag-over"); });
-	dropZone.addEventListener("dragleave", (e) => { if (e.relatedTarget === null) dropZone.classList.remove("drag-over"); });
-	dropZone.addEventListener("drop", (e) => {
-		e.preventDefault();
-		dropZone.classList.remove("drag-over");
-		if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) { uploadFiles([...e.dataTransfer.files]); }
+	if (sidebarToggle) { sidebarToggle.addEventListener("click", () => setSidebarOpen(true)); }
+	if (sidebarClose) { sidebarClose.addEventListener("click", closeSidebar); }
+	if (sidebarBackdrop) { sidebarBackdrop.addEventListener("click", closeSidebar); }
+	document.addEventListener("keydown", (e) => {
+		if (e.key === "Escape") { closeSidebar(); }
 	});
 
-	// Row actions (download / delete) are bound at render time.
-	document.addEventListener("click", async (e) => {
-		const btn = e.target.closest("[data-action]");
-		if (!btn || !app.contains(btn)) { return; }
-		const row = btn.closest(".list-row");
-		if (!row) { return; }
-		const id = row.dataset.id;
-		const name = row.querySelector(".list-name") ? row.querySelector(".list-name").textContent : "";
-		if (btn.dataset.action === "download") { await downloadFile({ id, name }); }
-		if (btn.dataset.action === "delete") {
-			const res = await api(`/api/v1/files/${id}`, { method: "DELETE" });
-			if (res.ok) { await loadFolder(currentFolderId); }
-			else { showStatus(`Delete failed: ${errorMessage(res.data)}`, true); }
-		}
+	const setDropActive = (active) => {
+		if (dropZone) { dropZone.classList.toggle("drag-over", active); }
+	};
+
+	// Stop the browser from treating a dropped file as a navigation outside the
+	// drop zone. Without the window-level dragover handler some browsers show
+	// their own "drop file here" overlay and keep it on screen.
+	window.addEventListener("dragover", (e) => { e.preventDefault(); });
+	window.addEventListener("drop", (e) => {
+		e.preventDefault();
+		setDropActive(false);
 	});
+	window.addEventListener("dragleave", (e) => {
+		if (!e.relatedTarget) { setDropActive(false); }
+	});
+	window.addEventListener("blur", () => setDropActive(false));
+
+	if (dropZone) {
+		dropZone.addEventListener("dragenter", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			setDropActive(true);
+		});
+		dropZone.addEventListener("dragover", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.dataTransfer) { e.dataTransfer.dropEffect = "copy"; }
+			setDropActive(true);
+		});
+		dropZone.addEventListener("dragleave", (e) => {
+			e.preventDefault();
+			// relatedTarget is null when the pointer leaves the window; otherwise
+			// only clear when the pointer really left the drop zone (not a child).
+			if (!e.relatedTarget || !dropZone.contains(e.relatedTarget)) {
+				setDropActive(false);
+			}
+		});
+		dropZone.addEventListener("dragend", () => setDropActive(false));
+
+		dropZone.addEventListener("drop", async (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			setDropActive(false);
+
+			const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+			if (!files.length) { return; }
+
+			try {
+				await uploadFiles(files);
+			} catch (err) {
+				showStatus(`Upload failed: ${errorMessage(err)}`, true);
+			} finally {
+				// Never leave the drag overlay/state active, even if the upload
+				// request rejects or the folder refresh fails.
+				setDropActive(false);
+			}
+		});
+	}
+
+	bindFileMenu();
 }
 
 /* ---------------- bootstrap ---------------- */
 
 document.addEventListener("DOMContentLoaded", async () => {
+	initTheme();
+	refreshIcons();
+
 	const app = document.getElementById("app");
 	if (app) {
 		// Main page: guard client-side, redirect to /login without a token.

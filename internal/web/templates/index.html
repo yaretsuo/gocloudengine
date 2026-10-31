@@ -1,42 +1,221 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="h-full">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>gocloudengine</title>
+	<title>GoCloudEngine — My files</title>
+
+	<script>
+		// Apply the saved theme before the first paint to avoid a flash of the
+		// wrong colour scheme. Light is the default.
+		try {
+			if (localStorage.getItem("theme") === "dark") {
+				document.documentElement.classList.add("dark");
+			}
+		} catch (e) { /* localStorage can be unavailable in private mode */ }
+	</script>
+
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+	<script src="https://cdn.tailwindcss.com"></script>
+	<script>
+		tailwind.config = {
+			darkMode: "class",
+			theme: {
+				extend: {
+					fontFamily: {
+						sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"]
+					}
+				}
+			}
+		};
+	</script>
+
 	<link rel="stylesheet" href="/static/css/app.css">
+	<script src="https://unpkg.com/lucide@latest"></script>
 </head>
-<body>
-	<div id="app" class="app" hidden>
-		<header class="topbar">
-			<div class="topbar-inner">
-				<a class="brand" href="/">gocloudengine</a>
-				<button id="sign-out" class="btn btn-ghost" type="button">Sign out</button>
-			</div>
-		</header>
+<body class="h-full bg-slate-50 font-sans text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+	<div id="app" class="min-h-full" hidden>
+		<div class="app-shell">
+			<div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-		<main class="content">
-			<div class="toolbar">
-				<button id="new-folder" class="btn btn-secondary" type="button">New folder</button>
-				<button id="upload" class="btn btn-primary" type="button">Upload files</button>
-				<input id="file-input" type="file" multiple hidden>
-			</div>
-
-			<div id="drop-zone" class="drop-zone">
-				<div id="folder-section" class="section">
-					<h2 class="section-title">Folders</h2>
-					<div id="folder-list" class="list"></div>
+			<aside id="sidebar" class="sidebar" aria-label="Sidebar">
+				<div class="flex items-center justify-between px-5 py-5">
+					<a href="/" class="flex items-center gap-2.5" aria-label="GoCloudEngine home">
+						<span class="logo-mark"><i data-lucide="cloud"></i></span>
+						<span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
+							GoCloud<span class="text-blue-600 dark:text-blue-400">Engine</span>
+						</span>
+					</a>
+					<button id="sidebar-close" type="button" class="icon-btn lg:hidden" aria-label="Close menu">
+						<i data-lucide="x"></i>
+					</button>
 				</div>
-				<div id="file-section" class="section">
-					<h2 class="section-title">Files</h2>
-					<div id="file-list" class="list"></div>
+
+				<div class="px-4">
+					<button id="new-folder" class="sidebar-primary" type="button" title="Create a new folder">
+						<i data-lucide="plus"></i>
+						<span>New</span>
+					</button>
+					<button id="upload" class="sidebar-secondary mt-2" type="button">
+						<i data-lucide="upload-cloud"></i>
+						<span>Upload</span>
+					</button>
+					<input id="file-input" type="file" multiple hidden>
+				</div>
+
+				<nav class="mt-7 flex-1 px-3" aria-label="Account">
+					<p class="sidebar-label">Account</p>
+					<a href="/settings/2fa" class="sidebar-link">
+						<i data-lucide="shield-check"></i>
+						<span>Settings 2FA</span>
+					</a>
+					<button id="sign-out" class="sidebar-link" type="button">
+						<i data-lucide="log-out"></i>
+						<span>Sign out</span>
+					</button>
+				</nav>
+
+				<div class="storage-panel">
+					<div class="flex items-center justify-between gap-3 text-xs">
+						<span class="font-semibold text-slate-700 dark:text-slate-200">Storage</span>
+						<span id="storage-text" class="text-slate-500 dark:text-slate-400">—</span>
+					</div>
+					<div class="storage-bar" role="progressbar" aria-label="Storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+						<div id="storage-fill" class="storage-fill" style="width: 0%"></div>
+					</div>
+					<p id="storage-detail" class="storage-detail">Calculating usage…</p>
+				</div>
+			</aside>
+
+			<div class="flex min-h-screen min-w-0 flex-1 flex-col">
+				<header class="header">
+					<div class="flex h-full items-center gap-3 px-4 sm:px-6 lg:px-8">
+						<button id="sidebar-toggle" type="button" class="icon-btn lg:hidden" aria-label="Open menu">
+							<i data-lucide="menu"></i>
+						</button>
+
+						<div class="header-search">
+							<i data-lucide="search" aria-hidden="true"></i>
+							<input id="search" type="search" placeholder="Search files" autocomplete="off" aria-label="Search files and folders">
+						</div>
+
+						<div class="ml-auto flex items-center gap-1.5">
+							<button id="theme-toggle" type="button" class="icon-btn h-10 w-10" aria-label="Toggle theme" title="Switch to dark theme">
+								<i data-lucide="sun" class="theme-icon theme-icon-sun"></i>
+								<i data-lucide="moon" class="theme-icon theme-icon-moon"></i>
+							</button>
+
+							<div class="profile-chip" title="Signed in account">
+								<span id="profile-initial" class="profile-avatar">U</span>
+								<span class="hidden min-w-0 flex-col leading-tight sm:flex">
+									<span id="profile-email" class="max-w-[190px] truncate text-xs font-medium text-slate-700 dark:text-slate-200">Account</span>
+									<span class="text-[11px] text-slate-500 dark:text-slate-400">Personal storage</span>
+								</span>
+							</div>
+						</div>
+					</div>
+				</header>
+
+				<main id="drop-zone" class="main-content drop-zone">
+					<div class="drop-overlay" aria-hidden="true">
+						<div class="drop-overlay-card">
+							<i data-lucide="upload-cloud"></i>
+							<p>Drop files to upload</p>
+						</div>
+					</div>
+
+					<div class="content-wrap">
+						<nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
+
+						<div class="mt-2 flex flex-wrap items-end justify-between gap-3">
+							<div>
+								<h1 class="page-title">My files</h1>
+								<p class="page-subtitle">Everything you have uploaded, in one place.</p>
+							</div>
+						</div>
+
+						<form id="new-folder-form" class="new-folder-form" hidden>
+							<div class="new-folder-form-inner">
+								<i data-lucide="folder-plus" aria-hidden="true"></i>
+								<input id="new-folder-name" class="input" type="text" name="name" placeholder="Folder name" maxlength="255" autocomplete="off" required>
+								<button class="btn btn-primary" type="submit">Create</button>
+								<button id="new-folder-cancel" class="btn btn-secondary" type="button">Cancel</button>
+							</div>
+						</form>
+
+						<div class="file-sections">
+							<section id="folder-section" class="file-section" aria-labelledby="folders-heading">
+								<div class="section-head">
+									<h2 id="folders-heading" class="section-title">Folders</h2>
+									<span id="folder-count" class="section-count">0</span>
+								</div>
+								<div id="folder-list" class="file-grid"></div>
+							</section>
+
+							<section id="file-section" class="file-section" aria-labelledby="files-heading">
+								<div class="section-head">
+									<h2 id="files-heading" class="section-title">Files</h2>
+									<span id="file-count" class="section-count">0</span>
+								</div>
+								<div id="file-list" class="file-grid"></div>
+							</section>
+						</div>
+
+						<div id="status" class="status" role="status" aria-live="polite" hidden></div>
+					</div>
+				</main>
+
+				<div id="file-menu" class="context-menu" role="menu" aria-label="File actions" hidden>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="download">
+						<i data-lucide="download"></i>
+						<span>Скачать</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="share">
+						<i data-lucide="link-2"></i>
+						<span>Поделиться</span>
+					</button>
+					<div class="context-menu-sep" role="separator"></div>
+					<button type="button" class="context-menu-item context-menu-danger" role="menuitem" data-menu-action="delete">
+						<i data-lucide="trash-2"></i>
+						<span>Удалить</span>
+					</button>
+				</div>
+
+				<div id="share-modal" class="modal-backdrop" hidden>
+					<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+						<div class="modal-head">
+							<span class="modal-icon"><i data-lucide="link-2"></i></span>
+							<div class="min-w-0 flex-1">
+								<h2 id="share-modal-title" class="modal-title">Поделиться файлом</h2>
+								<p id="share-file-name" class="modal-subtitle"></p>
+							</div>
+							<button id="share-close" class="icon-btn" type="button" aria-label="Закрыть">
+								<i data-lucide="x"></i>
+							</button>
+						</div>
+
+						<div class="share-link-row">
+							<input id="share-link" class="input" type="text" readonly aria-label="Публичная ссылка">
+							<button id="share-copy" class="btn btn-primary share-copy" type="button">
+								<i data-lucide="copy"></i>
+								<span>Скопировать</span>
+							</button>
+						</div>
+						<p id="share-expires" class="share-expires"></p>
+						<p class="share-hint">По этой ссылке файл сможет скачать любой, у кого она есть.</p>
+
+						<div class="modal-actions">
+							<button id="share-done" class="btn btn-secondary" type="button">Готово</button>
+						</div>
+					</div>
 				</div>
 			</div>
-
-			<div id="status" class="status" hidden></div>
-		</main>
+		</div>
 	</div>
 
-	 <script src="/static/js/app.js"></script>
+	<script src="/static/js/app.js"></script>
 </body>
 </html>
