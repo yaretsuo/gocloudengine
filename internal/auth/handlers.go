@@ -96,39 +96,41 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 type totpSetupRequest struct {
-	Email    string `json:"email"`
 	Password string `json:"password"`
 }
 
 type totpConfirmRequest struct {
-	Email string `json:"email"`
-	Code  string `json:"code"`
+	Code string `json:"code"`
 }
 
 type totpConfirmResponse struct {
 	Enabled bool `json:"enabled"`
 }
 
-// SetupOTP verifies the caller's credentials and persists a freshly generated
-// TOTP secret, returning the enrollment challenge (secret, QR code, otpauth URL).
-// The factor becomes mandatory at login once the user confirms the code via
-// ConfirmOTP.
+// SetupOTP re-authenticates the caller with their password and stages a fresh
+// TOTP secret. The active factor is unchanged until ConfirmOTP succeeds.
 func (h *Handler) SetupOTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+
+	userID, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
 
 	var req totpSetupRequest
 	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if req.Email == "" || req.Password == "" {
-		httpx.WriteError(w, r, apperr.Validation("email and password are required"))
+	if req.Password == "" {
+		httpx.WriteError(w, r, apperr.Validation("password is required"))
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 	defer cancel()
-	setup, err := h.svc.SetupTOTP(ctx, req.Email, req.Password)
+	setup, err := h.svc.SetupTOTP(ctx, userID, req.Password)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -136,24 +138,30 @@ func (h *Handler) SetupOTP(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, setup)
 }
 
-// ConfirmOTP validates the TOTP code the user entered during enrollment. On
-// success the persisted secret becomes the active second factor.
+// ConfirmOTP validates a code against the pending secret and promotes it to the
+// active factor. It requires an authenticated session.
 func (h *Handler) ConfirmOTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+
+	userID, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
 
 	var req totpConfirmRequest
 	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if req.Email == "" || req.Code == "" {
-		httpx.WriteError(w, r, apperr.Validation("email and code are required"))
+	if req.Code == "" {
+		httpx.WriteError(w, r, apperr.Validation("code is required"))
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 	defer cancel()
-	if err := h.svc.ConfirmTOTP(ctx, req.Email, req.Code); err != nil {
+	if err := h.svc.ConfirmTOTP(ctx, userID, req.Code); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}

@@ -1,7 +1,15 @@
 /* GoCloudEngine — application styles.
-   Tailwind (CDN) handles layout utilities in the templates; this file owns the
-   design tokens and the reusable components that must also work on the
+   Tailwind utilities are built into /static/vendor/tailwind.min.css; this file
+   owns the design tokens and the reusable components that must also work on the
    server-rendered setup page (which does not load Tailwind). */
+
+@font-face {
+	font-family: "Inter";
+	font-style: normal;
+	font-weight: 100 900;
+	font-display: swap;
+	src: url("/static/vendor/InterVariable.woff2") format("woff2");
+}
 
 :root {
 	--bg: #f8fafc;
@@ -292,6 +300,7 @@ a:hover { text-decoration: none; }
 	overflow: hidden;
 }
 .storage-fill {
+	width: 0;
 	height: 100%;
 	border-radius: inherit;
 	background: linear-gradient(90deg, #2563eb, #7c3aed);

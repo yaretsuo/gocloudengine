@@ -138,8 +138,10 @@ func (r *PostgresRepository) SoftDeleteFile(ctx context.Context, ownerID, id uui
 }
 
 func (r *PostgresRepository) QuotaUsage(ctx context.Context, ownerID uuid.UUID) (int64, int64, error) {
+	// Trashed files keep consuming quota until the janitor removes their rows;
+	// otherwise delete/upload cycles could grow disk usage without bound.
 	const query = `
-		SELECT u.quota_bytes, COALESCE(SUM(f.size) FILTER (WHERE f.deleted_at IS NULL), 0)
+		SELECT u.quota_bytes, COALESCE(SUM(f.size), 0)
 		FROM users u
 		LEFT JOIN files f ON f.owner_id = u.id
 		WHERE u.id = $1
@@ -170,10 +172,12 @@ func (r *PostgresRepository) LockUserQuota(ctx context.Context, ownerID uuid.UUI
 }
 
 func (r *PostgresRepository) UsedBytes(ctx context.Context, ownerID uuid.UUID) (int64, error) {
+	// Count trashed files too: quota is returned only when the janitor
+	// physically deletes the row and its object.
 	const query = `
 		SELECT COALESCE(SUM(size), 0)
 		FROM files
-		WHERE owner_id = $1 AND deleted_at IS NULL`
+		WHERE owner_id = $1`
 	var used int64
 	if err := r.db.QueryRowContext(ctx, query, ownerID).Scan(&used); err != nil {
 		return 0, fmt.Errorf("sum used bytes: %w", err)

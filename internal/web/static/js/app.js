@@ -79,8 +79,6 @@ const PUBLIC_AUTH_PATHS = new Set([
 	"/api/v1/auth/login",
 	"/api/v1/auth/refresh",
 	"/api/v1/auth/logout",
-	"/api/v1/auth/otp/setup",
-	"/api/v1/auth/otp/confirm",
 ]);
 
 function redirectToLogin() {
@@ -185,13 +183,38 @@ function showStatus(msg, isError) {
 
 /* ---------------- login ---------------- */
 
+function setLoginButtonLabel(label) {
+	const button = document.getElementById("login-submit");
+	const text = button ? button.querySelector("span") : null;
+	if (text) { text.textContent = label; }
+}
+
+function revealTOTPField() {
+	const group = document.getElementById("totp-group");
+	if (!group || !group.classList.contains("hidden")) {
+		return;
+	}
+	group.classList.remove("hidden");
+	if (typeof group.animate === "function") {
+		group.animate(
+			[
+				{ opacity: 0, transform: "translateY(-6px)" },
+				{ opacity: 1, transform: "translateY(0)" },
+			],
+			{ duration: 180, easing: "ease-out" },
+		);
+	}
+	const field = document.getElementById("totp");
+	if (field) { field.focus(); }
+}
+
 async function handleLogin(e) {
 	e.preventDefault();
 	const errorEl = document.getElementById("login-error");
 	errorEl.hidden = true;
 	const email = document.getElementById("email").value.trim();
 	const password = document.getElementById("password").value;
-	const totpField = document.getElementById("totp_code");
+	const totpField = document.getElementById("totp");
 	const totp = totpField ? totpField.value.trim() : "";
 
 	const res = await api("/api/v1/auth/login", {
@@ -203,29 +226,50 @@ async function handleLogin(e) {
 		location.href = "/";
 		return;
 	}
-	const msg = errorMessage(res.data) || "Sign in failed";
-	if (res.status === 401 && res.data && res.data.error && res.data.error.code === "invalid_otp") {
-		const field = document.getElementById("totp_code");
-		if (field) { field.hidden = false; field.focus(); }
-		errorEl.textContent = "Enter your two-factor code to finish signing in.";
+
+	const code = res.data && res.data.error ? res.data.error.code : "";
+	const group = document.getElementById("totp-group");
+	const totpVisible = group && !group.classList.contains("hidden");
+
+	if (res.status === 401 && code === "invalid_otp") {
+		if (!totpVisible) {
+			revealTOTPField();
+			setLoginButtonLabel("Verify code");
+			errorEl.textContent = totp
+				? "That code is not valid. Try the next one."
+				: "Enter the 6-digit code from your authenticator app.";
+			if (totp && totpField) { totpField.select(); }
+		} else if (!totp) {
+			errorEl.textContent = "Enter the 6-digit code from your authenticator app.";
+			if (totpField) { totpField.focus(); }
+		} else {
+			errorEl.textContent = "That code is not valid. Try the next one.";
+			if (totpField) { totpField.focus(); totpField.select(); }
+		}
 	} else {
-		errorEl.textContent = msg;
+		errorEl.textContent = errorMessage(res.data) || "Sign in failed";
 	}
 	errorEl.hidden = false;
 }
 
 /* ---------------- 2FA setup ---------------- */
 
+async function loadSetupProfile() {
+	const res = await api("/api/v1/me");
+	if (!res.ok || !res.data) { return; }
+	const account = document.getElementById("setup-account");
+	if (account) { account.textContent = res.data.email || ""; }
+}
+
 async function handleSetup(e) {
 	e.preventDefault();
 	const errorEl = document.getElementById("setup-error");
 	errorEl.hidden = true;
-	const email = document.getElementById("email").value.trim();
 	const password = document.getElementById("password").value;
 
 	const res = await api("/api/v1/auth/otp/setup", {
 		method: "POST",
-		body: JSON.stringify({ email, password }),
+		body: JSON.stringify({ password }),
 	});
 	if (!res.ok) {
 		errorEl.textContent = errorMessage(res.data) || "Two-factor setup failed";
@@ -233,26 +277,37 @@ async function handleSetup(e) {
 		return;
 	}
 	const setup = res.data;
+	if (!setup || !setup.otp_qr_code) {
+		errorEl.textContent = "Two-factor setup returned an invalid response";
+		errorEl.hidden = false;
+		return;
+	}
 	document.getElementById("qr-container").innerHTML =
 		`<img id="qr" src="data:image/png;base64,${setup.otp_qr_code}" alt="TOTP QR code" width="256" height="256">`;
 	document.getElementById("secret-value").textContent = setup.otp_secret;
 	document.getElementById("otpauth-url").textContent = setup.otpauth_url;
-	document.getElementById("setup-step").hidden = false;
+
+	const setupForm = document.getElementById("setup-form");
+	if (setupForm) { setupForm.hidden = true; }
+	const step = document.getElementById("setup-step");
+	if (step) {
+		step.hidden = false;
+		step.scrollIntoView({ behavior: "smooth", block: "center" });
+	}
 
 	const codeInput = document.getElementById("setup-code");
-	if (codeInput) { codeInput.hidden = false; codeInput.focus(); }
+	if (codeInput) { codeInput.focus(); }
 }
 
 async function handleSetupConfirm(e) {
 	e.preventDefault();
-	const errorEl = document.getElementById("setup-error");
+	const errorEl = document.getElementById("setup-confirm-error");
 	errorEl.hidden = true;
-	const email = document.getElementById("email").value.trim();
-	const code = (document.getElementById("setup-code") || document.getElementById("totp_code") || {}).value || "";
+	const code = (document.getElementById("setup-code") || {}).value || "";
 
 	const res = await api("/api/v1/auth/otp/confirm", {
 		method: "POST",
-		body: JSON.stringify({ email, code }),
+		body: JSON.stringify({ code }),
 	});
 	if (res.ok) {
 		document.getElementById("setup-success").hidden = false;
@@ -958,9 +1013,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
+		if (!getToken()) { location.href = "/login"; return; }
 		setupForm.addEventListener("submit", handleSetup);
 		const confirmForm = document.getElementById("setup-confirm");
 		if (confirmForm) { confirmForm.addEventListener("submit", handleSetupConfirm); }
+		await loadSetupProfile();
 		return;
 	}
 });

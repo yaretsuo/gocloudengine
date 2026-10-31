@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/time/rate"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
@@ -62,16 +63,24 @@ func NewRouter(d Deps) http.Handler {
 	r.Head("/s/{token}", d.SharesHandler.PublicDownload)
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Post("/auth/login", d.AuthHandler.Login)
+		// Brute-force protection: five requests per minute per IP. A separate
+		// bucket keeps the enrollment flow from starving login attempts.
+		loginLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
+		otpLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
+
+		r.With(loginLimit).Post("/auth/login", d.AuthHandler.Login)
 		r.Post("/auth/refresh", d.AuthHandler.Refresh)
 		r.Post("/auth/logout", d.AuthHandler.Logout)
-
-		r.Post("/auth/otp/setup", d.AuthHandler.SetupOTP)
-		r.Post("/auth/otp/confirm", d.AuthHandler.ConfirmOTP)
 
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			r.Get("/me", d.UserHandler.Me)
+
+			// Enrollment is session-bound: requiring a valid access token is
+			// what prevents a password-only attacker from replacing the second
+			// factor (the original bypass).
+			r.With(otpLimit).Post("/auth/otp/setup", d.AuthHandler.SetupOTP)
+			r.With(otpLimit).Post("/auth/otp/confirm", d.AuthHandler.ConfirmOTP)
 
 			r.Post("/files", d.FilesHandler.Upload)
 			r.Get("/files", d.FilesHandler.List)

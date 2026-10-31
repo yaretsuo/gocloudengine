@@ -18,7 +18,8 @@ type Store interface {
 	ByEmail(ctx context.Context, email string) (User, error)
 	ByID(ctx context.Context, id uuid.UUID) (User, error)
 	Profile(ctx context.Context, id uuid.UUID) (Profile, error)
-	UpdateOTPSecret(ctx context.Context, id uuid.UUID, secret string) error
+	SetOTPSecretPending(ctx context.Context, id uuid.UUID, secret string) error
+	ActivateOTPSecret(ctx context.Context, id uuid.UUID, pendingSecret string) error
 }
 
 type PostgresStore struct {
@@ -50,7 +51,7 @@ func (s *PostgresStore) Create(ctx context.Context, email, passwordHash string, 
 
 func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error) {
 	const query = `
-		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret
+		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret, otp_secret_pending
 		FROM users
 		WHERE email = $1`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, email))
@@ -58,18 +59,50 @@ func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error)
 
 func (s *PostgresStore) ByID(ctx context.Context, id uuid.UUID) (User, error) {
 	const query = `
-		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret
+		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret, otp_secret_pending
 		FROM users
 		WHERE id = $1`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, id))
 }
 
-// UpdateOTPSecret persists the base32 TOTP secret of an account. An empty
-// secret disables two-factor authentication.
-func (s *PostgresStore) UpdateOTPSecret(ctx context.Context, id uuid.UUID, secret string) error {
-	const query = `UPDATE users SET otp_secret = $2 WHERE id = $1`
-	if _, err := s.db.ExecContext(ctx, query, id, secret); err != nil {
-		return fmt.Errorf("update otp secret: %w", err)
+// SetOTPSecretPending stages a base32 TOTP secret. It never changes the active
+// factor; ConfirmTOTP promotes the pending secret after the user proves
+// possession of it.
+func (s *PostgresStore) SetOTPSecretPending(ctx context.Context, id uuid.UUID, secret string) error {
+	const query = `UPDATE users SET otp_secret_pending = $2 WHERE id = $1`
+	res, err := s.db.ExecContext(ctx, query, id, secret)
+	if err != nil {
+		return fmt.Errorf("stage pending otp secret: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count staged otp secrets: %w", err)
+	}
+	if n == 0 {
+		return apperr.NotFound("user not found")
+	}
+	return nil
+}
+
+// ActivateOTPSecret promotes exactly the pending secret that was just
+// validated. The extra predicate closes the race between validation and
+// activation if another enrollment request replaced the pending value.
+func (s *PostgresStore) ActivateOTPSecret(ctx context.Context, id uuid.UUID, pendingSecret string) error {
+	const query = `
+		UPDATE users
+		SET otp_secret = otp_secret_pending,
+		    otp_secret_pending = NULL
+		WHERE id = $1 AND otp_secret_pending = $2`
+	res, err := s.db.ExecContext(ctx, query, id, pendingSecret)
+	if err != nil {
+		return fmt.Errorf("activate otp secret: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count activated otp secrets: %w", err)
+	}
+	if n == 0 {
+		return apperr.Conflict("two-factor enrollment is no longer pending")
 	}
 	return nil
 }
@@ -78,8 +111,8 @@ func (s *PostgresStore) UpdateOTPSecret(ctx context.Context, id uuid.UUID, secre
 // and intentionally lives here to keep /me a single query.
 func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, error) {
 	const query = `
-		SELECT u.id, u.email, u.password_hash, u.quota_bytes, u.created_at,
-		       COALESCE(SUM(f.size) FILTER (WHERE f.deleted_at IS NULL), 0)
+		SELECT u.id, u.email, u.quota_bytes, u.created_at,
+		       COALESCE(SUM(f.size), 0)
 		FROM users u
 		LEFT JOIN files f ON f.owner_id = u.id
 		WHERE u.id = $1
@@ -87,7 +120,7 @@ func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, err
 
 	var p Profile
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
-		&p.ID, &p.Email, &p.PasswordHash, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes,
+		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Profile{}, apperr.NotFound("user not found")
@@ -100,11 +133,12 @@ func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, err
 
 func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 	var (
-		u         User
-		otpSecret sql.NullString
+		u          User
+		otpSecret  sql.NullString
+		otpPending sql.NullString
 	)
 	err := row.Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret,
+		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret, &otpPending,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, apperr.NotFound("user not found")
@@ -113,5 +147,6 @@ func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 		return User{}, fmt.Errorf("load user: %w", err)
 	}
 	u.OTPSecret = otpSecret.String
+	u.OTPSecretPending = otpPending.String
 	return u, nil
 }

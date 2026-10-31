@@ -34,7 +34,25 @@ func (f *fakeUserStore) ByEmail(_ context.Context, email string) (users.User, er
 	return u, nil
 }
 
-func (f *fakeUserStore) UpdateOTPSecret(_ context.Context, id uuid.UUID, secret string) error {
+func (f *fakeUserStore) ByID(_ context.Context, id uuid.UUID) (users.User, error) {
+	if f.err != nil {
+		return users.User{}, f.err
+	}
+	u, ok := f.byID[id]
+	if !ok {
+		return users.User{}, apperr.NotFound("user not found")
+	}
+	return u, nil
+}
+
+func (f *fakeUserStore) save(u users.User) {
+	f.byID[u.ID] = u
+	if u.Email != "" {
+		f.byEmail[u.Email] = u
+	}
+}
+
+func (f *fakeUserStore) SetOTPSecretPending(_ context.Context, id uuid.UUID, secret string) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -42,8 +60,25 @@ func (f *fakeUserStore) UpdateOTPSecret(_ context.Context, id uuid.UUID, secret 
 	if !ok {
 		return apperr.NotFound("user not found")
 	}
-	u.OTPSecret = secret
-	f.byID[id] = u
+	u.OTPSecretPending = secret
+	f.save(u)
+	return nil
+}
+
+func (f *fakeUserStore) ActivateOTPSecret(_ context.Context, id uuid.UUID, pendingSecret string) error {
+	if f.err != nil {
+		return f.err
+	}
+	u, ok := f.byID[id]
+	if !ok {
+		return apperr.NotFound("user not found")
+	}
+	if u.OTPSecretPending != pendingSecret || pendingSecret == "" {
+		return apperr.Conflict("two-factor enrollment is no longer pending")
+	}
+	u.OTPSecret = u.OTPSecretPending
+	u.OTPSecretPending = ""
+	f.save(u)
 	return nil
 }
 
@@ -296,71 +331,144 @@ func TestLoginWithTOTPValidCodeIssuesTokens(t *testing.T) {
 }
 
 func TestLoginWithTOTPInvalidCodeRejected(t *testing.T) {
-	svc, _, c, user := newTestService(t)
+	svc, _, _, user := newTestService(t)
 	user.OTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 	store := svc.users.(*fakeUserStore)
-	store.byEmail[user.Email] = user
-	store.byID[user.ID] = user
+	store.save(user)
 
-	totp := NewTOTP(user.OTPSecret, defaultTOTPPeriod)
-	totp.now = c.Now
-	code, err := totp.GenerateCode()
-	require.NoError(t, err)
-	require.NoError(t, svc.ConfirmTOTP(context.Background(), user.Email, code))
-
-	// A wrong code at login time is rejected with a dedicated error code.
-	_, err = svc.Login(context.Background(), user.Email, testPassword, "000000", "")
+	_, err := svc.Login(context.Background(), user.Email, testPassword, "000000", "")
 	var ae *apperr.Error
 	require.True(t, errors.As(err, &ae))
 	require.Equal(t, http.StatusUnauthorized, ae.Status)
 	require.Equal(t, "invalid_otp", ae.Code)
 }
 
-func TestSetupTOTPVerifiesPasswordAndStoresSecret(t *testing.T) {
+func TestSetupTOTPStagesSecretWithoutActivatingIt(t *testing.T) {
 	svc, _, _, user := newTestService(t)
 
-	setup, err := svc.SetupTOTP(context.Background(), user.Email, testPassword)
+	setup, err := svc.SetupTOTP(context.Background(), user.ID, testPassword)
 	require.NoError(t, err)
 	require.NotEmpty(t, setup.Secret)
 	require.NotEmpty(t, setup.QRCode)
 	require.Contains(t, setup.OtpauthURL, "otpauth://totp/")
 
-	stored, ok := svc.users.(*fakeUserStore).byID[user.ID]
-	require.True(t, ok)
-	require.Equal(t, setup.Secret, stored.OTPSecret)
+	stored, err := svc.users.ByID(context.Background(), user.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.OTPSecret, "active factor must stay disabled until confirmation")
+	require.Equal(t, setup.Secret, stored.OTPSecretPending)
+
+	// Abandoning enrollment must not lock the user out: login still only
+	// consults the active factor.
+	_, err = svc.Login(context.Background(), user.Email, testPassword, "", "")
+	require.NoError(t, err)
 }
 
 func TestSetupTOTPRejectsWrongPassword(t *testing.T) {
-	svc, _, _, _ := newTestService(t)
+	svc, _, _, user := newTestService(t)
 
-	_, err := svc.SetupTOTP(context.Background(), "alice@example.com", "wrong")
+	_, err := svc.SetupTOTP(context.Background(), user.ID, "wrong")
 	var ae *apperr.Error
 	require.True(t, errors.As(err, &ae))
 	require.Equal(t, http.StatusUnauthorized, ae.Status)
 }
 
-func TestConfirmTOTPValidAndInvalidCodes(t *testing.T) {
+func TestSetupTOTPDoesNotReplaceActiveSecretBeforeConfirmation(t *testing.T) {
 	ctx := context.Background()
 	svc, _, c, user := newTestService(t)
+	oldSecret := "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	user.OTPSecret = oldSecret
 	store := svc.users.(*fakeUserStore)
-	user.OTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
-	store.byEmail[user.Email] = user
-	store.byID[user.ID] = user
+	store.save(user)
 
-	setup, err := svc.SetupTOTP(ctx, user.Email, testPassword)
+	setup, err := svc.SetupTOTP(ctx, user.ID, testPassword)
 	require.NoError(t, err)
-	store.byEmail[user.Email] = store.byID[user.ID]
+	require.NotEqual(t, oldSecret, setup.Secret)
 
-	enabled := NewTOTP(setup.Secret, defaultTOTPPeriod)
-	enabled.now = c.Now
-	code, err := enabled.GenerateCode()
+	stored, err := svc.users.ByID(ctx, user.ID)
 	require.NoError(t, err)
-	require.NoError(t, svc.ConfirmTOTP(ctx, user.Email, code))
+	require.Equal(t, oldSecret, stored.OTPSecret, "active factor must not change during setup")
+	require.Equal(t, setup.Secret, stored.OTPSecretPending)
 
-	err = svc.ConfirmTOTP(ctx, user.Email, "000000")
-	require.Error(t, err)
+	oldCode := totpCode(t, oldSecret, c)
+	newCode := totpCode(t, setup.Secret, c)
+
+	// The pending secret is not accepted at login yet.
+	_, err = svc.Login(ctx, user.Email, testPassword, newCode, "")
+	requireStatus(t, err, http.StatusUnauthorized)
+
+	// The current active factor still works.
+	_, err = svc.Login(ctx, user.Email, testPassword, oldCode, "")
+	require.NoError(t, err)
+
+	// Only an explicit confirmation promotes the new secret.
+	require.NoError(t, svc.ConfirmTOTP(ctx, user.ID, newCode))
+	stored, err = svc.users.ByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, setup.Secret, stored.OTPSecret)
+	require.Empty(t, stored.OTPSecretPending)
+
+	_, err = svc.Login(ctx, user.Email, testPassword, oldCode, "")
+	requireStatus(t, err, http.StatusUnauthorized)
+	_, err = svc.Login(ctx, user.Email, testPassword, newCode, "")
+	require.NoError(t, err)
+}
+
+func TestConfirmTOTPPromotesPendingSecret(t *testing.T) {
+	ctx := context.Background()
+	svc, _, c, user := newTestService(t)
+
+	setup, err := svc.SetupTOTP(ctx, user.ID, testPassword)
+	require.NoError(t, err)
+	code := totpCode(t, setup.Secret, c)
+	require.NoError(t, svc.ConfirmTOTP(ctx, user.ID, code))
+
+	stored, err := svc.users.ByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, setup.Secret, stored.OTPSecret)
+	require.Empty(t, stored.OTPSecretPending)
+
+	_, err = svc.Login(ctx, user.Email, testPassword, "000000", "")
+	var ae *apperr.Error
+	require.True(t, errors.As(err, &ae))
+	require.Equal(t, "invalid_otp", ae.Code)
+
+	_, err = svc.Login(ctx, user.Email, testPassword, code, "")
+	require.NoError(t, err)
+}
+
+func TestConfirmTOTPRequiresPendingEnrollment(t *testing.T) {
+	svc, _, _, user := newTestService(t)
+
+	err := svc.ConfirmTOTP(context.Background(), user.ID, "123456")
+	var ae *apperr.Error
+	require.True(t, errors.As(err, &ae))
+	require.Equal(t, http.StatusBadRequest, ae.Status)
+	require.Equal(t, "validation_error", ae.Code)
+}
+
+func TestConfirmTOTPRejectsWrongCodeAndKeepsPending(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _, user := newTestService(t)
+
+	setup, err := svc.SetupTOTP(ctx, user.ID, testPassword)
+	require.NoError(t, err)
+	err = svc.ConfirmTOTP(ctx, user.ID, "000000")
 	var ae *apperr.Error
 	require.True(t, errors.As(err, &ae))
 	require.Equal(t, http.StatusUnauthorized, ae.Status)
 	require.Equal(t, "invalid_otp", ae.Code)
+
+	stored, err := svc.users.ByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.OTPSecret)
+	require.Equal(t, setup.Secret, stored.OTPSecretPending)
+}
+
+func totpCode(t *testing.T, secret string, c *clock) string {
+	t.Helper()
+	v := NewTOTP(secret, defaultTOTPPeriod)
+	v.now = c.Now
+	code, err := v.GenerateCode()
+	require.NoError(t, err)
+	return code
 }

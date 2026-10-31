@@ -67,24 +67,19 @@ cp .env.example .env
 Open `.env` and set a real `JWT_SECRET` (at least 32 bytes). The rest of the defaults work
 with the bundled Compose file.
 
-### 2. Start PostgreSQL
+### 2. Start the stack
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-This launches PostgreSQL 16 on `localhost:5432`. The app itself runs as a local Go binary.
+This builds the distroless image and starts PostgreSQL, a one-shot `migrate` service and
+the app on <http://localhost:8080>. PostgreSQL is published only on `127.0.0.1:5432`.
 
-### 3. Apply migrations
+### 3. Create your first user
 
-```bash
-go run ./cmd/app migrate up
-# or: make migrate-up
-```
-
-### 4. Create your first user
-
-Registration is intentionally CLI-only:
+Registration is intentionally CLI-only. With the Compose stack running, use the local Go
+toolchain (it connects to the loopback-published database):
 
 ```bash
 go run ./cmd/app user create --email you@example.com --password 'change-me'
@@ -96,14 +91,19 @@ Prefer not to leave the password in shell history?
 printf '%s' 'change-me' | go run ./cmd/app user create --email you@example.com --password-stdin
 ```
 
-### 5. Run the server
+Sign in at **http://localhost:8080**. 🎉
+
+<details>
+<summary><b>Local development without the app container</b></summary>
 
 ```bash
+docker compose up -d db
+go run ./cmd/app migrate up
+go run ./cmd/app user create --email you@example.com --password 'change-me'
 go run ./cmd/app serve
-# or: make run
 ```
 
-Open **http://localhost:8080**, sign in, and start uploading. 🎉
+</details>
 
 <details>
 <summary><b>Production build</b></summary>
@@ -114,8 +114,8 @@ make build          # produces bin/app
 ./bin/app serve
 ```
 
-`make build` stamps the version from `git describe --tags`.
-
+`make build` stamps the version from `git describe --tags`. The Docker image is
+multi-stage (`golang:1.27-alpine` → `distroless/static:nonroot`) and runs as UID/GID 65532.
 </details>
 
 ### Configuration

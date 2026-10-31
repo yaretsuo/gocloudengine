@@ -1,0 +1,120 @@
+package httpx
+
+import (
+	"math"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/yaretsuo/gocloudengine/internal/apperr"
+)
+
+const (
+	rateLimitIdleTTL = 10 * time.Minute
+	rateLimitSweep   = time.Minute
+	rateLimitMaxKeys = 10_000
+)
+
+type rateVisitor struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
+}
+
+// RateLimiter is a small per-key (normally per-IP) token bucket. It is intended
+// for brute-force protection on authentication endpoints, not as a general
+// quota mechanism.
+type RateLimiter struct {
+	mu          sync.Mutex
+	visitors    map[string]*rateVisitor
+	limit       rate.Limit
+	burst       int
+	now         func() time.Time
+	lastCleanup time.Time
+}
+
+func NewRateLimiter(limit rate.Limit, burst int) *RateLimiter {
+	if burst < 1 {
+		burst = 1
+	}
+	now := time.Now
+	return &RateLimiter{
+		visitors:    make(map[string]*rateVisitor),
+		limit:       limit,
+		burst:       burst,
+		now:         now,
+		lastCleanup: now(),
+	}
+}
+
+// Allow reports whether key may perform another request now.
+func (l *RateLimiter) Allow(key string) bool {
+	now := l.now()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.sweepLocked(now)
+
+	v, ok := l.visitors[key]
+	if !ok {
+		if len(l.visitors) >= rateLimitMaxKeys {
+			return false
+		}
+		v = &rateVisitor{limiter: rate.NewLimiter(l.limit, l.burst)}
+		l.visitors[key] = v
+	}
+	v.lastSeen = now
+	return v.limiter.AllowN(now, 1)
+}
+
+func (l *RateLimiter) sweepLocked(now time.Time) {
+	if now.Sub(l.lastCleanup) < rateLimitSweep && len(l.visitors) < rateLimitMaxKeys {
+		return
+	}
+	l.lastCleanup = now
+	for key, v := range l.visitors {
+		if now.Sub(v.lastSeen) > rateLimitIdleTTL {
+			delete(l.visitors, key)
+		}
+	}
+}
+
+func (l *RateLimiter) retryAfterSeconds() int {
+	if l.limit <= 0 || math.IsInf(float64(l.limit), 0) {
+		return 60
+	}
+	seconds := int(math.Ceil(1 / float64(l.limit)))
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
+}
+
+// Middleware rejects requests over the limit with 429 and a Retry-After header.
+func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !l.Allow(clientKey(r)) {
+			w.Header().Set("Retry-After", strconv.Itoa(l.retryAfterSeconds()))
+			WriteError(w, r, apperr.New(http.StatusTooManyRequests, "rate_limited", "too many requests"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RateLimit returns a per-IP rate-limiting middleware.
+func RateLimit(limit rate.Limit, burst int) func(http.Handler) http.Handler {
+	return NewRateLimiter(limit, burst).Middleware
+}
+
+func clientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
+}

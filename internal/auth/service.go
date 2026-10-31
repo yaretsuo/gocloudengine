@@ -17,7 +17,9 @@ import (
 
 type UserStore interface {
 	ByEmail(ctx context.Context, email string) (users.User, error)
-	UpdateOTPSecret(ctx context.Context, id uuid.UUID, secret string) error
+	ByID(ctx context.Context, id uuid.UUID) (users.User, error)
+	SetOTPSecretPending(ctx context.Context, id uuid.UUID, secret string) error
+	ActivateOTPSecret(ctx context.Context, id uuid.UUID, pendingSecret string) error
 }
 
 // TokenPair is the response of login and refresh.
@@ -103,14 +105,21 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 		return users.User{}, err
 	}
 
-	ok, err := users.VerifyPassword(user.PasswordHash, password)
-	if err != nil {
-		return users.User{}, fmt.Errorf("verify password: %w", err)
-	}
-	if !ok {
-		return users.User{}, apperr.Unauthorized("invalid email or password")
+	if err := s.verifyUserPassword(user, password); err != nil {
+		return users.User{}, err
 	}
 	return user, nil
+}
+
+func (s *Service) verifyUserPassword(user users.User, password string) error {
+	ok, err := users.VerifyPassword(user.PasswordHash, password)
+	if err != nil {
+		return fmt.Errorf("verify password: %w", err)
+	}
+	if !ok {
+		return apperr.Unauthorized("invalid email or password")
+	}
+	return nil
 }
 
 // Enabled reports whether the account has two-factor authentication turned on.
@@ -124,20 +133,25 @@ func (s *Service) Enabled(ctx context.Context, email string) (bool, error) {
 	return user.OTPSecret != "", nil
 }
 
-// SetupTOTP verifies the credentials and persists a freshly generated TOTP
-// secret for the account. The enrollment challenge (secret + QR code) is
-// returned to the caller; the user must confirm the code via ConfirmTOTP before
-// the factor becomes active at login time.
-func (s *Service) SetupTOTP(ctx context.Context, email, password string) (TOTPSetup, error) {
-	user, err := s.verifyPassword(ctx, email, password)
+// SetupTOTP verifies the caller's password and stages a freshly generated TOTP
+// secret in otp_secret_pending. The active factor is intentionally left
+// untouched until ConfirmTOTP proves that the caller can produce a code from
+// the pending secret. This prevents a password-only attacker from replacing an
+// existing second factor and also avoids locking a user out if enrollment is
+// abandoned halfway through.
+func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password string) (TOTPSetup, error) {
+	user, err := s.users.ByID(ctx, userID)
 	if err != nil {
+		return TOTPSetup{}, err
+	}
+	if err := s.verifyUserPassword(user, password); err != nil {
 		return TOTPSetup{}, err
 	}
 	key, err := GenerateTOTPKey(user.Email)
 	if err != nil {
 		return TOTPSetup{}, fmt.Errorf("generate totp key: %w", err)
 	}
-	if err := s.users.UpdateOTPSecret(ctx, user.ID, key.Secret()); err != nil {
+	if err := s.users.SetOTPSecretPending(ctx, user.ID, key.Secret()); err != nil {
 		return TOTPSetup{}, err
 	}
 	qr, err := QRCodePNG(key, 256, 256)
@@ -151,20 +165,20 @@ func (s *Service) SetupTOTP(ctx context.Context, email, password string) (TOTPSe
 	}, nil
 }
 
-// ConfirmTOTP validates the TOTP code entered during enrollment. On success the
-// secret persisted by SetupTOTP becomes the account's active second factor.
-func (s *Service) ConfirmTOTP(ctx context.Context, email, code string) error {
-	user, err := s.users.ByEmail(ctx, email)
+// ConfirmTOTP validates a code against the pending secret and only then
+// promotes it to the active factor.
+func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string) error {
+	user, err := s.users.ByID(ctx, userID)
 	if err != nil {
-		if apperr.IsNotFound(err) {
-			return apperr.Unauthorized("invalid email or password")
-		}
 		return err
 	}
-	if err := s.validateTOTP(user.OTPSecret, code); err != nil {
+	if user.OTPSecretPending == "" {
+		return apperr.Validation("two-factor enrollment has not been started")
+	}
+	if err := s.validateTOTP(user.OTPSecretPending, code); err != nil {
 		return apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
 	}
-	return nil
+	return s.users.ActivateOTPSecret(ctx, user.ID, user.OTPSecretPending)
 }
 
 // Refresh rotates the presented token. Reusing an already-rotated token revokes

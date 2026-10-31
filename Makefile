@@ -1,10 +1,11 @@
 APP      := app
 BIN_DIR  := bin
 GO       ?= go
+TAILWIND ?= tailwindcss
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS  := -s -w -X main.Version=$(VERSION)
 
-.PHONY: build run test test-integration migrate-up migrate-down migrate-reset migrate-version lint vet fmt cover docker-build
+.PHONY: build run test test-integration migrate-up migrate-down migrate-reset migrate-version lint vet fmt cover docker-build assets
 
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP) ./cmd/app
@@ -45,3 +46,7 @@ cover:
 
 docker-build:
 	docker build -t gocloudengine:$(VERSION) .
+
+# Requires the Tailwind standalone CLI (or `npx tailwindcss`) in PATH.
+assets:
+	$(TAILWIND) -c tailwind.config.js -i assets/tailwind.input.css -o internal/web/static/vendor/tailwind.min.css --minify

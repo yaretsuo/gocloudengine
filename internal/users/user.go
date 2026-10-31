@@ -15,9 +15,12 @@ type User struct {
 	PasswordHash string
 	QuotaBytes   int64
 	CreatedAt    time.Time
-	// OTPSecret is the base32 TOTP secret of an enabled second factor. An
-	// empty value means two-factor authentication is disabled for the account.
+	// OTPSecret is the active base32 TOTP secret. An empty value means
+	// two-factor authentication is disabled for the account.
 	OTPSecret string
+	// OTPSecretPending is a candidate secret written by the enrollment flow. It
+	// becomes active only after the user proves possession of it via ConfirmTOTP.
+	OTPSecretPending string
 }
 
 // Profile is a read model for GET /me.

@@ -42,18 +42,14 @@ func (h *Handler) Static(w http.ResponseWriter, r *http.Request) {
 	http.FileServer(http.FS(StaticFS)).ServeHTTP(w, r)
 }
 
-// Login renders the sign-in page. The TOTP field is rendered for accounts with
-// two-factor authentication enabled; the email is prefilled from the query.
+// Login renders the sign-in page. The TOTP group is always present but hidden;
+// it is revealed by the client only after the backend asks for a second factor.
+// This keeps the page independent of whether an email exists or has 2FA, and
+// avoids an unauthenticated account-status lookup.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.URL.Query().Get("email"))
-	enabled := false
-	if email != "" {
-		if ok, err := h.auth.Enabled(r.Context(), email); err == nil {
-			enabled = ok
-		}
-	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := loginTmpl.ExecuteTemplate(w, "login.html", loginData{Enabled: enabled, Email: email}); err != nil {
+	if err := loginTmpl.ExecuteTemplate(w, "login.html", loginData{Email: email}); err != nil {
 		httpx.WriteError(w, r, apperr.Internal(err))
 	}
 }
@@ -78,6 +74,5 @@ func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 }
 
 type loginData struct {
-	Enabled bool
-	Email   string
+	Email string
 }

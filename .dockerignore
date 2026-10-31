@@ -1,0 +1,14 @@
+.git
+.github
+.gitignore
+.env
+.env.*
+!.env.example
+bin
+data
+docs/screenshots
+test
+assets
+coverage.out
+coverage.html
+*.md

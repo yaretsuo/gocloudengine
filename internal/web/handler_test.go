@@ -29,7 +29,22 @@ func (f *fakeUserStore) ByEmail(_ context.Context, email string) (users.User, er
 	return u, nil
 }
 
-func (f *fakeUserStore) UpdateOTPSecret(_ context.Context, _ uuid.UUID, _ string) error { return nil }
+func (f *fakeUserStore) ByID(_ context.Context, id uuid.UUID) (users.User, error) {
+	for _, u := range f.byEmail {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return users.User{}, apperr.NotFound("user not found")
+}
+
+func (f *fakeUserStore) SetOTPSecretPending(_ context.Context, _ uuid.UUID, _ string) error {
+	return nil
+}
+
+func (f *fakeUserStore) ActivateOTPSecret(_ context.Context, _ uuid.UUID, _ string) error {
+	return nil
+}
 
 type fakeTokenStore struct{}
 
@@ -88,7 +103,26 @@ func TestLoginPageRendersWithoutTotpField(t *testing.T) {
 	h.Login(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.NotContains(t, rec.Body.String(), "Two-factor code")
+	body := rec.Body.String()
+	require.Contains(t, body, `id="totp-group"`)
+	require.Contains(t, body, `class="hidden"`)
+	require.Contains(t, body, `id="totp"`)
+	require.Contains(t, body, `name="totp"`)
+	require.Contains(t, body, `id="login-submit"`)
+}
+
+func TestLoginPageScriptWiresTOTPFlow(t *testing.T) {
+	h := NewHandler(newTestAuthService(t, false))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/static/js/app.js", nil)
+	h.Static(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	require.Contains(t, body, `"totp-group"`)
+	require.Contains(t, body, `"Verify code"`)
+	require.Contains(t, body, `totp_code: totp`)
 }
 
 func TestIndexRendersWithoutAuth(t *testing.T) {
@@ -115,6 +149,26 @@ func TestStaticServesEmbeddedAsset(t *testing.T) {
 	require.True(t, strings.Contains(rec.Body.String(), "--accent"))
 }
 
+func TestStaticServesVendoredAssets(t *testing.T) {
+	h := NewHandler(newTestAuthService(t, false))
+
+	for _, path := range []string{
+		"/static/vendor/tailwind.min.css",
+		"/static/vendor/lucide.min.js",
+		"/static/vendor/InterVariable.woff2",
+		"/static/js/theme-init.js",
+	} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			h.Static(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotEmpty(t, rec.Body.Bytes())
+		})
+	}
+}
+
 func TestSetupPageRenders(t *testing.T) {
 	h := NewHandler(newTestAuthService(t, false))
 
@@ -123,5 +177,14 @@ func TestSetupPageRenders(t *testing.T) {
 	h.Setup(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "Two-factor authentication")
+	body := rec.Body.String()
+	require.Contains(t, body, "Two-factor authentication")
+	require.Contains(t, body, `id="setup-form"`)
+	require.Contains(t, body, `id="setup-step"`)
+	require.Contains(t, body, `hidden`)
+	require.Contains(t, body, `id="qr-container"`)
+	require.Contains(t, body, `id="setup-confirm"`)
+	require.Contains(t, body, `id="setup-confirm-error"`)
+	require.Contains(t, body, "/static/vendor/tailwind.min.css")
+	require.Contains(t, body, "/static/vendor/lucide.min.js")
 }

@@ -171,13 +171,21 @@ func Recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// SecurityHeaders applies conservative defaults for a JSON/download API.
+// SecurityHeaders applies conservative defaults for a JSON/download API and
+// the embedded web UI. The CSP forbids inline scripts, which is why the theme
+// bootstrap lives in /static/js/theme-init.js.
 func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; base-uri 'none'; object-src 'none'; "+
+				"frame-ancestors 'none'; script-src 'self'; style-src 'self'; "+
+				"img-src 'self' data:; font-src 'self'; connect-src 'self'; "+
+				"form-action 'self'; worker-src 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
