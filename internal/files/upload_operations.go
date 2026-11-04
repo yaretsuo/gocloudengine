@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"mime"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,10 +102,32 @@ func (r *UploadOperations) ConfirmAbortedUpload(ctx context.Context, ownerID, op
 // it, so a failed final state update cannot leave a committed files INSERT.
 // Errors from COMMIT never imply that the operation rolled back.
 func (r *UploadOperations) WithTx(ctx context.Context, ownerID, operationID uuid.UUID, fn func(*UploadOperationTx) error) error {
+	return r.withTx(ctx, ownerID, operationID, false, fn)
+}
+
+// WithResolutionTx leases a separate connection. An unresolved T2 retains its
+// own connection/locks; resolution must wait for it, not reuse that transaction.
+func (r *UploadOperations) WithResolutionTx(ctx context.Context, ownerID, operationID uuid.UUID, fn func(*UploadOperationTx) error) error {
+	return r.withTx(ctx, ownerID, operationID, true, fn)
+}
+
+func (r *UploadOperations) withTx(ctx context.Context, ownerID, operationID uuid.UUID, resolution bool, fn func(*UploadOperationTx) error) error {
 	if ownerID == uuid.Nil || operationID == uuid.Nil {
 		return apperr.Validation("owner and operation IDs are required")
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	options := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	var tx *sql.Tx
+	var err error
+	if resolution {
+		conn, e := r.db.Conn(ctx)
+		if e != nil {
+			return fmt.Errorf("connect upload resolver: %w", e)
+		}
+		defer conn.Close()
+		tx, err = conn.BeginTx(ctx, options)
+	} else {
+		tx, err = r.db.BeginTx(ctx, options)
+	}
 	if err != nil {
 		return fmt.Errorf("begin upload transaction: %w", err)
 	}
@@ -112,6 +135,13 @@ func (r *UploadOperations) WithTx(ctx context.Context, ownerID, operationID uuid
 	quota, err := NewPostgresRepository(tx).LockUserQuota(ctx, ownerID)
 	if err != nil {
 		return err
+	}
+	var primary bool
+	if err := tx.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery()`).Scan(&primary); err != nil {
+		return err
+	}
+	if !primary {
+		return fmt.Errorf("upload transaction requires PostgreSQL primary")
 	}
 	bound := &UploadOperationTx{tx: tx, ctx: ctx, ownerID: ownerID, id: operationID, quota: quota}
 	if err := fn(bound); err != nil {
@@ -213,8 +243,7 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 	switch op.State {
 	case UploadCommitted:
 		// Never resurrect a purged/soft-deleted file, or insert a second row.
-		return scanFile(t.tx.QueryRowContext(t.ctx, `SELECT `+fileColumns+` FROM files
-			WHERE id=$1 AND owner_id=$2 AND upload_operation_id=$3 AND deleted_at IS NULL`, op.FileID, t.ownerID, t.id))
+		return t.committedFile(op)
 	case UploadAborted:
 		return f, ErrUploadTerminal
 	}
@@ -223,6 +252,9 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 	}
 	if content.Size < 0 || content.MIME == "" || len(content.SHA256) != 32 {
 		return f, apperr.Validation("invalid upload result")
+	}
+	if _, _, err := mime.ParseMediaType(content.MIME); err != nil {
+		return f, apperr.Validation("invalid upload MIME")
 	}
 	repo := NewPostgresRepository(t.tx)
 	used, err := repo.UsedBytes(t.ctx, t.ownerID)
