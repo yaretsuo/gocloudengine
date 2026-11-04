@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ErrNotFound   = errors.New("storage object not found")
-	ErrInvalidKey = errors.New("invalid storage key")
+	ErrNotFound      = errors.New("storage object not found")
+	ErrInvalidKey    = errors.New("invalid storage key")
+	ErrAlreadyExists = errors.New("storage object already exists")
 )
 
 // ObjectInfo describes a stored object without opening it.
@@ -27,7 +28,7 @@ type ObjectInfo struct {
 // key. Implementations must never interpret the key as a user-supplied path.
 type Storage interface {
 	// Put streams r into a new object. It must not buffer the whole input in
-	// memory and must not publish a partial object.
+	// memory, publish a partial object, or replace an existing object.
 	Put(ctx context.Context, key string, r io.Reader) (written int64, err error)
 	// Open returns a seekable reader and the object size.
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error)
@@ -41,6 +42,20 @@ type Storage interface {
 	CleanupTemp(ctx context.Context, olderThan time.Time) (int64, error)
 	// Health verifies that the backend is usable.
 	Health(ctx context.Context) error
+}
+
+// UploadIdentity is immutable journal identity, not a client-supplied path.
+type UploadIdentity struct {
+	OperationID uuid.UUID
+	Key         string
+}
+
+// UploadStorage is opt-in storage for journaled uploads. It is not wired into
+// the current HTTP upload flow. DeleteUpload requires confirmed aborted state
+// and absence of files references; storage itself cannot authorize deletion.
+type UploadStorage interface {
+	PutUpload(context.Context, UploadIdentity, io.Reader) (int64, error)
+	DeleteUpload(context.Context, UploadIdentity) error
 }
 
 var keyPattern = regexp.MustCompile(

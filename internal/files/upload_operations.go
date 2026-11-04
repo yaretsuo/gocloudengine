@@ -22,9 +22,11 @@ const (
 )
 
 var (
-	ErrUploadTerminal   = errors.New("upload operation has a terminal outcome")
-	ErrUploadExpired    = errors.New("upload operation has expired")
-	ErrUploadNotExpired = errors.New("upload operation has not expired")
+	ErrUploadTerminal      = errors.New("upload operation has a terminal outcome")
+	ErrUploadExpired       = errors.New("upload operation has expired")
+	ErrUploadNotExpired    = errors.New("upload operation has not expired")
+	ErrUploadCleanupDenied = errors.New("upload cleanup requires confirmed aborted state")
+	ErrUploadReferenced    = errors.New("upload object is referenced by files")
 )
 
 type UploadIntent struct {
@@ -57,6 +59,40 @@ type UploadedContent struct {
 type UploadOperations struct{ db *sql.DB }
 
 func NewUploadOperations(db *sql.DB) *UploadOperations { return &UploadOperations{db: db} }
+
+// ConfirmAbortedUpload is a read-only authorization check on the primary DB.
+// Identity never comes from a cleanup caller. WithTx locks users then the
+// operation and must return a successful COMMIT before identity is exposed.
+// It does not abort, finalize, resolve unknown writes, or delete any objects.
+func (r *UploadOperations) ConfirmAbortedUpload(ctx context.Context, ownerID, operationID uuid.UUID) (storage.UploadIdentity, error) {
+	var identity storage.UploadIdentity
+	err := r.WithTx(ctx, ownerID, operationID, func(tx *UploadOperationTx) error {
+		op, err := tx.Lock()
+		if err != nil {
+			return err
+		}
+		if op.State != UploadAborted {
+			return ErrUploadCleanupDenied
+		}
+		var referenced bool
+		// Include trash, legacy rows, and inconsistent identities. Never repair a
+		// metadata inconsistency by deleting bytes.
+		err = tx.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files
+			WHERE upload_operation_id=$1 OR storage_key=$2 OR id=$3)`, op.ID, op.StorageKey, op.FileID).Scan(&referenced)
+		if err != nil {
+			return fmt.Errorf("check upload references: %w", err)
+		}
+		if referenced {
+			return ErrUploadReferenced
+		}
+		identity = storage.UploadIdentity{OperationID: op.ID, Key: op.StorageKey}
+		return nil
+	})
+	if err != nil {
+		return storage.UploadIdentity{}, err
+	}
+	return identity, nil
+}
 
 // WithTx scopes a READ COMMITTED transaction to one owner and operation. It
 // locks users first; Lock/Create/Finalize/Abort then access upload_operations.
@@ -124,7 +160,7 @@ func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err err
 	}
 	// Legacy files have no operation row, so journal UNIQUE constraints alone
 	// cannot detect a collision with their identities. Future publication must
-	// additionally enforce no-overwrite in storage (not implemented here).
+	// additionally enforce no-overwrite in storage.
 	var collision bool
 	err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE id=$1 OR storage_key=$2)`, in.FileID, in.StorageKey).Scan(&collision)
 	if err != nil {

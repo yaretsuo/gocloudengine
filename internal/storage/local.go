@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +17,7 @@ import (
 
 const tempDir = ".tmp"
 
-// Local stores objects under <root>/objects using atomic temp-file + rename
+// Local stores objects under <root>/objects using atomic hard-link publication
 // writes. All filesystem access goes through os.Root, which refuses paths that
 // escape the object root; ValidateKey is an additional guard.
 type Local struct {
@@ -45,17 +47,79 @@ func (l *Local) Put(ctx context.Context, key string, r io.Reader) (int64, error)
 	}
 
 	tmp := filepath.Join(tempDir, uuid.NewString())
-	f, err := l.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return l.put(ctx, key, tmp, r)
+}
+
+// uploadTempDirectory maps every attempt to both the operation and the full key.
+// Random attempt names prevent a late writer from linking a reused temp path.
+func uploadTempDirectory(id UploadIdentity) (string, error) {
+	if id.OperationID == uuid.Nil {
+		return "", fmt.Errorf("upload operation ID is required")
+	}
+	if err := ValidateKey(id.Key); err != nil {
+		return "", err
+	}
+	return filepath.Join(tempDir, "uploads", id.OperationID.String(), strings.ReplaceAll(id.Key, "/", "_")), nil
+}
+
+func (l *Local) uploadTemp(id UploadIdentity) (string, error) {
+	dir, err := uploadTempDirectory(id)
 	if err != nil {
-		return 0, fmt.Errorf("create temp object: %w", err)
+		return "", err
+	}
+	return filepath.Join(dir, uuid.NewString()), nil
+}
+
+func (l *Local) PutUpload(ctx context.Context, id UploadIdentity, r io.Reader) (written int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	tmp, err := l.uploadTemp(id)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		// put closes and unlinks only its own attempt before this runs. Remove
+		// empty key/operation directories on success AND failure; never recurse.
+		err = errors.Join(err, l.removeEmptyUploadDirs(filepath.Dir(tmp)))
+	}()
+	return l.put(ctx, id.Key, tmp, r)
+}
+
+func (l *Local) openTemp(ctx context.Context, tmp string) (*os.File, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Another completed attempt can remove an empty directory between
+		// MkdirAll and OpenFile, even through a different Local or process.
+		err := l.root.MkdirAll(filepath.Dir(tmp), 0o750)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("create staging directory: %w", err)
+		}
+		f, err := l.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("create temp object: %w", err)
+		}
+		return f, nil
+	}
+}
+
+func (l *Local) put(ctx context.Context, key, tmp string, r io.Reader) (int64, error) {
+	f, err := l.openTemp(ctx, tmp)
+	if err != nil {
+		return 0, err
 	}
 
-	ok := false
 	defer func() {
 		_ = f.Close()
-		if !ok {
-			_ = l.root.Remove(tmp)
-		}
+		_ = l.root.Remove(tmp) // Only this attempt's staging name; never final.
 	}()
 
 	written, err := io.Copy(f, &ctxReader{ctx: ctx, r: r})
@@ -72,18 +136,108 @@ func (l *Local) Put(ctx context.Context, key string, r io.Reader) (int64, error)
 		return 0, fmt.Errorf("chmod object: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := l.publish(tmp, key); err != nil {
+		return 0, err
+	}
+	// Both names may survive a process crash between publish and unlink. The
+	// explicit operation cleanup handles either or both names idempotently.
+	if err := l.root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, fmt.Errorf("unlink published staging object: %w", err)
+	}
+	_ = syncDir(l.root, filepath.Dir(filepath.FromSlash(key)))
+	return written, nil
+}
+
+// removeEmptyUploadDirs only touches the managed key directory and its parent
+// operation directory. ENOTEMPTY/EEXIST means another attempt/identity remains;
+// ENOENT means another cleanup already succeeded. Unexpected errors are returned
+// so callers can report them and retry, including after successful publication.
+func (l *Local) removeEmptyUploadDirs(dir string) error {
+	for _, name := range []string{dir, filepath.Dir(dir)} {
+		info, err := l.root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect staging directory: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("staging path is not a directory: %s", name)
+		}
+		err = l.root.Remove(name)
+		if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove empty staging directory: %w", err)
+		}
+	}
+	return nil
+}
+
+func (l *Local) publish(tmp, key string) error {
 	dest := filepath.FromSlash(key)
 	if dir := filepath.Dir(dest); dir != "." {
 		if err := l.root.MkdirAll(dir, 0o750); err != nil {
-			return 0, fmt.Errorf("create object directory: %w", err)
+			return fmt.Errorf("create object directory: %w", err)
 		}
 	}
-	if err := l.root.Rename(tmp, dest); err != nil {
-		return 0, fmt.Errorf("publish object: %w", err)
+	// Atomic create-if-absent, including across processes. There is no
+	// check-then-rename window or overwriting fallback on unsupported filesystems.
+	if err := l.root.Link(tmp, dest); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("publish object: %w", ErrAlreadyExists)
+		}
+		return fmt.Errorf("publish object: %w", err)
 	}
-	ok = true
-	_ = syncDir(l.root, filepath.Dir(dest))
-	return written, nil
+	return nil
+}
+
+// DeleteUpload removes only this identity's managed attempts and final key.
+// It does not remove journal tombstones or fence a paused writer: callers may
+// explicitly invoke it again if that writer publishes after this pass.
+func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
+	dir, err := uploadTempDirectory(id)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var errs []error
+	d, err := l.root.Open(dir)
+	if err == nil {
+		entries, readErr := d.ReadDir(-1)
+		_ = d.Close()
+		if readErr != nil {
+			errs = append(errs, readErr)
+		} else {
+			for _, entry := range entries {
+				if err := ctx.Err(); err != nil {
+					return errors.Join(append(errs, err)...)
+				}
+				attempt, parseErr := uuid.Parse(entry.Name())
+				if parseErr != nil || attempt.String() != entry.Name() || !entry.Type().IsRegular() {
+					continue
+				}
+				if err := l.root.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					errs = append(errs, err)
+				}
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	if err := l.Delete(ctx, id.Key); err != nil {
+		errs = append(errs, err)
+	}
+	if err := l.removeEmptyUploadDirs(dir); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 func (l *Local) Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error) {
@@ -204,6 +358,8 @@ func (l *Local) CleanupTemp(ctx context.Context, olderThan time.Time) (int64, er
 			return removed, err
 		}
 		if !entry.Type().IsRegular() {
+			// In particular, never enter .tmp/uploads: journaled attempts must
+			// only be removed by confirmed-aborted cleanup, irrespective of age.
 			continue
 		}
 		info, err := entry.Info()
