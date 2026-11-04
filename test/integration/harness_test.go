@@ -43,6 +43,11 @@ var testDB *sql.DB
 var testDSN string // Used only to create isolated schema-migration fixtures.
 
 func TestMain(m *testing.M) {
+	// The recovery crash child uses its parent's isolated schema/container.
+	// It runs only TestUploadReconcileCrashHelper and must not start another DB.
+	if os.Getenv("GOCLOUD_RECOVERY_CHILD") == "1" {
+		os.Exit(m.Run())
+	}
 	os.Exit(runIntegrationTests(m))
 }
 

@@ -52,7 +52,7 @@ func requireSQLState(t *testing.T, err error, code string) {
 
 func TestUploadMigrationPreservesLegacyFiles(t *testing.T) {
 	// Reconstruct schema v7 with an existing file, then run the real embedded
-	// migration v8. This never rolls back the suite's shared schema.
+	// migrations v8/v9. This never rolls back the suite's shared schema.
 	schema := "upload_migration_" + uuid.New().String()[:8]
 	_, err := testDB.Exec(`CREATE SCHEMA ` + schema)
 	require.NoError(t, err)
@@ -86,7 +86,7 @@ func TestUploadMigrationPreservesLegacyFiles(t *testing.T) {
 	require.NoError(t, database.Up(t.Context(), db))
 	version, dirty, err := database.Version(t.Context(), db)
 	require.NoError(t, err)
-	require.Equal(t, uint(8), version)
+	require.Equal(t, uint(9), version)
 	require.False(t, dirty)
 	var linked uuid.NullUUID
 	require.NoError(t, db.QueryRow(`SELECT upload_operation_id FROM files WHERE id=$1`, file).Scan(&linked))
@@ -106,6 +106,9 @@ func TestUploadOperationSchemaConstraints(t *testing.T) {
 		`UPDATE upload_operations SET state='committed',completed_at=clock_timestamp() WHERE id=$1`,
 		`UPDATE upload_operations SET state='aborted',completed_at=clock_timestamp() WHERE id=$1`,
 		`UPDATE upload_operations SET cleanup_attempts=-1 WHERE id=$1`,
+		`UPDATE upload_operations SET cleanup_failures=-1 WHERE id=$1`,
+		`UPDATE upload_operations SET cleanup_failures=1 WHERE id=$1`,
+		`UPDATE upload_operations SET reconcile_failures=-1 WHERE id=$1`,
 		`UPDATE upload_operations SET size=-1 WHERE id=$1`,
 		`UPDATE upload_operations SET sha256='bad'::bytea WHERE id=$1`,
 		`UPDATE upload_operations SET mime='' WHERE id=$1`,
