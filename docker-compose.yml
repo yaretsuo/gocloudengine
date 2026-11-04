@@ -51,6 +51,10 @@ services:
     environment:
       APP_ADDR: :8080
       STORAGE_ROOT: /data
+      # Enable only after the stop-the-world rollout checklist in A02_STAGE7.
+      UPLOAD_ROLLOUT_ENABLED: ${UPLOAD_ROLLOUT_ENABLED:-false}
+      UPLOAD_JOURNAL_MAX_BYTES: ${UPLOAD_JOURNAL_MAX_BYTES:-0}
+      APP_STOP_GRACE_PERIOD: ${APP_STOP_GRACE_PERIOD:-1m}
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-gocloudengine}?sslmode=disable
     ports:
       - "8080:8080"
@@ -68,6 +72,7 @@ services:
       start_period: 10s
       retries: 3
     restart: unless-stopped
+    stop_grace_period: ${APP_STOP_GRACE_PERIOD:-1m}
     security_opt:
       - no-new-privileges:true
 

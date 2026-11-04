@@ -24,7 +24,7 @@ type FsckStore interface {
 
 // ErrDestructiveFsckDisabled prevents deletion based on a stale metadata scan.
 // Uploads may have published objects whose COMMIT outcome is still unknown.
-var ErrDestructiveFsckDisabled = errors.New("destructive fsck is disabled until safe upload reconciliation is available; run fsck without --delete-orphans")
+var ErrDestructiveFsckDisabled = errors.New("online destructive fsck is disabled; run read-only fsck and confirmed-aborted operation cleanup")
 
 // FsckOptions controls a consistency scan.
 type FsckOptions struct {

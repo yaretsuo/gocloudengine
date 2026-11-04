@@ -17,7 +17,7 @@ const fsckPrintLimit = 100
 
 func runFsck(args []string) error {
 	fs := newFlagSet("fsck")
-	deleteOrphans := fs.Bool("delete-orphans", false, "disabled until safe upload reconciliation is available")
+	deleteOrphans := fs.Bool("delete-orphans", false, "disabled online; use read-only fsck and confirmed-aborted cleanup")
 	grace := fs.Duration("grace", time.Hour, "protect objects newer than this (in-flight uploads)")
 	if err := fs.Parse(args); err != nil {
 		return err

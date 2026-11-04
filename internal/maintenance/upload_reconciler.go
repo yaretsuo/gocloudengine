@@ -43,6 +43,7 @@ type UploadReconcilePolicy struct {
 }
 
 type UploadReconcileMetrics struct {
+	Leading                                                                                               bool
 	Journal                                                                                               files.UploadJournalStats
 	SampledAt                                                                                             time.Time
 	Passes, PassErrors, Skipped, Attempts, Errors, Expired, Cleanups, ReappearedObjects, LeadershipLosses uint64
@@ -75,8 +76,11 @@ type UploadReconciler struct {
 }
 
 func NewUploadReconciler(db *sql.DB, repo UploadReconcileRepository, blobs UploadCleanupStorage, p UploadReconcilePolicy, log *slog.Logger) (*UploadReconciler, error) {
-	if db == nil || repo == nil || blobs == nil || p.Batch < 2 || p.Concurrency < 1 || p.Concurrency > p.Batch || p.RatePerSecond <= 0 || math.IsNaN(p.RatePerSecond) || math.IsInf(p.RatePerSecond, 0) || p.PassTimeout <= 0 || p.SQLTimeout <= 0 || p.IOTimeout <= 0 || p.Heartbeat <= 0 || p.Heartbeat >= p.PassTimeout || p.Interval <= 0 || p.OverdueAfter <= 0 {
+	if db == nil || repo == nil || blobs == nil {
 		return nil, fmt.Errorf("invalid upload reconciliation policy/dependencies")
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
 	}
 	if log == nil {
 		log = slog.Default()
@@ -88,6 +92,13 @@ func (r *UploadReconciler) Metrics() UploadReconcileMetrics {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.metrics
+}
+
+func (p UploadReconcilePolicy) Validate() error {
+	if p.Batch < 2 || p.Concurrency < 1 || p.Concurrency > p.Batch || p.RatePerSecond <= 0 || math.IsNaN(p.RatePerSecond) || math.IsInf(p.RatePerSecond, 0) || p.PassTimeout <= 0 || p.SQLTimeout <= 0 || p.IOTimeout <= 0 || p.Heartbeat <= 0 || p.Heartbeat >= p.PassTimeout || p.Interval <= 0 || p.OverdueAfter <= 0 {
+		return fmt.Errorf("invalid upload reconciliation limits")
+	}
+	return nil
 }
 
 // Run is serial, with a delay AFTER each completed pass. A slow pass cannot
@@ -189,6 +200,10 @@ func (r *UploadReconciler) RunOnce(parent context.Context) (err error) {
 		return nil
 	}
 	defer func() { err = errors.Join(err, leader.close(r.policy.SQLTimeout)) }()
+	r.mu.Lock()
+	r.metrics.Leading = true
+	r.mu.Unlock()
+	defer func() { r.mu.Lock(); r.metrics.Leading = false; r.mu.Unlock() }()
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	var now time.Time
@@ -213,6 +228,7 @@ func (r *UploadReconciler) RunOnce(parent context.Context) (err error) {
 					}
 					r.mu.Lock()
 					r.metrics.LeadershipLosses++
+					r.metrics.Leading = false
 					r.mu.Unlock()
 					stop(e)
 					return

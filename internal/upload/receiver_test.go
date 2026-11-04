@@ -283,3 +283,29 @@ func TestDeadlineSupportIsRequiredBeforeAdmission(t *testing.T) {
 	require.Zero(t, j.creates)
 	require.Zero(t, s.calls)
 }
+
+func TestReceiverPreservesCompletionError(t *testing.T) {
+	j := &journalStub{}
+	s := &storageRecorder{}
+	receiver, err := NewReceiver(j, s, testPolicy())
+	require.NoError(t, err)
+	want := errors.New("finalize failed")
+	results := make(chan receiveResult, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result, err := receiver.receiveHTTP(w, r, uuid.New(), nil, func(ctx context.Context, staged StagedUpload) error {
+			if ctx.Err() != nil || staged.Content.Size != int64(len("payload")) {
+				return errors.New("completion reached without a live staged upload")
+			}
+			return want
+		})
+		results <- receiveResult{result, err}
+	}))
+	defer server.Close()
+	response, err := http.Post(server.URL, "multipart/form-data; boundary=test-boundary", strings.NewReader(preamble+"payload"+ending))
+	require.NoError(t, err)
+	response.Body.Close()
+	got := resultWithin(t, results)
+	require.ErrorIs(t, got.err, want)
+	require.Equal(t, files.UploadPending, got.result.Operation.State)
+	require.Equal(t, 1, s.calls)
+}

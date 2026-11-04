@@ -23,8 +23,8 @@ type CleanupTicket struct {
 }
 
 type UploadJournalStats struct {
-	Rows, Bytes, Pending, Aborted, PendingDue, CleanupDue, Overdue int64
-	PendingLag, CleanupLag                                         time.Duration
+	Rows, Bytes, Pending, Committed, Aborted, PendingDue, CleanupDue, Overdue int64
+	PendingLag, CleanupLag                                                    time.Duration
 }
 
 func (r *UploadOperations) DueUploads(ctx context.Context, state UploadState, after UploadCandidate, cutoff time.Time, limit int) ([]UploadCandidate, error) {
@@ -180,6 +180,41 @@ func UploadErrorDelay(failures int64) time.Duration {
 	return min(time.Minute*time.Duration(int64(1)<<failures), time.Hour)
 }
 
+func ValidateUploadRechecks(delays []time.Duration) error {
+	if len(delays) == 0 || delays[len(delays)-1] != 24*time.Hour {
+		return fmt.Errorf("upload rechecks must end at 24h and continue daily")
+	}
+	var previous time.Duration
+	for _, d := range delays {
+		if d < time.Microsecond || d < previous || d > 24*time.Hour {
+			return fmt.Errorf("upload rechecks must be positive, nondecreasing and <=24h")
+		}
+		previous = d
+	}
+	return nil
+}
+
+// Configure only at composition time. Missing objects never terminate this
+// schedule; the last (daily) interval repeats indefinitely.
+func (r *UploadOperations) WithRecheckSchedule(delays []time.Duration) (*UploadOperations, error) {
+	if err := ValidateUploadRechecks(delays); err != nil {
+		return nil, err
+	}
+	clone := *r
+	clone.rechecks = append([]time.Duration(nil), delays...)
+	return &clone, nil
+}
+
+func (r *UploadOperations) successDelay(rechecks int64) time.Duration {
+	if len(r.rechecks) == 0 {
+		return UploadSuccessDelay(rechecks)
+	}
+	if rechecks >= int64(len(r.rechecks)) {
+		return r.rechecks[len(r.rechecks)-1]
+	}
+	return r.rechecks[max(0, rechecks)]
+}
+
 // RecordUploadCleanup is after I/O in a NEW short transaction. A stale ticket
 // from a former leader cannot overwrite a newer attempt's bookkeeping.
 func (r *UploadOperations) RecordUploadCleanup(ctx context.Context, ticket CleanupTicket, code string) error {
@@ -211,7 +246,7 @@ func (r *UploadOperations) recordUploadCleanup(ctx context.Context, owner, id uu
 		if ticket != nil && (attempts != ticket.Attempts || op.StorageKey != ticket.Identity.Key) {
 			return nil
 		}
-		delay := UploadSuccessDelay(rechecks)
+		delay := r.successDelay(rechecks)
 		success := code == ""
 		if !success {
 			delay = UploadErrorDelay(failures)
@@ -232,13 +267,13 @@ func (r *UploadOperations) UploadJournalStats(ctx context.Context, overdue time.
 	var pendingLag, cleanupLag float64
 	err = r.db.QueryRowContext(ctx, `WITH t AS (SELECT clock_timestamp() AS n)
 		SELECT count(*),pg_total_relation_size('upload_operations'),
-		count(*) FILTER(WHERE state='pending'),count(*) FILTER(WHERE state='aborted'),
+		count(*) FILTER(WHERE state='pending'),count(*) FILTER(WHERE state='committed'),count(*) FILTER(WHERE state='aborted'),
 		count(*) FILTER(WHERE state='pending' AND expires_at<=t.n),
 		count(*) FILTER(WHERE state='aborted' AND cleanup_next_at<=t.n),
 		count(*) FILTER(WHERE (state='pending' AND expires_at<=t.n-$1::bigint*interval '1 microsecond') OR (state='aborted' AND cleanup_next_at<=t.n-$1::bigint*interval '1 microsecond')),
 		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-expires_at))) FILTER(WHERE state='pending'),0),
 		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-cleanup_next_at))) FILTER(WHERE state='aborted'),0)
-		FROM upload_operations CROSS JOIN t`, overdue.Microseconds()).Scan(&s.Rows, &s.Bytes, &s.Pending, &s.Aborted, &s.PendingDue, &s.CleanupDue, &s.Overdue, &pendingLag, &cleanupLag)
+		FROM upload_operations CROSS JOIN t`, overdue.Microseconds()).Scan(&s.Rows, &s.Bytes, &s.Pending, &s.Committed, &s.Aborted, &s.PendingDue, &s.CleanupDue, &s.Overdue, &pendingLag, &cleanupLag)
 	s.PendingLag = time.Duration(pendingLag * float64(time.Second))
 	s.CleanupLag = time.Duration(cleanupLag * float64(time.Second))
 	return

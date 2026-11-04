@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,20 @@ type PendingConfirmation struct {
 // CreatePendingUpload is only T1. It never writes bytes or creates files.
 func (r *UploadOperations) CreatePendingUpload(ctx context.Context, owner, id uuid.UUID, in UploadIntent) error {
 	return r.WithTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		if r.capacity > 0 {
+			// All capacity-bound T1 writers take this after users and before
+			// operations; neither T2 nor cleanup waits for this lock.
+			if _, err := tx.tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1195595089)`); err != nil {
+				return err
+			}
+			var used int64
+			if err := tx.tx.QueryRowContext(ctx, `SELECT pg_total_relation_size('upload_operations')`).Scan(&used); err != nil {
+				return err
+			}
+			if used >= r.capacity {
+				return apperr.New(http.StatusServiceUnavailable, "upload_capacity", "upload journal capacity exhausted")
+			}
+		}
 		if in.FolderID != nil {
 			owned, err := NewPostgresRepository(tx.tx).FolderOwned(ctx, owner, *in.FolderID)
 			if err != nil {

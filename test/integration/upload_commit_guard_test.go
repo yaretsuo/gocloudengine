@@ -18,46 +18,23 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
+	"github.com/yaretsuo/gocloudengine/internal/upload"
 )
 
-// commitResponseFault uses real PostgreSQL transactions. It simulates an error
-// returned instead of the COMMIT response, not a PostgreSQL wire-level fault.
-type commitResponseFault struct {
-	database.Transactor
-	beforeCommit bool
-	err          error
-}
-
-func (t commitResponseFault) WithTx(ctx context.Context, fn func(context.Context, database.Querier) error) error {
-	err := t.Transactor.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
-		if err := fn(ctx, q); err != nil {
-			return err
-		}
-		if t.beforeCommit {
-			return t.err // The real transaction rolls back.
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return t.err // Real COMMIT succeeded; hide its successful response.
-}
-
 type uploadGuardStorage struct {
-	storage.Storage
+	*storage.Local
 	key     string
 	deletes []string
 }
 
-func (s *uploadGuardStorage) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
-	s.key = key
-	return s.Storage.Put(ctx, key, r)
+func (s *uploadGuardStorage) PutUpload(ctx context.Context, id storage.UploadIdentity, r io.Reader) (int64, error) {
+	s.key = id.Key
+	return s.Local.PutUpload(ctx, id, r)
 }
 
 func (s *uploadGuardStorage) Delete(ctx context.Context, key string) error {
 	s.deletes = append(s.deletes, key)
-	return s.Storage.Delete(ctx, key)
+	return s.Local.Delete(ctx, key)
 }
 
 func TestUploadTransactionErrorsRetainBlob(t *testing.T) {
@@ -70,15 +47,32 @@ func TestUploadTransactionErrorsRetainBlob(t *testing.T) {
 			h := newHarness(t)
 			user, token := h.userToken(t, 1<<20)
 			fault := errors.New("injected transaction response failure")
-			blobs := &uploadGuardStorage{Storage: h.store}
-			svc := files.NewService(files.NewPostgresRepository(h.db), commitResponseFault{
-				Transactor: database.NewTransactor(h.db), beforeCommit: beforeCommit, err: fault,
-			}, blobs, testMaxUpload, h.log)
+			blobs := &uploadGuardStorage{Local: h.store}
+			journal := files.NewUploadOperations(h.db)
+			executor := &completionExecutor{UploadExecutor: journal}
+			if beforeCommit {
+				executor.insideT2 = func(context.Context) error { return fault }
+			} else {
+				executor.t2 = func(_ context.Context, run func() error) error {
+					if e := run(); e != nil {
+						return e
+					}
+					return fault
+				}
+			}
+			pipeline, e := upload.NewPipeline(journal, executor, blobs, integrationUploadPolicy())
+			require.NoError(t, e)
+			svc, e := files.NewService(files.NewPostgresRepository(h.db), database.NewTransactor(h.db), blobs, testMaxUpload, h.log).WithUploader(pipeline)
+			require.NoError(t, e)
 			const payload = "keep these bytes despite a lost transaction response"
 			_, err := svc.Upload(context.Background(), files.UploadInput{
 				OwnerID: user.ID, Name: "commit.txt", Reader: strings.NewReader(payload),
 			})
-			require.ErrorIs(t, err, fault)
+			if beforeCommit {
+				require.ErrorIs(t, err, fault)
+			} else {
+				require.NoError(t, err)
+			}
 			require.Empty(t, blobs.deletes)
 			require.NotEmpty(t, blobs.key)
 

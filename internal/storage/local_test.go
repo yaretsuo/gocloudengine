@@ -115,7 +115,7 @@ func TestLocalWalkSkipsTempFiles(t *testing.T) {
 	require.Zero(t, count)
 }
 
-func TestLocalCleanupTempRemovesOnlyStaleFiles(t *testing.T) {
+func TestLocalCleanupTempPreservesLegacyRegardlessOfAge(t *testing.T) {
 	ctx := context.Background()
 	l, root := newLocal(t)
 	tmp := filepath.Join(root, "objects", ".tmp")
@@ -130,10 +130,10 @@ func TestLocalCleanupTempRemovesOnlyStaleFiles(t *testing.T) {
 
 	removed, err := l.CleanupTemp(ctx, time.Now().Add(-time.Hour))
 	require.NoError(t, err)
-	require.Equal(t, int64(1), removed)
+	require.Zero(t, removed)
 
 	_, err = os.Stat(old)
-	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, err)
 	_, err = os.Stat(fresh)
 	require.NoError(t, err)
 }

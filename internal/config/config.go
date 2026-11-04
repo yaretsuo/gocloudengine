@@ -9,12 +9,23 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/yaretsuo/gocloudengine/internal/files"
+	"github.com/yaretsuo/gocloudengine/internal/maintenance"
+	"github.com/yaretsuo/gocloudengine/internal/upload"
 )
 
 // Config is the complete runtime configuration. It is loaded once at startup
 // and treated as immutable afterwards.
 type Config struct {
-	Addr string
+	UploadRechecks                                        []time.Duration
+	UploadTombstoneRetention                              string
+	UploadEnabled                                         bool
+	UploadPolicy                                          upload.Policy
+	UploadJournalMaxBytes                                 int64
+	UploadReconcile                                       maintenance.UploadReconcilePolicy
+	UploadMetricsInterval                                 time.Duration
+	UploadIngressIdle, UploadIngressHard, StopGracePeriod time.Duration
+	Addr                                                  string
 
 	DatabaseURL string
 	JWTSecret   string
@@ -52,6 +63,62 @@ func Load() (Config, error) {
 	}
 
 	var err error
+	cfg.UploadTombstoneRetention = env("UPLOAD_TOMBSTONE_RETENTION", "infinite")
+	if cfg.UploadTombstoneRetention != "infinite" {
+		return Config{}, fmt.Errorf("UPLOAD_TOMBSTONE_RETENTION must be infinite; journal GC is prohibited")
+	}
+	for _, text := range strings.Split(env("UPLOAD_CLEANUP_RECHECKS", "1m,5m,30m,6h,24h"), ",") {
+		d, e := time.ParseDuration(strings.TrimSpace(text))
+		if e != nil {
+			return Config{}, fmt.Errorf("invalid UPLOAD_CLEANUP_RECHECKS")
+		}
+		cfg.UploadRechecks = append(cfg.UploadRechecks, d)
+	}
+	if err := files.ValidateUploadRechecks(cfg.UploadRechecks); err != nil {
+		return Config{}, err
+	}
+	if cfg.UploadEnabled, err = envBool("UPLOAD_ROLLOUT_ENABLED", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.UploadPolicy, err = upload.LoadPolicyFromEnv(); err != nil {
+		return Config{}, err
+	}
+	if cfg.UploadJournalMaxBytes, err = envBytes("UPLOAD_JOURNAL_MAX_BYTES", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.UploadMetricsInterval, err = envDuration("UPLOAD_METRICS_INTERVAL", 30*time.Second); err != nil {
+		return Config{}, err
+	}
+	for key, dst := range map[string]*time.Duration{"UPLOAD_INGRESS_IDLE_TIMEOUT": &cfg.UploadIngressIdle, "UPLOAD_INGRESS_HARD_TIMEOUT": &cfg.UploadIngressHard, "APP_STOP_GRACE_PERIOD": &cfg.StopGracePeriod} {
+		if *dst, err = envDuration(key, 0); err != nil {
+			return Config{}, err
+		}
+	}
+	p := &cfg.UploadReconcile
+	for key, v := range map[string]*int{"UPLOAD_RECONCILE_BATCH": &p.Batch, "UPLOAD_RECONCILE_CONCURRENCY": &p.Concurrency} {
+		fallback := 100
+		if key == "UPLOAD_RECONCILE_CONCURRENCY" {
+			fallback = 4
+		}
+		n, e := strconv.Atoi(env(key, strconv.Itoa(fallback)))
+		if e != nil {
+			return Config{}, fmt.Errorf("invalid %s", key)
+		}
+		*v = n
+	}
+	if p.RatePerSecond, err = strconv.ParseFloat(env("UPLOAD_RECONCILE_RATE", "20"), 64); err != nil {
+		return Config{}, fmt.Errorf("invalid UPLOAD_RECONCILE_RATE")
+	}
+	for key, item := range map[string]struct {
+		dst *time.Duration
+		def time.Duration
+	}{
+		"UPLOAD_RECONCILE_PASS_TIMEOUT": {&p.PassTimeout, time.Minute}, "UPLOAD_RECONCILE_SQL_TIMEOUT": {&p.SQLTimeout, 5 * time.Second}, "UPLOAD_RECONCILE_IO_TIMEOUT": {&p.IOTimeout, 30 * time.Second}, "UPLOAD_RECONCILE_HEARTBEAT": {&p.Heartbeat, time.Second}, "UPLOAD_RECONCILE_INTERVAL": {&p.Interval, time.Second}, "UPLOAD_RECONCILE_OVERDUE_AFTER": {&p.OverdueAfter, time.Hour},
+	} {
+		if *item.dst, err = envDuration(key, item.def); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.TrustProxy, err = envBool("TRUST_PROXY", false); err != nil {
 		return Config{}, err
 	}
@@ -92,6 +159,40 @@ func Load() (Config, error) {
 }
 
 func (c Config) validate() error {
+	b, err := c.UploadPolicy.Budgets()
+	if err != nil {
+		return err
+	}
+	if c.UploadIngressIdle < 0 || c.UploadIngressHard < 0 || c.StopGracePeriod < 0 {
+		return fmt.Errorf("ingress/stop budgets cannot be negative")
+	}
+	if c.UploadEnabled {
+		if c.UploadIngressIdle > 0 && c.UploadIngressIdle < c.UploadPolicy.IdleTimeout {
+			return fmt.Errorf("ingress idle timeout is shorter than upload idle policy")
+		}
+		if c.UploadIngressHard > 0 && c.UploadIngressHard < b.Request {
+			return fmt.Errorf("ingress hard timeout is shorter than upload request budget")
+		}
+		if c.StopGracePeriod > 0 {
+			need := []time.Duration{c.ShutdownTimeout, c.UploadPolicy.ResolutionTimeout, max(c.UploadReconcile.IOTimeout, c.UploadReconcile.SQLTimeout), 5 * time.Second}
+			left := c.StopGracePeriod
+			for _, d := range need {
+				if d > left {
+					return fmt.Errorf("APP_STOP_GRACE_PERIOD cannot cover upload shutdown/resolution/worker budgets")
+				}
+				left -= d
+			}
+		}
+	}
+	if c.UploadEnabled && c.UploadJournalMaxBytes <= 0 {
+		return fmt.Errorf("UPLOAD_JOURNAL_MAX_BYTES must be measured and configured before enabling uploads")
+	}
+	if c.UploadMetricsInterval <= 0 {
+		return fmt.Errorf("UPLOAD_METRICS_INTERVAL must be positive")
+	}
+	if err := c.UploadReconcile.Validate(); err != nil {
+		return err
+	}
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
 	}

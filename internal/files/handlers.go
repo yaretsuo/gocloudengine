@@ -6,9 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+	"math"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"strconv"
 	"time"
@@ -41,40 +40,20 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.maxUpload <= 0 || h.maxUpload > math.MaxInt64-multipartSlack {
+		httpx.WriteError(w, r, UploadUnavailable())
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, h.maxUpload+multipartSlack)
-	mr, err := r.MultipartReader()
-	if err != nil {
-		httpx.WriteError(w, r, apperr.Validation("multipart/form-data body is required"))
-		return
-	}
-
-	part, err := findFilePart(mr)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			httpx.WriteError(w, r, apperr.PayloadTooLarge("request body is too large"))
-			return
-		}
-		httpx.WriteError(w, r, apperr.Validation("invalid multipart body"))
-		return
-	}
-	if part == nil {
-		httpx.WriteError(w, r, apperr.Validation(`multipart part "file" is required`))
-		return
-	}
-	defer part.Close()
-
-	f, err := h.svc.Upload(r.Context(), UploadInput{
-		OwnerID:  ownerID,
-		FolderID: folderID,
-		Name:     part.FileName(),
-		Reader:   part,
-	})
+	f, err := h.svc.UploadHTTP(w, r, ownerID, folderID)
 	if err != nil {
 		writeUploadError(w, r, err)
 		return
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	w.Header().Set("Location", "/api/v1/files/"+f.ID.String())
 	httpx.JSON(w, http.StatusCreated, newFileResponse(f))
 }
@@ -267,26 +246,6 @@ func (n *nullableUUID) UnmarshalJSON(data []byte) error {
 	}
 	n.Value = &id
 	return nil
-}
-
-func findFilePart(mr *multipart.Reader) (*multipart.Part, error) {
-	for {
-		part, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if part.FormName() == "file" {
-			if part.FileName() == "" {
-				_ = part.Close()
-				return nil, apperr.Validation(`multipart part "file" must have a filename`)
-			}
-			return part, nil
-		}
-		_ = part.Close()
-	}
 }
 
 func writeUploadError(w http.ResponseWriter, r *http.Request, err error) {

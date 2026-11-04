@@ -3,7 +3,6 @@ package files
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
@@ -385,132 +384,15 @@ func requireAppError(t *testing.T, err error, status int, code string) {
 	require.Equal(t, code, ae.Code)
 }
 
-func TestUploadSuccess(t *testing.T) {
+// The old fake-SQL streaming tests are exercised against PostgreSQL and the
+// production HTTP pipeline in TestProductionUploadContracts. Service itself
+// now owns delegation and must never fall back to Storage.Put.
+func TestUploadRequiresJournalWriter(t *testing.T) {
 	svc, repo, store := newTestService(t, 1<<20, 1<<20)
-	payload := []byte("hello world")
-
-	f, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID: testOwner(),
-		Name:    "  report.txt ",
-		Reader:  bytes.NewReader(payload),
-	})
-	require.NoError(t, err)
-
-	require.Equal(t, "report.txt", f.Name)
-	require.Equal(t, int64(len(payload)), f.Size)
-	require.Equal(t, testOwner(), f.OwnerID)
-	require.Equal(t, "text/plain; charset=utf-8", f.MIME)
-	require.NoError(t, storage.ValidateKey(f.StorageKey))
-	require.NotEqual(t, f.Name, f.StorageKey)
-
-	sum := sha256.Sum256(payload)
-	require.Equal(t, sum[:], f.SHA256)
-
-	stored, ok := store.objects[f.StorageKey]
-	require.True(t, ok)
-	require.Equal(t, payload, stored)
-	require.Contains(t, repo.files, f.ID)
-	require.Empty(t, store.deletes)
-}
-
-func TestUploadRejectsOversizedFile(t *testing.T) {
-	svc, repo, store := newTestService(t, 1<<20, 5)
-
-	_, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID: testOwner(),
-		Name:    "big.bin",
-		Reader:  strings.NewReader("123456"),
-	})
-	requireAppError(t, err, 413, "payload_too_large")
-	require.Empty(t, repo.files)
-	require.Empty(t, store.objects, "oversized object must be cleaned up")
-}
-
-func TestUploadRejectsWhenQuotaExceeded(t *testing.T) {
-	svc, repo, store := newTestService(t, 5, 1<<20)
-
-	_, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID: testOwner(),
-		Name:    "six.txt",
-		Reader:  strings.NewReader("123456"),
-	})
-	requireAppError(t, err, 413, "quota_exceeded")
-	require.Empty(t, repo.files)
-	require.Empty(t, store.objects, "rejected object must be removed from disk")
-}
-
-func TestUploadAllowsEmptyFileAtFullQuota(t *testing.T) {
-	svc, _, store := newTestService(t, 5, 1<<20)
-	repo := svc.repo.(*fakeRepo)
-	repo.used[testOwner()] = 5
-
-	f, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID: testOwner(),
-		Name:    "empty.txt",
-		Reader:  strings.NewReader(""),
-	})
-	require.NoError(t, err)
-	require.Zero(t, f.Size)
-	require.Equal(t, "application/octet-stream", f.MIME)
-	require.Len(t, store.objects, 1)
-}
-
-func TestUploadRetainsObjectWhenTransactionFails(t *testing.T) {
-	svc, repo, store := newTestService(t, 1<<20, 1<<20)
-	repo.createErr = errors.New("insert failed")
-
-	_, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID: testOwner(),
-		Name:    "rollback.txt",
-		Reader:  strings.NewReader("payload"),
-	})
-	require.ErrorContains(t, err, "insert failed")
-	require.Empty(t, repo.files)
-	require.Len(t, store.objects, 1, "transaction errors must not trigger destructive compensation")
-	require.Empty(t, store.deletes)
-}
-
-func TestUploadRejectsForeignFolder(t *testing.T) {
-	svc, repo, store := newTestService(t, 1<<20, 1<<20)
-	foreign := repo.addFolder(uuid.New(), "foreign", nil).ID // another owner
-
-	_, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID:  testOwner(),
-		FolderID: &foreign,
-		Name:     "x.txt",
-		Reader:   strings.NewReader("x"),
-	})
-	requireAppError(t, err, 404, "not_found")
+	_, err := svc.Upload(context.Background(), UploadInput{OwnerID: testOwner(), Name: "file", Reader: strings.NewReader("bytes")})
+	requireAppError(t, err, 503, "upload_unavailable")
 	require.Zero(t, store.puts)
-}
-
-func TestUploadIntoOwnedFolder(t *testing.T) {
-	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
-	folder := repo.addFolder(testOwner(), "docs", nil).ID
-
-	f, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID:  testOwner(),
-		FolderID: &folder,
-		Name:     "x.txt",
-		Reader:   strings.NewReader("x"),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, f.FolderID)
-	require.Equal(t, folder, *f.FolderID)
-}
-
-func TestUploadPreservesReaderError(t *testing.T) {
-	svc, repo, store := newTestService(t, 1<<20, 1<<20)
-	boom := errors.New("client disconnected")
-
-	_, err := svc.Upload(context.Background(), UploadInput{
-		OwnerID: testOwner(),
-		Name:    "x.txt",
-		Reader:  io.MultiReader(strings.NewReader("part"), errReader{boom}),
-	})
-	require.ErrorIs(t, err, boom)
 	require.Empty(t, repo.files)
-	require.Empty(t, store.objects)
 }
 
 func TestGetIsOwnerScoped(t *testing.T) {

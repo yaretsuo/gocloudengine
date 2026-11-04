@@ -23,7 +23,7 @@ func TestPolicyBudgetsAndOverflow(t *testing.T) {
 	p.SafetyMargin = time.Minute
 	b, err := p.Budgets()
 	require.NoError(t, err)
-	require.Equal(t, 8507*time.Second, b.Operation)
+	require.Equal(t, 8539*time.Second, b.Operation)
 	require.Equal(t, 152*time.Second, b.Parsing)
 	for _, mutate := range []func(*Policy){func(p *Policy) { p.MinBytesPerSecond = 0 }, func(p *Policy) { p.MaxUploadBytes = math.MaxInt64 }, func(p *Policy) { p.MaxUploadBytes = math.MaxInt64 - multipartSlack; p.MinBytesPerSecond = 1 }, func(p *Policy) { p.SafetyMargin = time.Duration(math.MaxInt64) }, func(p *Policy) { p.IdleTimeout = 0 }, func(p *Policy) { p.AllowedPauses = -1 }} {
 		p := testPolicy()
@@ -42,7 +42,7 @@ func TestPolicyEnvironmentIsOptInAndValidated(t *testing.T) {
 	require.Equal(t, int64(65536), p.MinBytesPerSecond)
 	b, err := p.Budgets()
 	require.NoError(t, err)
-	require.Equal(t, 331*time.Second, b.Operation)
+	require.Equal(t, 395*time.Second, b.Operation)
 	t.Setenv("UPLOAD_IDLE_TIMEOUT", "unbounded")
 	_, err = LoadPolicyFromEnv()
 	require.Error(t, err)

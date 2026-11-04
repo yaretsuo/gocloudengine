@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,7 +52,7 @@ func NewFinalizer(executor UploadExecutor, blobs BlobReader, policy CompletionPo
 	return &Finalizer{executor: executor, blobs: blobs, policy: policy}, nil
 }
 
-// Finalize is opt-in and is NOT called by StageHTTP or production handlers.
+// Finalize is called by Pipeline after staging and by internal replay/resolution.
 // Call only after the operation's sole writer has finished PutUpload.
 // Blob verification is outside SQL locks; T2 repeats state/folder/quota/expiry
 // validation and atomically writes files + committed. No error deletes bytes.
@@ -84,7 +83,7 @@ func (f *Finalizer) Finalize(parent context.Context, owner, id uuid.UUID, conten
 	if op.Expired {
 		return f.afterFailure(parent, owner, id, files.ErrUploadExpired)
 	}
-	if err := f.verify(ctx, op.StorageKey, content); err != nil {
+	if err := f.verify(ctx, op.StorageKey, op.Name, content); err != nil {
 		return f.afterFailure(parent, owner, id, err)
 	}
 	var file files.File
@@ -149,7 +148,7 @@ func (f *Finalizer) resolve(parent context.Context, owner, id uuid.UUID, code st
 	return Completion{State: resolved.Operation.State, File: resolved.File}, nil
 }
 
-func (f *Finalizer) verify(ctx context.Context, key string, content files.UploadedContent) (err error) {
+func (f *Finalizer) verify(ctx context.Context, key, name string, content files.UploadedContent) (err error) {
 	if content.Size < 0 || content.Size > f.policy.MaxUploadBytes || len(content.SHA256) != sha256.Size {
 		return apperr.Validation("invalid upload size/hash")
 	}
@@ -170,10 +169,7 @@ func (f *Finalizer) verify(ctx context.Context, key string, content files.Upload
 	if n != content.Size || !bytes.Equal(hash.Sum(nil), content.SHA256) {
 		return apperr.Validation("upload object hash mismatch")
 	}
-	mime := "application/octet-stream"
-	if len(sniff.head) > 0 {
-		mime = http.DetectContentType(sniff.head)
-	}
+	mime := files.DetectMIME(sniff.head, name)
 	if mime != content.MIME {
 		return apperr.Validation("upload object MIME mismatch")
 	}

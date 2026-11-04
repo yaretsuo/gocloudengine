@@ -27,6 +27,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/httpapi"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
+	"github.com/yaretsuo/gocloudengine/internal/upload"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 	"github.com/yaretsuo/gocloudengine/internal/web"
 )
@@ -39,6 +40,7 @@ const (
 	testRefreshTTL = 24 * time.Hour
 )
 
+var testContainer *postgres.PostgresContainer
 var testDB *sql.DB
 var testDSN string // Used only to create isolated schema-migration fixtures.
 
@@ -55,7 +57,11 @@ func runIntegrationTests(m *testing.M) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	container, err := postgres.Run(ctx, "postgres:17-alpine",
+	image := os.Getenv("GOCLOUD_TEST_POSTGRES_IMAGE")
+	if image == "" {
+		image = "postgres:17-alpine"
+	}
+	container, err := postgres.Run(ctx, image,
 		postgres.WithDatabase("gocloud_integration"),
 		postgres.WithUsername("gocloud"),
 		postgres.WithPassword("gocloud"),
@@ -79,6 +85,7 @@ func runIntegrationTests(m *testing.M) int {
 		return 1
 	}
 	testDSN = dsn
+	testContainer = container
 
 	testDB, err = database.Open(ctx, dsn)
 	if err != nil {
@@ -96,7 +103,7 @@ func runIntegrationTests(m *testing.M) int {
 }
 
 type harness struct {
-	t      *testing.T
+	t      testing.TB
 	db     *sql.DB
 	store  *storage.Local
 	server *httptest.Server
@@ -104,42 +111,75 @@ type harness struct {
 	log    *slog.Logger
 }
 
-func newHarness(t *testing.T) *harness {
+type uploadBuilder func(*files.UploadOperations, *storage.Local, upload.Policy) (files.UploadWriter, error)
+
+func integrationUploadPolicy() upload.Policy {
+	p, err := upload.LoadPolicyFromEnv()
+	if err != nil {
+		panic(err)
+	}
+	p.MaxUploadBytes = testMaxUpload
+	return p
+}
+func newHarness(t *testing.T) *harness { return newUploadHarness(t, nil, false) }
+func newUploadHarness(t *testing.T, build uploadBuilder, http2 bool) *harness {
+	return newDBHarness(t, testDB, nil, build, http2)
+}
+func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBuilder, http2 bool) *harness {
 	t.Helper()
 
-	blobs, err := storage.NewLocal(t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = blobs.Close() })
+	var err error
+	if blobs == nil {
+		blobs, err = storage.NewLocal(t.TempDir())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = blobs.Close() })
+	}
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tx := database.NewTransactor(testDB)
-	userStore := users.NewPostgresStore(testDB)
-	tokenStore := auth.NewPostgresTokenStore(testDB)
+	tx := database.NewTransactor(db)
+	userStore := users.NewPostgresStore(db)
+	tokenStore := auth.NewPostgresTokenStore(db)
 	issuer := auth.NewTokenIssuer(testJWTSecret, testTokenTTL)
 
 	userSvc := users.NewService(userStore, 1<<30)
 	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, testRefreshTTL)
-	fileSvc := files.NewService(files.NewPostgresRepository(testDB), tx, blobs, testMaxUpload, log)
-	shareSvc := shares.NewService(shares.NewPostgresRepository(testDB), fileSvc, "http://integration.test")
+	journal, err := files.NewCapacityBoundUploadOperations(db, 1<<30)
+	require.NoError(t, err)
+	if build == nil {
+		build = func(j *files.UploadOperations, s *storage.Local, p upload.Policy) (files.UploadWriter, error) {
+			return upload.NewPipeline(j, j, s, p)
+		}
+	}
+	writer, err := build(journal, blobs, integrationUploadPolicy())
+	require.NoError(t, err)
+	fileSvc, err := files.NewService(files.NewPostgresRepository(db), tx, blobs, writer.MaxUploadBytes(), log).WithUploader(writer)
+	require.NoError(t, err)
+	shareSvc := shares.NewService(shares.NewPostgresRepository(db), fileSvc, "http://integration.test")
 
 	router := httpapi.NewRouter(httpapi.Deps{
 		Log:           log,
-		DB:            testDB,
+		DB:            db,
 		Storage:       blobs,
 		Issuer:        issuer,
 		AuthHandler:   auth.NewHandler(authSvc),
 		UserHandler:   users.NewHandler(userSvc),
-		FilesHandler:  files.NewHandler(fileSvc, testMaxUpload),
+		FilesHandler:  files.NewHandler(fileSvc, writer.MaxUploadBytes()),
 		SharesHandler: shares.NewHandler(shareSvc),
 		WebHandler:    web.NewHandler(authSvc),
 	})
 
-	server := httptest.NewServer(router)
+	server := httptest.NewUnstartedServer(router)
+	if http2 {
+		server.EnableHTTP2 = true
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
 	t.Cleanup(server.Close)
 
 	return &harness{
 		t:      t,
-		db:     testDB,
+		db:     db,
 		store:  blobs,
 		server: server,
 		users:  userSvc,

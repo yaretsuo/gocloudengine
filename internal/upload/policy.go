@@ -1,5 +1,5 @@
-// Package upload contains the isolated journaled upload receiver. It is not
-// registered in the production router and does not finalize or abort uploads.
+// Package upload implements journaled admission, streaming, finalization and
+// resolution. The composition root activates it behind a rollout gate.
 package upload
 
 import (
@@ -72,7 +72,8 @@ func (p Policy) Budgets() (Budgets, error) {
 	if err != nil {
 		return b, err
 	}
-	b.Operation, err = durationSum(transfer, p.AllowedPauses, p.PublishMargin, p.FinalizeMargin, p.SafetyMargin)
+	// The same slack can follow the file part; reserve time to reach raw EOF.
+	b.Operation, err = durationSum(transfer, parse, p.AllowedPauses, p.PublishMargin, p.FinalizeMargin, p.SafetyMargin)
 	if err != nil {
 		return b, err
 	}
@@ -87,14 +88,14 @@ func (p Policy) Budgets() (Budgets, error) {
 	return b, err
 }
 
-// LoadPolicyFromEnv is opt-in: the production config loader does not call it.
+// LoadPolicyFromEnv is shared by the production config loader and test profiles.
 // Defaults support 1 GiB at 128 KiB/s (~2h17m for bytes alone), not a short
 // fixed upload timeout. Operators must validate these assumptions at ingress.
 func LoadPolicyFromEnv() (Policy, error) {
 	p := Policy{MaxUploadBytes: 1 << 30, MinBytesPerSecond: 128 << 10, AllowedPauses: 2 * time.Minute, IdleTimeout: time.Minute,
 		PublishMargin: 2 * time.Minute, FinalizeMargin: 15 * time.Second, SafetyMargin: time.Minute, AdmissionTimeout: 10 * time.Second, ResolutionTimeout: 5 * time.Second}
 	for key, dst := range map[string]*int64{"MAX_UPLOAD_BYTES": &p.MaxUploadBytes, "UPLOAD_MIN_BYTES_PER_SECOND": &p.MinBytesPerSecond} {
-		if s, ok := os.LookupEnv(key); ok {
+		if s, ok := os.LookupEnv(key); ok && s != "" {
 			n, err := strconv.ParseInt(s, 10, 64)
 			if err != nil {
 				return p, fmt.Errorf("invalid %s: %w", key, err)
@@ -105,7 +106,7 @@ func LoadPolicyFromEnv() (Policy, error) {
 	for key, dst := range map[string]*time.Duration{"UPLOAD_ALLOWED_PAUSES": &p.AllowedPauses, "UPLOAD_IDLE_TIMEOUT": &p.IdleTimeout,
 		"UPLOAD_PUBLISH_MARGIN": &p.PublishMargin, "UPLOAD_FINALIZE_MARGIN": &p.FinalizeMargin, "UPLOAD_SAFETY_MARGIN": &p.SafetyMargin,
 		"UPLOAD_ADMISSION_TIMEOUT": &p.AdmissionTimeout, "UPLOAD_RESOLUTION_TIMEOUT": &p.ResolutionTimeout} {
-		if s, ok := os.LookupEnv(key); ok {
+		if s, ok := os.LookupEnv(key); ok && s != "" {
 			d, err := time.ParseDuration(s)
 			if err != nil {
 				return p, fmt.Errorf("invalid %s: %w", key, err)

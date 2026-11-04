@@ -33,6 +33,7 @@ type Deps struct {
 	SharesHandler *shares.Handler
 	WebHandler    *web.Handler
 	TrustProxy    bool
+	UploadReady   func(context.Context) error
 }
 
 func NewRouter(d Deps) http.Handler {
@@ -48,7 +49,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	r.Get("/readyz", readyzHandler(d.DB, d.Storage))
+	r.Get("/readyz", readyzHandler(d.DB, d.Storage, d.UploadReady))
 
 	// Server-rendered web UI. The main page itself is public; the client checks
 	// the token in localStorage and redirects to /login when absent. All data
@@ -110,7 +111,7 @@ func NewRouter(d Deps) http.Handler {
 	return r
 }
 
-func readyzHandler(db *sql.DB, store storage.Storage) http.HandlerFunc {
+func readyzHandler(db *sql.DB, store storage.Storage, uploadReady ...func(context.Context) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
@@ -121,6 +122,12 @@ func readyzHandler(db *sql.DB, store storage.Storage) http.HandlerFunc {
 				"status": "unavailable", "reason": "database",
 			})
 			return
+		}
+		if len(uploadReady) > 0 && uploadReady[0] != nil {
+			if err := uploadReady[0](ctx); err != nil {
+				httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "reason": "upload_primary"})
+				return
+			}
 		}
 		if err := store.Health(ctx); err != nil {
 			httpx.LoggerFrom(r.Context()).Warn("readiness: storage unavailable", "error", err)

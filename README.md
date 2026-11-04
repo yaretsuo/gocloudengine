@@ -37,14 +37,14 @@ TOTP two-factor authentication, streaming transfers and public share links.
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
   (7 days by default, 90 days max). Anyone with the link can download; no account needed.
-- 📤 **Streaming uploads** — request bodies are streamed to a staging file and committed
-  with an atomic rename, so large files never sit in memory.
+- 📤 **Streaming uploads** — confirmed PostgreSQL admission precedes staging; atomic
+  no-overwrite publication and journaled finalization preserve blobs on unknown COMMIT.
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
 - 🖼️ **Image and PDF preview** — click a file card to inspect it in a modal without downloading.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before bytes are committed.
 - 🗑️ **Soft delete + background janitor** — deleted files are retained for a configurable
-  window, then hard-deleted together with their blobs; `fsck` reconciles metadata and storage.
+  window, then hard-deleted together with their blobs; read-only `fsck` audits consistency.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
@@ -67,6 +67,12 @@ cp .env.example .env
 
 Open `.env` and set a real `JWT_SECRET` (at least 32 bytes). The rest of the defaults work
 with the bundled Compose file.
+
+Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLED=false`.
+Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
+storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
+there is no fallback to the old uploader. Existing installations must stop all old writers
+and maintenance binaries before migration/activation; seamless mixed-version rollout is not supported.
 
 ### 2. Start the stack
 
@@ -132,6 +138,8 @@ The most important ones:
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Base URL used to build share links |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
 | `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of a single upload |
+| `UPLOAD_ROLLOUT_ENABLED` | `false` | Activate journaled uploads and reconciler after the rollout gate |
+| `UPLOAD_JOURNAL_MAX_BYTES` | `0` | Operator-measured journal admission threshold; required when enabling |
 | `DEFAULT_QUOTA_BYTES` | `5368709120` | Default per-user quota |
 | `ACCESS_TOKEN_TTL` | `15m` | Access token lifetime |
 | `REFRESH_TOKEN_TTL` | `720h` | Refresh token lifetime |
@@ -166,12 +174,16 @@ consumed, and dependencies are wired manually in `cmd/app`.
 **Storage.** PostgreSQL is the single source of truth for metadata: users, refresh tokens,
 folders, files and share links. File bytes live on the local filesystem under
 `STORAGE_ROOT`, behind a `Storage` interface — which keeps an S3 backend a drop-in
-addition later. Uploads stream to a temporary object and are atomically renamed into
-place after quota checks; downloads and public shares are served with `http.ServeContent`,
+addition requiring its own contracts later. Uploads confirm pending on primary, stream
+without SQL locks, publish without overwrite, then atomically finalize file + journal state.
+Downloads and public shares are served with `http.ServeContent`,
 so Range requests work for free.
 
-**Maintenance.** A background janitor enforces trash retention and removes orphaned
-blobs. The `fsck` command verifies that metadata and storage agree and can repair drift.
+**Maintenance.** The retention janitor purges expired trash separately from upload cleanup.
+The rollout-gated reconciler repeatedly cleans only confirmed aborted operations with no
+file references; tombstones are retained indefinitely. Legacy/untracked objects are report-only.
+Online destructive `fsck` and age-based `CleanupTemp` are disabled. Backup/restore must pair
+the PostgreSQL journal with the blob tree while writers and maintenance are stopped.
 
 ```text
 cmd/app              composition root + CLI (serve, migrate, user, fsck, healthcheck)

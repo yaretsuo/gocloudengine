@@ -33,11 +33,17 @@ func runMigrate(args []string) error {
 		}
 		fmt.Println("migrations applied")
 	case "down":
+		if err := database.GuardUploadRollback(ctx, db); err != nil {
+			return err
+		}
 		if err := database.Down(ctx, db); err != nil {
 			return err
 		}
 		fmt.Println("rolled back one migration")
 	case "reset":
+		if err := database.GuardUploadRollback(ctx, db); err != nil {
+			return err
+		}
 		if err := database.Reset(ctx, db); err != nil {
 			return err
 		}

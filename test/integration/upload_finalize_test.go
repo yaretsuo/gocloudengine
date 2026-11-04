@@ -407,7 +407,13 @@ func TestUploadCompletionRechecksQuotaAndFolder(t *testing.T) {
 				// the same users lock while verification is outside SQL.
 				h := newHarness(t)
 				svc := files.NewService(files.NewPostgresRepository(testDB), database.NewTransactor(testDB), s.blobs, 1<<20, h.log)
-				_, err := svc.Upload(t.Context(), files.UploadInput{OwnerID: s.owner, Name: "competitor", Reader: bytes.NewReader(make([]byte, 1<<20))})
+				policy := integrationUploadPolicy()
+				policy.MaxUploadBytes = 1 << 20
+				pipeline, err := upload.NewPipeline(s.repo, s.repo, s.blobs, policy)
+				require.NoError(t, err)
+				svc, err = svc.WithUploader(pipeline)
+				require.NoError(t, err)
+				_, err = svc.Upload(t.Context(), files.UploadInput{OwnerID: s.owner, Name: "competitor", Reader: bytes.NewReader(make([]byte, 1<<20))})
 				require.NoError(t, err)
 			} else {
 				h := newHarness(t)

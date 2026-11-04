@@ -56,10 +56,25 @@ type UploadedContent struct {
 	SHA256 []byte
 }
 
-// UploadOperations is an opt-in journal protocol, not wired into Service.Upload.
-type UploadOperations struct{ db *sql.DB }
+// UploadOperations implements the journal protocol. Production constructs it
+// with a capacity budget; tests can exercise its lower-level unlimited form.
+type UploadOperations struct {
+	db       *sql.DB
+	capacity int64
+	rechecks []time.Duration
+}
 
 func NewUploadOperations(db *sql.DB) *UploadOperations { return &UploadOperations{db: db} }
+
+// Production requires an operator budget. The session-wide journal is never
+// truncated to meet it. This threshold can overshoot by one admitted row/page
+// allocation, so operators must leave measured disk/index headroom.
+func NewCapacityBoundUploadOperations(db *sql.DB, bytes int64) (*UploadOperations, error) {
+	if db == nil || bytes <= 0 {
+		return nil, fmt.Errorf("upload journal capacity is required")
+	}
+	return &UploadOperations{db: db, capacity: bytes}, nil
+}
 
 // ConfirmAbortedUpload is a read-only authorization check on the primary DB.
 // Identity never comes from a cleanup caller. WithTx locks users then the

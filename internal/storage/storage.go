@@ -38,7 +38,8 @@ type Storage interface {
 	Delete(ctx context.Context, key string) error
 	// Walk visits every stored object with its size.
 	Walk(ctx context.Context, fn func(key string, size int64) error) error
-	// CleanupTemp removes abandoned staging files older than olderThan.
+	// CleanupTemp is a compatibility no-op: age cannot authorize deleting
+	// either managed or legacy staging. Use confirmed-aborted DeleteUpload.
 	CleanupTemp(ctx context.Context, olderThan time.Time) (int64, error)
 	// Health verifies that the backend is usable.
 	Health(ctx context.Context) error
@@ -50,8 +51,8 @@ type UploadIdentity struct {
 	Key         string
 }
 
-// UploadStorage is opt-in storage for journaled uploads. It is not wired into
-// the current HTTP upload flow. DeleteUpload requires confirmed aborted state
+// UploadStorage stores journaled uploads behind the production rollout gate.
+// DeleteUpload requires confirmed aborted state
 // and absence of files references; storage itself cannot authorize deletion.
 type UploadStorage interface {
 	PutUpload(context.Context, UploadIdentity, io.Reader) (int64, error)

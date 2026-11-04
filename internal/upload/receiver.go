@@ -51,6 +51,12 @@ type StagedUpload struct {
 // Both metadata transactions finish before PutUpload. The HTTP/1 connection is
 // deliberately closed so unfinished multipart input cannot outlive its budget.
 func (r *Receiver) StageHTTP(w http.ResponseWriter, request *http.Request, owner uuid.UUID, folder *uuid.UUID) (result StagedUpload, err error) {
+	return r.receiveHTTP(w, request, owner, folder, nil)
+}
+
+// receiveHTTP keeps body deadlines/lifetime alive through finalization. The
+// callback runs only after successful Put and bounded consumption of raw EOF.
+func (r *Receiver) receiveHTTP(w http.ResponseWriter, request *http.Request, owner uuid.UUID, folder *uuid.UUID, complete func(context.Context, StagedUpload) error) (result StagedUpload, err error) {
 	started := time.Now()
 	hard := started.Add(r.budgets.Request)
 	ctx, stopDeadline := context.WithDeadline(request.Context(), hard)
@@ -88,11 +94,18 @@ func (r *Receiver) StageHTTP(w http.ResponseWriter, request *http.Request, owner
 		part, e := multipart.NextPart()
 		if e != nil {
 			if errors.Is(e, io.EOF) {
-				return result, apperr.Validation("file part is required")
+				return result, apperr.Validation(`multipart part "file" is required`)
 			}
-			return result, e
+			var maxErr *http.MaxBytesError
+			if errors.As(e, &maxErr) || body.cause() != nil {
+				return result, e
+			}
+			return result, apperr.Validation("invalid multipart body")
 		}
 		if part.FormName() == "file" {
+			if part.FileName() == "" {
+				return result, apperr.Validation(`multipart part "file" must have a filename`)
+			}
 			name, err = files.SanitizeName(part.FileName())
 			if err != nil {
 				return result, err
@@ -163,6 +176,11 @@ func (r *Receiver) StageHTTP(w http.ResponseWriter, request *http.Request, owner
 	putCtx, stopPut := context.WithDeadline(ctx, publishEnd)
 	defer stopPut()
 	limit := min(r.policy.MaxUploadBytes, confirmed.AvailableBytes)
+	// Reach raw HTTP EOF while still in the data/read phase, BEFORE storage
+	// spends its separate fsync/publish margin. Multipart Part EOF can leave
+	// trailing fields buffered/unread. Draining after a slow successful publish
+	// would incorrectly use an already-expired data deadline.
+	input = &bodyEOFReader{reader: input, finish: func() error { _, e := io.Copy(io.Discard, request.Body); return e }}
 	bounded := &boundedReader{ctx: readCtx, r: input, left: limit}
 	// Sniff during storage streaming, not by blocking on Peek before PutUpload.
 	// No extra body read/long pause intervenes after pending confirmation.
@@ -173,17 +191,46 @@ func (r *Receiver) StageHTTP(w http.ResponseWriter, request *http.Request, owner
 	hash := sha256.New()
 	written, err := r.blobs.PutUpload(putCtx, storage.UploadIdentity{OperationID: id, Key: key}, io.TeeReader(sniffed, hash))
 	if err != nil {
+		var app *apperr.Error
+		if limit < r.policy.MaxUploadBytes && errors.As(err, &app) && app.Code == "payload_too_large" {
+			return result, apperr.QuotaExceeded("storage quota exceeded")
+		}
 		return result, err
 	}
 	if putCtx.Err() != nil {
 		return result, putCtx.Err()
 	}
-	contentType := "application/octet-stream"
-	if len(sniffed.head) > 0 {
-		contentType = http.DetectContentType(sniffed.head)
-	}
+	contentType := files.DetectMIME(sniffed.head, name)
 	result.Content = files.UploadedContent{Size: written, MIME: contentType, SHA256: hash.Sum(nil)}
+	// A conforming Put has consumed bodyEOFReader through EOF. Keep the outer
+	// bound checked even for a backend returning early; no metadata before EOF.
+	if _, err = io.Copy(io.Discard, request.Body); err != nil {
+		return result, err
+	}
+	if err = body.admissionDeadline(); err != nil {
+		return result, err
+	}
+	if complete != nil {
+		return result, complete(ctx, result)
+	}
 	return result, nil
+}
+
+type bodyEOFReader struct {
+	reader io.Reader
+	finish func() error
+	done   bool
+}
+
+func (r *bodyEOFReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if errors.Is(err, io.EOF) && !r.done {
+		r.done = true
+		if e := r.finish(); e != nil {
+			return n, e
+		}
+	}
+	return n, err
 }
 
 type sniffReader struct {

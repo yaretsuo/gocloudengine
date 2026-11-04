@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -19,6 +19,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
+	"github.com/yaretsuo/gocloudengine/internal/upload"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 	"github.com/yaretsuo/gocloudengine/internal/web"
 )
@@ -40,12 +41,16 @@ func runServe(args []string) error {
 		return errors.New("JWT_SECRET must be at least 32 bytes")
 	}
 
-	log := newLogger(cfg)
-	slog.SetDefault(log)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return runApplication(ctx, cfg, nil)
+}
 
+// A supplied listener lets integration tests exercise the production composition
+// without a port-reservation race. Production passes nil and binds cfg.Addr.
+func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
+	log := newLogger(cfg)
+	slog.SetDefault(log)
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	db, err := database.Open(openCtx, cfg.DatabaseURL)
 	cancel()
@@ -60,6 +65,35 @@ func runServe(args []string) error {
 	}
 	defer store.Close()
 
+	var pipeline *upload.Pipeline
+	var reconciler *maintenance.UploadReconciler
+	if cfg.UploadEnabled {
+		checkCtx, stopCheck := context.WithTimeout(ctx, cfg.UploadReconcile.SQLTimeout)
+		err = upload.CheckReady(checkCtx, db)
+		stopCheck()
+		if err != nil {
+			return err
+		}
+		journal, e := files.NewCapacityBoundUploadOperations(db, cfg.UploadJournalMaxBytes)
+		if e != nil {
+			return e
+		}
+		if len(cfg.UploadRechecks) > 0 {
+			journal, e = journal.WithRecheckSchedule(cfg.UploadRechecks)
+			if e != nil {
+				return e
+			}
+		}
+		pipeline, err = upload.NewPipeline(journal, journal, store, cfg.UploadPolicy)
+		if err != nil {
+			return err
+		}
+		reconciler, err = maintenance.NewUploadReconciler(db, journal, store, cfg.UploadReconcile, log)
+		if err != nil {
+			return err
+		}
+	}
+
 	tx := database.NewTransactor(db)
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)
@@ -68,10 +102,19 @@ func runServe(args []string) error {
 	userSvc := users.NewService(userStore, cfg.DefaultQuota)
 	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL)
 	fileSvc := files.NewService(files.NewPostgresRepository(db), tx, store, cfg.MaxUploadBytes, log)
+	if pipeline != nil {
+		fileSvc, err = fileSvc.WithUploader(pipeline)
+		if err != nil {
+			return err
+		}
+	}
 	shareSvc := shares.NewService(shares.NewPostgresRepository(db), fileSvc, cfg.PublicURL)
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
-	go maintenanceSvc.Run(ctx, cfg.JanitorInterval)
 
+	var uploadReady func(context.Context) error
+	if cfg.UploadEnabled {
+		uploadReady = func(ctx context.Context) error { return upload.CheckReady(ctx, db) }
+	}
 	router := httpapi.NewRouter(httpapi.Deps{
 		Log:           log,
 		DB:            db,
@@ -83,40 +126,43 @@ func runServe(args []string) error {
 		SharesHandler: shares.NewHandler(shareSvc),
 		WebHandler:    web.NewHandler(authSvc),
 		TrustProxy:    cfg.TrustProxy,
+		UploadReady:   uploadReady,
 	})
 
-	srv := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           router,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		// No WriteTimeout: it would abort large downloads. Uploads are bounded
-		// by MaxBytesReader and client/context cancellation.
+	if listener == nil {
+		listener, err = net.Listen("tcp", cfg.Addr)
 	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		log.Info("server listening", "addr", cfg.Addr)
-		errCh <- srv.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+	if err != nil {
+		return fmt.Errorf("http listen: %w", err)
+	}
+	defer listener.Close()
+	jobs := []func(context.Context){func(ctx context.Context) { maintenanceSvc.Run(ctx, cfg.JanitorInterval) }}
+	if reconciler != nil {
+		jobs = append(jobs, reconciler.Run)
+	}
+	jobs = append(jobs, func(ctx context.Context) {
+		ticker := time.NewTicker(cfg.UploadMetricsInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if pipeline != nil {
+					log.Info("upload metrics", "uploads", pipeline.Metrics(), "reconciler", reconciler.Metrics(), "journal_budget_bytes", cfg.UploadJournalMaxBytes)
+				} else {
+					log.Info("upload rollout gate", "enabled", false)
+				}
+			}
 		}
-		return fmt.Errorf("http server: %w", err)
-	case <-ctx.Done():
+	})
+	stopAdmission := func() {
+		if pipeline != nil {
+			pipeline.StopAdmission()
+		}
 	}
-
-	log.Info("shutting down", "timeout", cfg.ShutdownTimeout)
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancelShutdown()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("graceful shutdown: %w", err)
-	}
-	log.Info("stopped")
-	return nil
+	log.Info("server listening", "addr", listener.Addr().String(), "upload_protocol_enabled", cfg.UploadEnabled)
+	return serveManaged(ctx, listener, router, jobs, stopAdmission, cfg.ShutdownTimeout, log)
 }
 
 func newLogger(cfg config.Config) *slog.Logger {
