@@ -1,0 +1,268 @@
+package files
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/storage"
+)
+
+type UploadState string
+
+const (
+	UploadPending   UploadState = "pending"
+	UploadCommitted UploadState = "committed"
+	UploadAborted   UploadState = "aborted"
+)
+
+var (
+	ErrUploadTerminal   = errors.New("upload operation has a terminal outcome")
+	ErrUploadExpired    = errors.New("upload operation has expired")
+	ErrUploadNotExpired = errors.New("upload operation has not expired")
+)
+
+type UploadIntent struct {
+	FileID     uuid.UUID
+	StorageKey string
+	Name       string
+	FolderID   *uuid.UUID
+	TTL        time.Duration
+}
+
+type UploadOperation struct {
+	ID, OwnerID, FileID uuid.UUID
+	StorageKey, Name    string
+	FolderID            *uuid.UUID
+	State               UploadState
+	CreatedAt           time.Time
+	ExpiresAt           time.Time
+	Expired             bool // Sampled from clock_timestamp() after row locking.
+}
+
+// UploadedContent describes an already completed storage write. This repository
+// cannot attest that the blob exists; the future upload flow must establish it.
+type UploadedContent struct {
+	Size   int64
+	MIME   string
+	SHA256 []byte
+}
+
+// UploadOperations is an opt-in journal protocol, not wired into Service.Upload.
+type UploadOperations struct{ db *sql.DB }
+
+func NewUploadOperations(db *sql.DB) *UploadOperations { return &UploadOperations{db: db} }
+
+// WithTx scopes a READ COMMITTED transaction to one owner and operation. It
+// locks users first; Lock/Create/Finalize/Abort then access upload_operations.
+// Methods must be called sequentially within fn, with this context. No storage
+// I/O belongs in fn. A method failure poisons the transaction even if fn ignores
+// it, so a failed final state update cannot leave a committed files INSERT.
+// Errors from COMMIT never imply that the operation rolled back.
+func (r *UploadOperations) WithTx(ctx context.Context, ownerID, operationID uuid.UUID, fn func(*UploadOperationTx) error) error {
+	if ownerID == uuid.Nil || operationID == uuid.Nil {
+		return apperr.Validation("owner and operation IDs are required")
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin upload transaction: %w", err)
+	}
+	defer tx.Rollback() // Also rolls back on panic; no ownership escapes fn.
+	quota, err := NewPostgresRepository(tx).LockUserQuota(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	bound := &UploadOperationTx{tx: tx, ctx: ctx, ownerID: ownerID, id: operationID, quota: quota}
+	if err := fn(bound); err != nil {
+		return err
+	}
+	if bound.err != nil {
+		return bound.err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit upload transaction: %w", err)
+	}
+	return nil
+}
+
+// UploadOperationTx is bound to a single transaction, owner and operation ID.
+// Callers cannot switch operations or supply identity again during finalization.
+type UploadOperationTx struct {
+	tx      *sql.Tx
+	ctx     context.Context
+	ownerID uuid.UUID
+	id      uuid.UUID
+	quota   int64
+	err     error
+}
+
+func (t *UploadOperationTx) remember(err *error) {
+	if *err != nil && t.err == nil {
+		t.err = *err
+	}
+}
+
+func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err error) {
+	defer t.remember(&err)
+	if t.err != nil {
+		return op, t.err
+	}
+	if in.FileID == uuid.Nil || in.TTL < time.Microsecond {
+		return op, apperr.Validation("file ID and upload TTL of at least one microsecond are required")
+	}
+	if err := storage.ValidateKey(in.StorageKey); err != nil {
+		return op, err
+	}
+	name, err := SanitizeName(in.Name)
+	if err != nil {
+		return op, err
+	}
+	// Legacy files have no operation row, so journal UNIQUE constraints alone
+	// cannot detect a collision with their identities. Future publication must
+	// additionally enforce no-overwrite in storage (not implemented here).
+	var collision bool
+	err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE id=$1 OR storage_key=$2)`, in.FileID, in.StorageKey).Scan(&collision)
+	if err != nil {
+		return op, fmt.Errorf("check upload identity: %w", err)
+	}
+	if collision {
+		return op, apperr.Conflict("upload file ID or storage key is already in use")
+	}
+	// Timestamp is sampled once, after the owner lock. No Go/DB clock mixing.
+	_, err = t.tx.ExecContext(t.ctx, `WITH admission AS MATERIALIZED (SELECT clock_timestamp() AS ts)
+		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at)
+		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond' FROM admission`,
+		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds())
+	if err != nil {
+		return op, fmt.Errorf("create upload operation: %w", err)
+	}
+	return t.Lock()
+}
+
+func (t *UploadOperationTx) Lock() (op UploadOperation, err error) {
+	defer t.remember(&err)
+	if t.err != nil {
+		return op, t.err
+	}
+	var folder uuid.NullUUID
+	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at
+		FROM upload_operations WHERE id=$1 AND owner_id=$2 FOR UPDATE`, t.id, t.ownerID).Scan(
+		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return op, apperr.NotFound("upload operation not found")
+	}
+	if err != nil {
+		return op, fmt.Errorf("lock upload operation: %w", err)
+	}
+	if folder.Valid {
+		op.FolderID = &folder.UUID
+	}
+	// Separate statement after BOTH locks: now() and a timestamp sampled in
+	// the locking statement could predate a long lock wait.
+	err = t.tx.QueryRowContext(t.ctx, `SELECT expires_at <= clock_timestamp() FROM upload_operations WHERE id=$1`, t.id).Scan(&op.Expired)
+	return op, err
+}
+
+func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error) {
+	defer t.remember(&err)
+	op, err := t.Lock()
+	if err != nil {
+		return f, err
+	}
+	switch op.State {
+	case UploadCommitted:
+		// Never resurrect a purged/soft-deleted file, or insert a second row.
+		return scanFile(t.tx.QueryRowContext(t.ctx, `SELECT `+fileColumns+` FROM files
+			WHERE id=$1 AND owner_id=$2 AND upload_operation_id=$3 AND deleted_at IS NULL`, op.FileID, t.ownerID, t.id))
+	case UploadAborted:
+		return f, ErrUploadTerminal
+	}
+	if op.Expired {
+		return f, ErrUploadExpired
+	}
+	if content.Size < 0 || content.MIME == "" || len(content.SHA256) != 32 {
+		return f, apperr.Validation("invalid upload result")
+	}
+	repo := NewPostgresRepository(t.tx)
+	used, err := repo.UsedBytes(t.ctx, t.ownerID)
+	if err != nil {
+		return f, err
+	}
+	if content.Size > t.quota-used {
+		return f, apperr.QuotaExceeded("storage quota exceeded")
+	}
+	if op.FolderID != nil {
+		owned, err := repo.FolderOwned(t.ctx, t.ownerID, *op.FolderID)
+		if err != nil {
+			return f, err
+		}
+		if !owned {
+			return f, apperr.NotFound("folder not found")
+		}
+	}
+	f, err = scanFile(t.tx.QueryRowContext(t.ctx, `INSERT INTO files
+		(id, owner_id, folder_id, name, size, mime, sha256, storage_key, upload_operation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+fileColumns,
+		op.FileID, t.ownerID, nullUUID(op.FolderID), op.Name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
+	if err != nil {
+		return File{}, err
+	}
+	result, err := t.tx.ExecContext(t.ctx, `UPDATE upload_operations SET state='committed',
+		size=$3, mime=$4, sha256=$5, updated_at=clock_timestamp(), completed_at=clock_timestamp()
+		WHERE id=$1 AND owner_id=$2 AND state='pending' AND expires_at > clock_timestamp()`,
+		t.id, t.ownerID, content.Size, content.MIME, content.SHA256)
+	if err != nil {
+		return File{}, fmt.Errorf("commit upload state: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return File{}, err
+	}
+	if n != 1 {
+		return File{}, ErrUploadExpired // WithTx must roll back the INSERT too.
+	}
+	return f, nil
+}
+
+// Abort changes pending to aborted. expiredOnly is for future recovery; explicit
+// cancellation can abort before expiry. It never authorizes storage deletion
+// until the caller has independently confirmed this transaction's COMMIT.
+func (t *UploadOperationTx) Abort(code string, expiredOnly bool) (op UploadOperation, err error) {
+	defer t.remember(&err)
+	op, err = t.Lock()
+	if err != nil {
+		return op, err
+	}
+	if op.State == UploadAborted {
+		return op, nil
+	}
+	if op.State == UploadCommitted {
+		return op, ErrUploadTerminal
+	}
+	if code == "" {
+		return op, apperr.Validation("abort reason code is required")
+	}
+	if expiredOnly && !op.Expired {
+		return op, ErrUploadNotExpired
+	}
+	result, err := t.tx.ExecContext(t.ctx, `UPDATE upload_operations SET state='aborted', failure_code=$3,
+		updated_at=clock_timestamp(), completed_at=clock_timestamp(), cleanup_next_at=clock_timestamp()
+		WHERE id=$1 AND owner_id=$2 AND state='pending' AND (NOT $4::boolean OR expires_at <= clock_timestamp())`,
+		t.id, t.ownerID, code, expiredOnly)
+	if err != nil {
+		return op, fmt.Errorf("abort upload operation: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return op, err
+	}
+	if n != 1 {
+		return op, ErrUploadNotExpired
+	}
+	return t.Lock()
+}

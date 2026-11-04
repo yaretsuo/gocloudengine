@@ -40,6 +40,7 @@ const (
 )
 
 var testDB *sql.DB
+var testDSN string // Used only to create isolated schema-migration fixtures.
 
 func TestMain(m *testing.M) {
 	os.Exit(runIntegrationTests(m))
@@ -72,6 +73,7 @@ func runIntegrationTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "postgres connection string: %v\n", err)
 		return 1
 	}
+	testDSN = dsn
 
 	testDB, err = database.Open(ctx, dsn)
 	if err != nil {
