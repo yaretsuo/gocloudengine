@@ -46,12 +46,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, message = ae.Status, ae.Code, ae.Message
 	}
 	if status >= http.StatusInternalServerError {
-		LoggerFrom(r.Context()).Error("request failed",
-			"error", err,
-			"method", r.Method,
-			"path", r.URL.Path,
-			"request_id", RequestIDFrom(r.Context()),
-		)
+		attrs := append(requestLogAttrs(r), "error", err)
+		LoggerFrom(r.Context()).Error("request failed", attrs...)
 	}
 	JSON(w, status, errorEnvelope{Error: errorBody{Code: code, Message: message}})
 }

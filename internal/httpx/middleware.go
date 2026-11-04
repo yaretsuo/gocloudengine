@@ -12,7 +12,6 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
@@ -115,25 +114,18 @@ func RequestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 			rec := &recorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r.WithContext(ctx))
 
-			route := chi.RouteContext(r.Context()).RoutePattern()
-			if route == "" {
-				route = r.URL.Path
-			}
-			attrs := []any{
-				"request_id", RequestIDFrom(ctx),
-				"method", r.Method,
-				"route", route,
+			attrs := append(requestLogAttrs(r),
 				"status", rec.statusCode(),
 				"bytes", rec.bytes,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"remote", r.RemoteAddr,
-			}
+			)
 			if id, ok := UserID(ctx); ok {
 				attrs = append(attrs, "user_id", id.String())
 			}
 
 			switch {
-			case route == "/healthz" || route == "/readyz":
+			case logRoute(r) == "/healthz" || logRoute(r) == "/readyz":
 				log.Debug("request", attrs...)
 			case rec.statusCode() >= 500:
 				log.Error("request", attrs...)
@@ -156,12 +148,11 @@ func Recoverer(next http.Handler) http.Handler {
 			if p == http.ErrAbortHandler {
 				panic(p)
 			}
-			LoggerFrom(r.Context()).Error("panic recovered",
+			attrs := append(requestLogAttrs(r),
 				"panic", p,
-				"method", r.Method,
-				"path", r.URL.Path,
 				"stack", string(debug.Stack()),
 			)
+			LoggerFrom(r.Context()).Error("panic recovered", attrs...)
 			if rec, ok := w.(*recorder); ok && rec.wroteHeader {
 				return
 			}
