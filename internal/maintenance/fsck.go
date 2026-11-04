@@ -22,10 +22,13 @@ type FsckStore interface {
 	AllFiles(ctx context.Context) ([]FileRecord, error)
 }
 
+// ErrDestructiveFsckDisabled prevents deletion based on a stale metadata scan.
+// Uploads may have published objects whose COMMIT outcome is still unknown.
+var ErrDestructiveFsckDisabled = errors.New("destructive fsck is disabled until safe upload reconciliation is available; run fsck without --delete-orphans")
+
 // FsckOptions controls a consistency scan.
 type FsckOptions struct {
-	// DeleteOrphans removes objects that have no metadata row. Metadata is
-	// never deleted by fsck.
+	// DeleteOrphans is retained for compatibility but is currently rejected.
 	DeleteOrphans bool
 	// Grace protects objects that may still be part of an in-flight upload.
 	// An object without a row is only treated as an orphan once it is older
@@ -72,8 +75,7 @@ func (r FsckReport) Problems() int {
 	return len(r.Missing) + len(r.Corrupt)
 }
 
-// OrphanBytes is the total size of orphan objects that were found (and, when
-// DeleteOrphans was set, either deleted or left behind after a failed delete).
+// OrphanBytes is the total size of orphan objects found by the read-only scan.
 func (r FsckReport) OrphanBytes() int64 {
 	var total int64
 	for _, o := range r.Orphans {
@@ -97,11 +99,12 @@ func NewInspector(store FsckStore, blobs storage.Storage, log *slog.Logger) *Ins
 	return &Inspector{store: store, storage: blobs, now: time.Now, log: log}
 }
 
-// Run performs one scan. It never modifies metadata; when DeleteOrphans is set
-// it only removes object files that have no metadata row and are older than the
-// grace period. Non-fatal read/delete failures are returned in a joined error
-// together with the partial report.
+// Run performs a read-only scan. Destructive scans are rejected before accessing
+// metadata or storage. Non-fatal read failures accompany the partial report.
 func (i *Inspector) Run(ctx context.Context, opts FsckOptions) (FsckReport, error) {
+	if opts.DeleteOrphans {
+		return FsckReport{}, ErrDestructiveFsckDisabled
+	}
 	if opts.Grace < 0 {
 		return FsckReport{}, fmt.Errorf("fsck: grace must not be negative")
 	}
@@ -201,15 +204,6 @@ func (i *Inspector) Run(ctx context.Context, opts FsckOptions) (FsckReport, erro
 
 		orphan := Orphan{Key: key, Size: info.Size, ModTime: info.ModTime}
 		report.Orphans = append(report.Orphans, orphan)
-		if !opts.DeleteOrphans {
-			continue
-		}
-		if err := i.storage.Delete(ctx, key); err != nil {
-			errs = append(errs, fmt.Errorf("delete orphan %s: %w", key, err))
-			continue
-		}
-		report.DeletedOrphans++
-		report.DeletedBytes += info.Size
 	}
 
 	return report, errors.Join(errs...)

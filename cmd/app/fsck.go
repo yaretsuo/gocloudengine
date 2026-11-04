@@ -17,13 +17,16 @@ const fsckPrintLimit = 100
 
 func runFsck(args []string) error {
 	fs := newFlagSet("fsck")
-	deleteOrphans := fs.Bool("delete-orphans", false, "delete objects that have no metadata row")
+	deleteOrphans := fs.Bool("delete-orphans", false, "disabled until safe upload reconciliation is available")
 	grace := fs.Duration("grace", time.Hour, "protect objects newer than this (in-flight uploads)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("fsck: unexpected arguments: %v", fs.Args())
+	}
+	if *deleteOrphans {
+		return maintenance.ErrDestructiveFsckDisabled
 	}
 	if *grace < 0 {
 		return errors.New("--grace must not be negative")

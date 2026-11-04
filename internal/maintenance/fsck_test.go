@@ -191,37 +191,14 @@ func TestFsckOrphansRespectGrace(t *testing.T) {
 	require.Contains(t, blobs.objects, "aa/bb/old-orphan")
 }
 
-func TestFsckDeletesOnlyOldOrphans(t *testing.T) {
-	inspector, store, blobs := newFsckFixture(t)
-	rec := healthyRecord(t, "aa/bb/known", []byte("known"))
-	store.records = []FileRecord{rec}
-	blobs.objects[rec.StorageKey] = fsckObject{data: []byte("known"), modTime: fsckNow.Add(-time.Hour)}
-	blobs.objects["aa/bb/fresh"] = fsckObject{data: []byte("new"), modTime: fsckNow.Add(-time.Minute)}
-	blobs.objects["aa/bb/old"] = fsckObject{data: []byte("old!"), modTime: fsckNow.Add(-3 * time.Hour)}
-
-	report, err := inspector.Run(context.Background(), FsckOptions{DeleteOrphans: true, Grace: time.Hour})
-	require.NoError(t, err)
-	require.Len(t, report.Orphans, 1)
-	require.Equal(t, int64(1), report.DeletedOrphans)
-	require.Equal(t, int64(len("old!")), report.DeletedBytes)
-	require.Equal(t, []string{"aa/bb/old"}, blobs.deleted)
-
-	require.NotContains(t, blobs.objects, "aa/bb/old")
-	require.Contains(t, blobs.objects, "aa/bb/fresh")
-	require.Contains(t, blobs.objects, rec.StorageKey)
-	require.Len(t, store.records, 1, "fsck must never touch metadata")
-}
-
-func TestFsckReportsDeleteFailure(t *testing.T) {
-	inspector, _, blobs := newFsckFixture(t)
-	blobs.objects["aa/bb/old"] = fsckObject{data: []byte("old"), modTime: fsckNow.Add(-2 * time.Hour)}
-	blobs.deleteErr["aa/bb/old"] = errors.New("permission denied")
-
-	report, err := inspector.Run(context.Background(), FsckOptions{DeleteOrphans: true, Grace: time.Hour})
-	require.ErrorContains(t, err, "permission denied")
-	require.Len(t, report.Orphans, 1)
-	require.Zero(t, report.DeletedOrphans)
-	require.Contains(t, blobs.objects, "aa/bb/old")
+func TestFsckRejectsDestructiveScanBeforeAnyIO(t *testing.T) {
+	// Nil dependencies would panic if the guard allowed any DB/storage access.
+	inspector := NewInspector(nil, nil, nil)
+	for _, grace := range []time.Duration{0, time.Hour} {
+		report, err := inspector.Run(context.Background(), FsckOptions{DeleteOrphans: true, Grace: grace})
+		require.ErrorIs(t, err, ErrDestructiveFsckDisabled)
+		require.Equal(t, FsckReport{}, report)
+	}
 }
 
 func TestFsckRejectsNegativeGrace(t *testing.T) {

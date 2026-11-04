@@ -68,11 +68,12 @@ func (t *fakeTokens) DeleteExpired(context.Context, time.Time) (int64, error) {
 }
 
 type fakeStorage struct {
-	objects  map[string]bool
-	failKeys map[string]bool
-	deleted  []string
-	temp     int64
-	tempErr  error
+	objects   map[string]bool
+	failKeys  map[string]bool
+	deleted   []string
+	temp      int64
+	tempErr   error
+	tempCalls int
 }
 
 func newFakeStorage() *fakeStorage {
@@ -101,6 +102,7 @@ func (s *fakeStorage) Delete(_ context.Context, key string) error {
 func (s *fakeStorage) Walk(context.Context, func(string, int64) error) error { return nil }
 
 func (s *fakeStorage) CleanupTemp(context.Context, time.Time) (int64, error) {
+	s.tempCalls++
 	return s.temp, s.tempErr
 }
 
@@ -200,8 +202,9 @@ func TestRunOnceRunsEveryCleanupStep(t *testing.T) {
 
 	stats, err := svc.RunOnce(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, Stats{Files: 1, Folders: 2, Shares: 3, Tokens: 4, TempFiles: 5}, stats)
+	require.Equal(t, Stats{Files: 1, Folders: 2, Shares: 3, Tokens: 4}, stats)
 	require.True(t, stats.Any())
+	require.Zero(t, blobs.tempCalls, "age-based temp cleanup must remain disabled")
 }
 
 func TestRunOnceContinuesAfterAStepFails(t *testing.T) {
@@ -213,7 +216,8 @@ func TestRunOnceContinuesAfterAStepFails(t *testing.T) {
 	stats, err := svc.RunOnce(context.Background())
 	require.ErrorContains(t, err, "shares unavailable")
 	require.Equal(t, int64(1), stats.Files)
-	require.Equal(t, int64(7), stats.TempFiles)
+	require.Zero(t, stats.TempFiles)
+	require.Zero(t, blobs.tempCalls)
 }
 
 func TestZeroStatsIsNotLoggedAsWork(t *testing.T) {

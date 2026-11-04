@@ -455,7 +455,7 @@ func TestUploadAllowsEmptyFileAtFullQuota(t *testing.T) {
 	require.Len(t, store.objects, 1)
 }
 
-func TestUploadRollsBackObjectWhenDBFails(t *testing.T) {
+func TestUploadRetainsObjectWhenTransactionFails(t *testing.T) {
 	svc, repo, store := newTestService(t, 1<<20, 1<<20)
 	repo.createErr = errors.New("insert failed")
 
@@ -466,8 +466,8 @@ func TestUploadRollsBackObjectWhenDBFails(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "insert failed")
 	require.Empty(t, repo.files)
-	require.Empty(t, store.objects, "object must be removed after failed metadata commit")
-	require.NotEmpty(t, store.deletes)
+	require.Len(t, store.objects, 1, "transaction errors must not trigger destructive compensation")
+	require.Empty(t, store.deletes)
 }
 
 func TestUploadRejectsForeignFolder(t *testing.T) {

@@ -63,7 +63,8 @@ type UploadInput struct {
 }
 
 // Upload streams the input to storage while hashing it, then commits metadata in
-// a transaction. Any failure after the object was published removes it again.
+// a transaction. Transaction errors leave the object intact: COMMIT may have
+// succeeded even when its response was lost.
 func (s *Service) Upload(ctx context.Context, in UploadInput) (File, error) {
 	name, err := SanitizeName(in.Name)
 	if err != nil {
@@ -165,7 +166,10 @@ func (s *Service) Upload(ctx context.Context, in UploadInput) (File, error) {
 		return nil
 	})
 	if err != nil {
-		s.cleanup(ctx, key)
+		// WithTx cannot distinguish a rollback from an unknown COMMIT outcome.
+		// Keep the blob until a safe operation-based reconciliation exists.
+		s.log.Warn("upload transaction failed; retaining object",
+			"storage_key", key, "owner_id", in.OwnerID, "error", err)
 		return File{}, err
 	}
 	return f, nil

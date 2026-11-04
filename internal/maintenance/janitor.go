@@ -12,7 +12,6 @@ import (
 
 const (
 	defaultBatch = 100
-	tmpMaxAge    = 24 * time.Hour
 	runTimeout   = 10 * time.Minute
 )
 
@@ -134,11 +133,8 @@ func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
 		}
 	}
 
-	if n, err := s.storage.CleanupTemp(ctx, now.Add(-tmpMaxAge)); err != nil {
-		errs = append(errs, err)
-	} else {
-		stats.TempFiles = n
-	}
+	// Age alone cannot distinguish an abandoned temp file from a slow active
+	// upload. Leave staging intact until operation-based cleanup is available.
 
 	return stats, errors.Join(errs...)
 }
