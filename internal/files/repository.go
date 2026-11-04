@@ -35,6 +35,8 @@ type Repository interface {
 	SoftDeleteFolderTree(ctx context.Context, ownerID, id uuid.UUID, at time.Time) (folders, files int64, err error)
 
 	QuotaUsage(ctx context.Context, ownerID uuid.UUID) (quota, used int64, err error)
+	// LockOwner serializes tree mutations. Acquire it before checking or
+	// changing folders or file membership; LockUserQuota locks the same row.
 	LockOwner(ctx context.Context, ownerID uuid.UUID) error
 	LockUserQuota(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	UsedBytes(ctx context.Context, ownerID uuid.UUID) (int64, error)

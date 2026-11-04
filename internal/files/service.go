@@ -266,6 +266,11 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 		repo := s.repo.WithTx(q)
 		var err error
 		if upd.MoveFolder {
+			// Serialize changes to tree membership with folder create, move and
+			// deletion. Uploads lock the same owner row via LockUserQuota.
+			if err := repo.LockOwner(ctx, ownerID); err != nil {
+				return err
+			}
 			if upd.FolderID != nil {
 				owned, err := repo.FolderOwned(ctx, ownerID, *upd.FolderID)
 				if err != nil {
