@@ -1,0 +1,174 @@
+"""Socket-free backup verification and rendered Compose contract checks."""
+import csv
+import hashlib
+import importlib.util
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("backup", ROOT / "scripts/backup.py")
+backup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backup)
+
+
+class BackupVerification(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.key = "ab/cd/12345678-1234-1234-1234-123456789abc"
+        self.body = b"durable blob\x00\xff"
+        self.sha = hashlib.sha256(self.body).hexdigest()
+        self.files = [dict(id="file", owner_id="owner", storage_key=self.key, size=str(len(self.body)),
+                           sha256=self.sha, upload_operation_id="committed")]
+        self.journal = [dict(id="committed", owner_id="owner", file_id="file", storage_key=self.key,
+                             state="committed", size=str(len(self.body)), sha256="\\x" + self.sha),
+                        dict(id="pending", owner_id="owner", file_id="pending-file", storage_key="pending-key",
+                             state="pending", size="", sha256=""),
+                        dict(id="aborted", owner_id="owner", file_id="aborted-file", storage_key="aborted-key",
+                             state="aborted", size="", sha256="")]
+        self.archive()
+        self.write_rows()
+        (self.root / "database.dump").write_bytes(b"stand-in dump for artifact verification")
+        self.seal()
+
+    def archive(self, body=None, name=None, extra=None):
+        with tarfile.open(self.root / "storage.tar", "w") as archive:
+            for path, data in [(name or "objects/" + self.key, self.body if body is None else body),
+                               ("objects/.tmp/uploads/pending/attempt", b"partial bytes")]:
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            if extra:
+                archive.addfile(extra)
+
+    def write_rows(self):
+        for name, values in (("files.csv", self.files), ("journal.csv", self.journal)):
+            with (self.root / name).open("w", newline="") as out:
+                writer = csv.DictWriter(out, fieldnames=values[0].keys())
+                writer.writeheader()
+                writer.writerows(values)
+
+    def seal(self):
+        manifest = {"format": 1, "sha256": {}}
+        for name in backup.ARTIFACTS:
+            manifest["sha256"][name] = hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+        (self.root / "manifest.json").write_text(json.dumps(manifest))
+
+    def test_verifies_metadata_blob_sha_and_keeps_pending_staging(self):
+        hashes = backup.verify(self.root)
+        self.assertEqual(hashes["objects/" + self.key], (len(self.body), self.sha))
+        self.assertIn("objects/.tmp/uploads/pending/attempt", hashes)
+        self.assertEqual(len(backup.rows(self.root / "journal.csv")), 3)
+
+    def test_corrupt_dump(self):
+        (self.root / "database.dump").write_bytes(b"damaged")
+        with self.assertRaisesRegex(ValueError, "artifact SHA-256"):
+            backup.verify(self.root)
+
+    def test_blob_hash_detects_corruption_even_with_valid_archive_checksum(self):
+        self.archive(body=b"damaged blob")
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "missing/corrupt blob"):
+            backup.verify(self.root)
+
+    def test_missing_blob(self):
+        self.archive(name="objects/unrelated")
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "missing/corrupt blob"):
+            backup.verify(self.root)
+
+    def test_metadata_journal_mismatch(self):
+        self.journal[0]["state"] = "aborted"
+        self.write_rows()
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "invariant"):
+            backup.verify(self.root)
+
+    def test_archive_path_escape(self):
+        self.archive(name="../../outside")
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "unsafe archive path"):
+            backup.verify(self.root)
+
+    def test_archive_symlink_rejected(self):
+        extra = tarfile.TarInfo("escape")
+        extra.type = tarfile.SYMTYPE
+        extra.linkname = "/etc"
+        self.archive(extra=extra)
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "unsupported archive entry"):
+            backup.verify(self.root)
+
+    def test_legitimate_publication_hardlink_preserved(self):
+        extra = tarfile.TarInfo("objects/.tmp/linked-at-crash")
+        extra.type = tarfile.LNKTYPE
+        extra.linkname = "objects/" + self.key
+        self.archive(extra=extra)
+        self.seal()
+        hashes = backup.verify(self.root)
+        self.assertEqual(hashes[extra.name], hashes[extra.linkname])
+
+
+@unittest.skipUnless(shutil.which("docker"), "Docker Compose CLI unavailable")
+class ComposeContracts(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.env = dict(os.environ)
+        self.env.update(VERSION="b2-test", PROD_SECRETS_DIR=str(self.root), TLS_PEM_FILE=str(self.root / "tls.pem"),
+                        PUBLIC_BASE_URL="https://localhost", UPLOAD_JOURNAL_MAX_BYTES="1073741824",
+                        PGDATA_VOLUME="b2-test-pg", FILES_VOLUME="b2-test-files")
+        (self.root / "empty.env").touch()
+
+    def config(self, filename):
+        result = subprocess.run(["docker", "compose", "--env-file", str(self.root / "empty.env"), "-f",
+                                 str(ROOT / filename), "config", "--format", "json"], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        return json.loads(result.stdout)
+
+    def test_only_tls_ingress_is_published_and_networks_are_isolated(self):
+        config = self.config("docker-compose.prod.yml")
+        services = config["services"]
+        self.assertEqual([name for name, service in services.items() if service.get("ports")], ["proxy"])
+        self.assertEqual(services["proxy"]["ports"][0]["target"], 8443)
+        self.assertEqual(set(services["db"]["networks"]), {"database"})
+        self.assertNotIn("database", services["proxy"]["networks"])
+        self.assertTrue(config["networks"]["ingress"]["internal"])
+        self.assertTrue(config["networks"]["database"]["internal"])
+        pool = config["networks"]["ingress"]["ipam"]["config"][0]
+        proxy = ipaddress.ip_address(services["proxy"]["networks"]["ingress"]["ipv4_address"])
+        self.assertIn(proxy, ipaddress.ip_network(pool["subnet"]))
+        self.assertNotIn(proxy, ipaddress.ip_network(pool["ip_range"]))
+        for service in services.values():
+            self.assertTrue(service["read_only"])
+            self.assertIn("ALL", service["cap_drop"])
+            self.assertGreater(int(service["mem_limit"]), 0)
+            self.assertGreater(service["pids_limit"], 0)
+            self.assertGreater(float(service["cpus"]), 0)
+        self.assertIn("--ready", services["app"]["healthcheck"]["test"])
+        self.assertEqual({secret["source"] for secret in services["app"]["secrets"]}, {"runtime_dsn", "jwt_secret"})
+        self.assertEqual({secret["source"] for secret in services["migrate"]["secrets"]}, {"migration_dsn"})
+
+    def test_required_production_secrets_fail_closed(self):
+        self.env.pop("PROD_SECRETS_DIR")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.config("docker-compose.prod.yml")
+
+    def test_dev_compose_still_renders_with_original_ports(self):
+        services = self.config("docker-compose.yml")["services"]
+        self.assertEqual(services["app"]["ports"][0]["target"], 8080)
+        self.assertEqual(services["db"]["ports"][0]["host_ip"], "127.0.0.1")
+
+
+if __name__ == "__main__":
+    unittest.main()

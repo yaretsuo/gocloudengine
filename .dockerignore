@@ -12,3 +12,7 @@ assets
 coverage.out
 coverage.html
 *.md
+secrets
+backups
+*.pem
+*.key

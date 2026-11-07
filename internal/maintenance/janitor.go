@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/yaretsuo/gocloudengine/internal/database"
@@ -34,14 +35,21 @@ type TokenCleaner interface {
 }
 
 type Service struct {
-	store     Store
-	tx        database.Transactor
-	storage   storage.Storage
-	tokens    TokenCleaner
-	retention time.Duration
-	batch     int
-	now       func() time.Time
-	log       *slog.Logger
+	store       Store
+	tx          database.Transactor
+	storage     storage.Storage
+	tokens      TokenCleaner
+	retention   time.Duration
+	batch       int
+	now         func() time.Time
+	log         *slog.Logger
+	lastAttempt atomic.Int64
+	lastSuccess atomic.Int64
+	passErrors  atomic.Uint64
+}
+
+func (s *Service) Diagnostics() (attempt, success int64, failures uint64) {
+	return s.lastAttempt.Load(), s.lastSuccess.Load(), s.passErrors.Load()
 }
 
 func New(store Store, tx database.Transactor, blobs storage.Storage, tokens TokenCleaner, retention time.Duration, log *slog.Logger) *Service {
@@ -77,14 +85,17 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 }
 
 func (s *Service) runOnceLogged(ctx context.Context) {
+	s.lastAttempt.Store(time.Now().Unix())
 	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 
 	stats, err := s.RunOnce(runCtx)
 	if err != nil {
+		s.passErrors.Add(1)
 		s.log.Error("janitor pass failed", "error", err, "stats", stats)
 		return
 	}
+	s.lastSuccess.Store(time.Now().Unix())
 	if stats.Any() {
 		s.log.Info("janitor pass",
 			"files", stats.Files,

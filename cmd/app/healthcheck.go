@@ -12,9 +12,29 @@ import (
 // runHealthcheck probes the local server. It exists because the distroless
 // runtime image has no curl or wget for Docker/compose healthchecks.
 func runHealthcheck(args []string) error {
-	if len(args) != 0 {
-		return fmt.Errorf("healthcheck: unexpected arguments: %v", args)
+	fs := newFlagSet("healthcheck")
+	ready := fs.Bool("ready", false, "probe readiness instead of liveness")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("healthcheck: unexpected arguments: %v", fs.Args())
+	}
+	path := "/healthz"
+	if *ready {
+		path = "/readyz"
+	}
+	return probeLocal(path, false)
+}
+
+func runDiagnostics(args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("diagnostics takes no arguments")
+	}
+	return probeLocal("/metrics", true)
+}
+
+func probeLocal(path string, printBody bool) error {
 	addr := os.Getenv("APP_ADDR")
 	if addr == "" {
 		addr = ":8080"
@@ -27,13 +47,18 @@ func runHealthcheck(args []string) error {
 		host = "127.0.0.1"
 	}
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + path)
 	if err != nil {
 		return fmt.Errorf("healthcheck request: %w", err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+	out := io.Writer(io.Discard)
+	if printBody {
+		out = os.Stdout
+	}
+	_, _ = io.Copy(out, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("healthcheck: unexpected status %d", resp.StatusCode)
 	}

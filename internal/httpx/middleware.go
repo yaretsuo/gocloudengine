@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"regexp"
 	"runtime/debug"
@@ -53,7 +52,6 @@ func LoggerFrom(ctx context.Context) *slog.Logger {
 
 var (
 	requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
-	xffSplitPattern  = regexp.MustCompile(`\s*,\s*`)
 )
 
 // RequestID attaches a request id to the context, response header and logs.
@@ -76,36 +74,6 @@ func newRequestID() string {
 		return hex.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
 	}
 	return hex.EncodeToString(b[:])
-}
-
-// RealIP rewrites RemoteAddr from proxy headers. It must only be enabled when
-// the app is actually behind a trusted proxy.
-func RealIP(trustProxy bool) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		if !trustProxy {
-			return next
-		}
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ip := forwardedIP(r); ip != "" {
-				r.RemoteAddr = ip
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
-func forwardedIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for _, part := range xffSplitPattern.Split(xff, -1) {
-			if net.ParseIP(part) != nil {
-				return part
-			}
-		}
-	}
-	if ip := r.Header.Get("X-Real-IP"); net.ParseIP(ip) != nil {
-		return ip
-	}
-	return ""
 }
 
 // RequestLogger writes one structured log line per request.

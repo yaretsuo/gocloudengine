@@ -14,6 +14,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/diagnostics"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpapi"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
@@ -58,6 +59,14 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 	defer db.Close()
+	if cfg.Production {
+		checkCtx, stopCheck := context.WithTimeout(ctx, 5*time.Second)
+		err = database.CheckRuntimeRole(checkCtx, db)
+		stopCheck()
+		if err != nil {
+			return err
+		}
+	}
 
 	store, err := storage.NewLocal(cfg.StorageRoot)
 	if err != nil {
@@ -110,23 +119,53 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 	shareSvc := shares.NewService(shares.NewPostgresRepository(db), fileSvc, cfg.PublicURL)
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
+	var metrics *diagnostics.Metrics
+	if cfg.MetricsEnabled {
+		metrics = diagnostics.New(db, cfg.StorageRoot)
+		metrics.Extra = func() map[string]float64 {
+			attempt, success, failures := maintenanceSvc.Diagnostics()
+			values := map[string]float64{"janitor_last_attempt_timestamp_seconds": float64(attempt), "janitor_last_success_timestamp_seconds": float64(success), "janitor_errors_total": float64(failures)}
+			if pipeline != nil {
+				p, r := pipeline.Metrics(), reconciler.Metrics()
+				values["upload_active"] = float64(p.Active)
+				values["upload_unknown_total"] = float64(p.Unknown)
+				values["upload_errors_total"] = float64(p.Errors)
+				values["upload_committed_total"] = float64(p.Committed)
+				values["upload_journal_bytes"] = float64(r.Journal.Bytes)
+				values["upload_journal_budget_bytes"] = float64(cfg.UploadJournalMaxBytes)
+				values["upload_journal_pending"] = float64(r.Journal.Pending)
+				values["upload_cleanup_due"] = float64(r.Journal.CleanupDue)
+				values["upload_cleanup_lag_seconds"] = r.Journal.CleanupLag.Seconds()
+				values["upload_pending_lag_seconds"] = r.Journal.PendingLag.Seconds()
+				values["upload_reconciler_errors_total"] = float64(r.PassErrors)
+				if !r.SampledAt.IsZero() {
+					values["upload_sample_timestamp_seconds"] = float64(r.SampledAt.Unix())
+				}
+			}
+			return values
+		}
+	}
 
 	var uploadReady func(context.Context) error
-	if cfg.UploadEnabled {
+	if cfg.UploadEnabled || cfg.Production {
 		uploadReady = func(ctx context.Context) error { return upload.CheckReady(ctx, db) }
 	}
 	router := httpapi.NewRouter(httpapi.Deps{
-		Log:           log,
-		DB:            db,
-		Storage:       store,
-		Issuer:        issuer,
-		AuthHandler:   auth.NewHandler(authSvc),
-		UserHandler:   users.NewHandler(userSvc),
-		FilesHandler:  files.NewHandler(fileSvc, cfg.MaxUploadBytes),
-		SharesHandler: shares.NewHandler(shareSvc),
-		WebHandler:    web.NewHandler(authSvc),
-		TrustProxy:    cfg.TrustProxy,
-		UploadReady:   uploadReady,
+		Log:               log,
+		DB:                db,
+		Storage:           store,
+		Issuer:            issuer,
+		AuthHandler:       auth.NewHandler(authSvc),
+		UserHandler:       users.NewHandler(userSvc),
+		FilesHandler:      files.NewHandler(fileSvc, cfg.MaxUploadBytes),
+		SharesHandler:     shares.NewHandler(shareSvc),
+		WebHandler:        web.NewHandler(authSvc),
+		TrustProxy:        cfg.TrustProxy,
+		TrustedProxies:    cfg.TrustedProxies,
+		RequireReady:      cfg.Production,
+		RequireTLSIngress: cfg.Production,
+		Metrics:           metrics,
+		UploadReady:       uploadReady,
 	})
 
 	if listener == nil {

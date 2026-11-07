@@ -25,7 +25,8 @@ Usage:
   app migrate <up|down|reset|version>  manage database migrations
   app user create --email x --password y [--quota-bytes N]
   app fsck [--delete-orphans] [--grace=1h]  check metadata vs storage
-  app healthcheck                   probe the local /healthz endpoint
+  app healthcheck [--ready]          probe local liveness or readiness
+  app diagnostics                   print local operational metrics
   app version                       print the build version
 
 Environment is documented in .env.example.
@@ -57,6 +58,8 @@ func run(args []string) error {
 		return runFsck(args[1:])
 	case "healthcheck":
 		return runHealthcheck(args[1:])
+	case "diagnostics":
+		return runDiagnostics(args[1:])
 	case "version":
 		fmt.Println(Version)
 		return nil

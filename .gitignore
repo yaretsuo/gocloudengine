@@ -35,3 +35,10 @@ go.work.sum
 # Local runtime data
 /data/
 /bin/
+/secrets/
+/backups/
+.env.prod
+
+# Python cache
+__pycache__/
+*.py[cod]

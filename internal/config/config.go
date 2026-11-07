@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/yaretsuo/gocloudengine/internal/files"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
 )
@@ -30,9 +33,12 @@ type Config struct {
 	DatabaseURL string
 	JWTSecret   string
 
-	StorageRoot string
-	PublicURL   string
-	TrustProxy  bool
+	StorageRoot    string
+	PublicURL      string
+	TrustProxy     bool
+	TrustedProxies []netip.Prefix
+	Production     bool
+	MetricsEnabled bool
 
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
@@ -63,6 +69,19 @@ func Load() (Config, error) {
 	}
 
 	var err error
+	if cfg.DatabaseURL, err = secret("DATABASE_URL"); err != nil {
+		return Config{}, err
+	}
+	if cfg.JWTSecret, err = secret("JWT_SECRET"); err != nil {
+		return Config{}, err
+	}
+	cfg.Production = env("APP_ENV", "development") == "production"
+	if cfg.TrustedProxies, err = httpx.ParseTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.MetricsEnabled, err = envBool("METRICS_ENABLED", false); err != nil {
+		return Config{}, err
+	}
 	cfg.UploadTombstoneRetention = env("UPLOAD_TOMBSTONE_RETENTION", "infinite")
 	if cfg.UploadTombstoneRetention != "infinite" {
 		return Config{}, fmt.Errorf("UPLOAD_TOMBSTONE_RETENTION must be infinite; journal GC is prohibited")
@@ -159,6 +178,21 @@ func Load() (Config, error) {
 }
 
 func (c Config) validate() error {
+	if c.TrustProxy && len(c.TrustedProxies) == 0 {
+		return fmt.Errorf("TRUST_PROXY requires an explicit TRUSTED_PROXY_CIDRS allowlist")
+	}
+	if c.Production {
+		u, err := url.Parse(c.PublicURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return fmt.Errorf("production PUBLIC_BASE_URL must be an absolute HTTPS URL")
+		}
+		if !c.TrustProxy || len(c.TrustedProxies) == 0 {
+			return fmt.Errorf("production requires explicitly trusted TLS proxies")
+		}
+		if c.StopGracePeriod <= 0 || c.StopGracePeriod <= c.ShutdownTimeout {
+			return fmt.Errorf("production APP_STOP_GRACE_PERIOD must exceed SHUTDOWN_TIMEOUT")
+		}
+	}
 	b, err := c.UploadPolicy.Budgets()
 	if err != nil {
 		return err
@@ -215,6 +249,23 @@ func (c Config) validate() error {
 		return fmt.Errorf("retention, janitor and shutdown durations must be positive")
 	}
 	return nil
+}
+
+// File values take precedence over environment/.env values, including a stale
+// development value. Fail closed when a configured secret file cannot be read.
+func secret(key string) (string, error) {
+	if path := os.Getenv(key + "_FILE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read %s_FILE: %w", key, err)
+		}
+		value := strings.TrimSpace(string(data))
+		if value == "" {
+			return "", fmt.Errorf("%s_FILE is empty", key)
+		}
+		return value, nil
+	}
+	return os.Getenv(key), nil
 }
 
 func env(key, fallback string) string {

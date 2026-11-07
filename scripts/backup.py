@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Offline, paired PostgreSQL/storage backups. Requires Docker Compose + Python stdlib.
+
+No command restarts writers. A failed or unverified restore remains offline.
+"""
+import argparse
+import csv
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tarfile
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
+KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
+FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
+ coalesce(upload_operation_id::text,'') AS upload_operation_id,name,mime,folder_id,created_at,deleted_at
+ FROM files ORDER BY id) TO STDOUT WITH CSV HEADER"""
+JOURNAL_SQL = "COPY (SELECT * FROM upload_operations ORDER BY id) TO STDOUT WITH CSV HEADER"
+
+
+def digest(stream):
+    result = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1 << 20), b""):
+        result.update(chunk)
+    return result.hexdigest()
+
+
+def safe_name(name):
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("unsafe archive path")
+    return str(path)
+
+
+def storage_hashes(path):
+    result = {}
+    with tarfile.open(path, "r|*") as archive:
+        for member in archive:
+            name = safe_name(member.name)
+            if member.isdir():
+                continue
+            if name in result:
+                raise ValueError("duplicate archive file")
+            if member.isfile():
+                with archive.extractfile(member) as source:
+                    result[name] = (member.size, digest(source))
+            elif member.islnk() and safe_name(member.linkname) in result:
+                result[name] = result[safe_name(member.linkname)]
+            else:
+                raise ValueError("unsupported archive entry (symlink/device/unknown hard link)")
+    return result
+
+
+def rows(path):
+    with path.open(newline="") as source:
+        return list(csv.DictReader(source))
+
+
+def verify(path):
+    manifest = json.loads((path / "manifest.json").read_text())
+    if manifest.get("format") != 1 or set(manifest["sha256"]) != set(ARTIFACTS):
+        raise ValueError("unsupported/incomplete backup manifest")
+    for name in ARTIFACTS:
+        with (path / name).open("rb") as source:
+            if digest(source) != manifest["sha256"][name]:
+                raise ValueError("artifact SHA-256 mismatch: " + name)
+    blobs = storage_hashes(path / "storage.tar")
+    files, journal = rows(path / "files.csv"), rows(path / "journal.csv")
+    operations = {row["id"]: row for row in journal}
+    if len(operations) != len(journal):
+        raise ValueError("duplicate upload operation")
+    keys = set()
+    for row in files:
+        key = row["storage_key"]
+        if not KEY.fullmatch(key) or key in keys:
+            raise ValueError("invalid or duplicate storage key")
+        keys.add(key)
+        expected = (int(row["size"]), row["sha256"].lower())
+        if blobs.get("objects/" + key) != expected:
+            raise ValueError("missing/corrupt blob for file " + row["id"])
+        if row["upload_operation_id"]:
+            op = operations.get(row["upload_operation_id"])
+            if not op or op["state"] != "committed" or any(
+                op[field] != row[other] for field, other in (
+                    ("file_id", "id"), ("owner_id", "owner_id"), ("storage_key", "storage_key"), ("size", "size"))
+            ) or op["sha256"].removeprefix("\\x").lower() != row["sha256"].lower():
+                raise ValueError("file/upload journal invariant violation")
+    referenced = {row["storage_key"] for row in files}
+    for op in journal:
+        if op["state"] not in ("pending", "committed", "aborted"):
+            raise ValueError("invalid upload state")
+        if op["state"] != "committed" and op["storage_key"] in referenced:
+            raise ValueError("noncommitted upload referenced by files")
+    return blobs
+
+
+class Deployment:
+    def __init__(self, env_file):
+        self.command = ["docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / "docker-compose.prod.yml")]
+        config = json.loads(self.compose("config", "--format", "json", capture=True))
+        self.project = config["name"]
+        self.admin_user = config["services"]["db"]["environment"]["POSTGRES_USER"]
+        self.image = config["services"]["app"]["image"]
+
+    def compose(self, *args, capture=False, source=None, out=None):
+        return subprocess.run(self.command + list(args), check=True, stdin=source,
+                              stdout=subprocess.PIPE if capture else out).stdout
+
+    def admin(self, *args, capture=False, source=None, out=None):
+        return self.compose("exec", "-T", "db", "sh", "-ec",
+                            'export PGPASSWORD="$(cat /run/secrets/db_admin_password)"; '
+                            'export PGOPTIONS="-c timezone=UTC -c datestyle=ISO"; exec "$@"',
+                            "sh", *args, "--username", self.admin_user, "--dbname", "gocloudengine",
+                            capture=capture, source=source, out=out)
+
+    def sql(self, sql, out=None):
+        return self.admin("psql", "-X", "-qAt", "--set=ON_ERROR_STOP=1", "-c", sql,
+                          capture=out is None, out=out)
+
+    def assert_quiescent(self):
+        ids = subprocess.check_output(["docker", "ps", "-q", "--filter", "label=com.docker.compose.project=" + self.project]).split()
+        if ids:
+            containers = json.loads(subprocess.check_output(["docker", "inspect", *[item.decode() for item in ids]]))
+            for item in containers:
+                if item["Config"]["Labels"].get("com.docker.compose.service") != "db":
+                    raise ValueError("writers/one-off containers still running; leave deployment offline")
+        sessions = self.sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'").strip()
+        if sessions != b"0":
+            raise ValueError("other database clients remain; stop all external writers/maintenance")
+        if self.sql("SELECT count(*) FROM pg_prepared_xacts WHERE database=current_database()").strip() != b"0":
+            raise ValueError("prepared transactions require manual resolution")
+
+    def storage(self, command, source=None, out=None, capture=False):
+        return self.compose("run", "--rm", "--no-deps", "-T", "storage-tool", "-ec", command,
+                            source=source, out=out, capture=capture)
+
+
+def backup(deployment, path):
+    # mkdir(exist_ok=False) prevents overwriting a known-good backup.
+    path.mkdir(mode=0o700, parents=False)
+    deployment.compose("stop", "proxy", "app")
+    deployment.assert_quiescent()
+    if deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() != b"9:false":
+        raise ValueError("backup requires clean schema 9, including the upload journal")
+    with (path / "database.dump").open("wb") as out:
+        deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
+    with (path / "storage.tar").open("wb") as out:
+        deployment.storage("tar -C /data -cf - .", out=out)
+    for filename, query in (("files.csv", FILES_SQL), ("journal.csv", JOURNAL_SQL)):
+        with (path / filename).open("wb") as out:
+            deployment.sql(query, out=out)
+    deployment.assert_quiescent()
+    checksums = {}
+    for name in ARTIFACTS:
+        with (path / name).open("rb") as source:
+            checksums[name] = digest(source)
+    manifest = {"format": 1, "created_at": datetime.now(timezone.utc).isoformat(),
+                "image": deployment.image, "sha256": checksums}
+    (path / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    verify(path)
+
+
+def restore(deployment, path):
+    expected = verify(path)  # Before changing the target.
+    deployment.compose("up", "-d", "--wait", "db")
+    deployment.assert_quiescent()
+    if deployment.sql("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'").strip() != b"0":
+        raise ValueError("restore target database is not empty")
+    if deployment.sql("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'").strip() != b"0":
+        raise ValueError("restore target has existing public functions")
+    deployment.compose("run", "--rm", "--no-deps", "db-bootstrap")
+    # Populate a NEW named storage volume from the nonroot application image.
+    deployment.compose("run", "--rm", "--no-deps", "app", "version")
+    if deployment.storage("find /data -mindepth 1 ! -name .keep -print -quit", capture=True).strip():
+        raise ValueError("restore target storage is not empty")
+    deployment.sql("DROP SCHEMA public; CREATE SCHEMA public AUTHORIZATION gce_migration")
+    with (path / "database.dump").open("rb") as source:
+        deployment.admin("pg_restore", "--exit-on-error", "--no-owner", "--no-acl", "--role=gce_migration", source=source)
+    deployment.compose("run", "--rm", "--no-deps", "db-bootstrap")
+    with (path / "storage.tar").open("rb") as source:
+        deployment.storage("tar -C /data -xof -", source=source)
+    for filename, query in (("files.csv", FILES_SQL), ("journal.csv", JOURNAL_SQL)):
+        if deployment.sql(query) != (path / filename).read_bytes():
+            raise ValueError("restored metadata differs: " + filename)
+    # Re-read the actual restored bytes, including staging, rather than trusting
+    # that extracting a valid archive implies a successful volume restore.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="gce-restore-") as temp:
+        archive = Path(temp) / "restored.tar"
+        with archive.open("wb") as out:
+            deployment.storage("tar -C /data -cf - .", out=out)
+        if storage_hashes(archive) != expected:
+            raise ValueError("restored storage SHA-256/size differs")
+    deployment.compose("run", "--rm", "--no-deps", "app", "fsck")
+    deployment.assert_quiescent()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--env-file", type=Path, default=ROOT / ".env.prod")
+    parser.add_argument("command", choices=("backup", "verify", "restore"))
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.command == "verify":
+        verify(args.directory)
+    else:
+        deployment = Deployment(args.env_file)
+        (backup if args.command == "backup" else restore)(deployment, args.directory)
+    print("Verified. Writers remain offline; start app/proxy only after the recovery checklist.")
+
+
+if __name__ == "__main__":
+    main()

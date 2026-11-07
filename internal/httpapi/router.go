@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
+	"github.com/yaretsuo/gocloudengine/internal/diagnostics"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
@@ -23,33 +25,49 @@ import (
 // Deps is the complete HTTP surface. It is assembled by the composition root
 // and by integration tests, so the production routes are exercised verbatim.
 type Deps struct {
-	Log           *slog.Logger
-	DB            *sql.DB
-	Storage       storage.Storage
-	Issuer        *auth.TokenIssuer
-	AuthHandler   *auth.Handler
-	UserHandler   *users.Handler
-	FilesHandler  *files.Handler
-	SharesHandler *shares.Handler
-	WebHandler    *web.Handler
-	TrustProxy    bool
-	UploadReady   func(context.Context) error
+	Log               *slog.Logger
+	DB                *sql.DB
+	Storage           storage.Storage
+	Issuer            *auth.TokenIssuer
+	AuthHandler       *auth.Handler
+	UserHandler       *users.Handler
+	FilesHandler      *files.Handler
+	SharesHandler     *shares.Handler
+	WebHandler        *web.Handler
+	TrustProxy        bool
+	TrustedProxies    []netip.Prefix
+	RequireReady      bool
+	RequireTLSIngress bool
+	Metrics           *diagnostics.Metrics
+	UploadReady       func(context.Context) error
 }
 
 func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(
 		httpx.RequestID,
-		httpx.RealIP(d.TrustProxy),
+		httpx.RealIP(d.TrustProxy, d.TrustedProxies...),
 		httpx.RequestLogger(d.Log),
 		httpx.Recoverer,
 		httpx.SecurityHeaders,
 	)
+	if d.Metrics != nil {
+		r.Use(d.Metrics.Middleware)
+	}
+	if d.RequireTLSIngress {
+		r.Use(httpx.RequireTLSIngress)
+	}
+	if d.RequireReady {
+		r.Use(readinessGate(func(ctx context.Context) error { return checkReady(ctx, d.DB, d.Storage, d.UploadReady) }))
+	}
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	r.Get("/readyz", readyzHandler(d.DB, d.Storage, d.UploadReady))
+	if d.Metrics != nil {
+		r.Get("/metrics", d.Metrics.ServeHTTP)
+	}
 
 	// Server-rendered web UI. The main page itself is public; the client checks
 	// the token in localStorage and redirects to /login when absent. All data
@@ -116,26 +134,44 @@ func readyzHandler(db *sql.DB, store storage.Storage, uploadReady ...func(contex
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 
-		if err := db.PingContext(ctx); err != nil {
-			httpx.LoggerFrom(r.Context()).Warn("readiness: database unavailable", "error", err)
-			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{
-				"status": "unavailable", "reason": "database",
-			})
-			return
-		}
-		if len(uploadReady) > 0 && uploadReady[0] != nil {
-			if err := uploadReady[0](ctx); err != nil {
-				httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "reason": "upload_primary"})
-				return
-			}
-		}
-		if err := store.Health(ctx); err != nil {
-			httpx.LoggerFrom(r.Context()).Warn("readiness: storage unavailable", "error", err)
-			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{
-				"status": "unavailable", "reason": "storage",
-			})
+		if err := checkReady(ctx, db, store, uploadReady...); err != nil {
+			httpx.LoggerFrom(r.Context()).Warn("readiness unavailable", "error", err)
+			httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
 		}
 		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+}
+
+func checkReady(ctx context.Context, db *sql.DB, store storage.Storage, uploadReady ...func(context.Context) error) error {
+	if err := db.PingContext(ctx); err != nil {
+		return err
+	}
+	if len(uploadReady) > 0 && uploadReady[0] != nil {
+		if err := uploadReady[0](ctx); err != nil {
+			return err
+		}
+	}
+	return store.Health(ctx)
+}
+
+func readinessGate(check func(context.Context) error) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/healthz", "/readyz", "/metrics":
+				next.ServeHTTP(w, r)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			err := check(ctx)
+			cancel()
+			if err != nil {
+				w.Header().Set("Retry-After", "3")
+				httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 }

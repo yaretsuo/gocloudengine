@@ -1,0 +1,206 @@
+# Standalone production profile. Never merge this with docker-compose.yml.
+name: gocloudengine-prod
+
+x-app: &app
+  image: gocloudengine:${VERSION:?set VERSION to a tested release}
+  build:
+    context: .
+    args:
+      VERSION: ${VERSION:?set VERSION}
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
+  cpus: "2.0"
+  mem_limit: 768m
+  pids_limit: 128
+  stop_grace_period: 1m
+  logging: &logging
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-db-admin: &db-admin
+  image: postgres:16-alpine
+  entrypoint: [sh, /opt/gce/roles.sh]
+  environment: &admin-env
+    PGHOST: db
+    PGDATABASE: gocloudengine
+    PGUSER: ${DB_ADMIN_USER:-postgres}
+  secrets: [db_admin_password, runtime_password, migration_password]
+  volumes:
+    - ./deploy/postgres/roles.sh:/opt/gce/roles.sh:ro
+    - ./deploy/postgres/roles.sql:/opt/gce/roles.sql:ro
+  networks: [database]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  user: "65532:65532"
+  cpus: "0.5"
+  mem_limit: 128m
+  pids_limit: 32
+  restart: "no"
+  logging: *logging
+
+services:
+  db:
+    image: postgres:16-alpine
+    # PostgreSQL 16-alpine's postgres UID owns the volume. Existing volumes
+    # must have matching ownership; never recursively chown a live database.
+    user: "70:70"
+    environment:
+      POSTGRES_USER: ${DB_ADMIN_USER:-postgres}
+      POSTGRES_DB: gocloudengine
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [db_admin_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=16m,uid=70,gid=70,mode=0770
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    networks: [database]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: "2.0"
+    mem_limit: 1g
+    pids_limit: 256
+    shm_size: 128m
+    stop_grace_period: 1m
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d gocloudengine']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  db-bootstrap:
+    <<: *db-admin
+    depends_on:
+      db: {condition: service_healthy}
+
+  migrate:
+    <<: *app
+    command: [migrate, up]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/migration_dsn
+    secrets: [migration_dsn]
+    networks: [database]
+    depends_on:
+      db-bootstrap: {condition: service_completed_successfully}
+    restart: "no"
+    healthcheck: {disable: true}
+
+  db-grants:
+    <<: *db-admin
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  app:
+    <<: *app
+    environment:
+      APP_ENV: production
+      APP_ADDR: :8080
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set an HTTPS public URL}
+      TRUST_PROXY: "true"
+      # Only the ingress container, never the whole Docker private range.
+      TRUSTED_PROXY_CIDRS: ${PROXY_IP:-172.30.80.2}/32
+      DATABASE_URL_FILE: /run/secrets/runtime_dsn
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      STORAGE_ROOT: /data
+      METRICS_ENABLED: "true"
+      LOG_FORMAT: json
+      APP_STOP_GRACE_PERIOD: 1m
+      SHUTDOWN_TIMEOUT: 15s
+      UPLOAD_ROLLOUT_ENABLED: ${UPLOAD_ROLLOUT_ENABLED:-false}
+      UPLOAD_JOURNAL_MAX_BYTES: ${UPLOAD_JOURNAL_MAX_BYTES:?set the measured journal capacity}
+      UPLOAD_INGRESS_IDLE_TIMEOUT: 2m
+      UPLOAD_INGRESS_HARD_TIMEOUT: 0s
+    secrets: [runtime_dsn, jwt_secret]
+    volumes: [files:/data]
+    networks: [ingress, database]
+    depends_on:
+      db-grants: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, /app, healthcheck, --ready]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 2
+    restart: unless-stopped
+
+  proxy:
+    image: haproxy:3.2-alpine
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: "1.0"
+    mem_limit: 128m
+    pids_limit: 32
+    stop_grace_period: 1m
+    ports: ["${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:8443"]
+    secrets: [tls_pem]
+    volumes: [./deploy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+    networks:
+      edge: {}
+      ingress:
+        ipv4_address: ${PROXY_IP:-172.30.80.2}
+    depends_on:
+      app: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *logging
+
+  storage-tool:
+    image: postgres:16-alpine
+    profiles: [ops]
+    entrypoint: [sh]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    volumes: [files:/data]
+    cpus: "1.0"
+    mem_limit: 128m
+    pids_limit: 32
+    logging: *logging
+
+networks:
+  edge: {}
+  ingress:
+    internal: true
+    ipam:
+      # Keep dynamic app addresses away from the trusted static proxy IP,
+      # including when app starts before the proxy container is created.
+      config:
+        - subnet: ${INGRESS_SUBNET:-172.30.80.0/24}
+          ip_range: ${INGRESS_DYNAMIC_RANGE:-172.30.80.128/25}
+  database:
+    internal: true
+
+volumes:
+  pgdata:
+    name: ${PGDATA_VOLUME:?set the PostgreSQL volume name}
+    external: true
+  files:
+    name: ${FILES_VOLUME:?set the storage volume name}
+    external: true
+
+secrets:
+  db_admin_password:
+    file: ${PROD_SECRETS_DIR:?set a protected secrets directory}/db_admin_password
+  runtime_password:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/runtime_password
+  migration_password:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/migration_password
+  runtime_dsn:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/runtime_dsn
+  migration_dsn:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/migration_dsn
+  jwt_secret:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/jwt_secret
+  tls_pem:
+    file: ${TLS_PEM_FILE:?set a certificate chain and private key PEM file}
