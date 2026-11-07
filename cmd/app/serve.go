@@ -145,6 +145,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		metrics.Extra = func() map[string]float64 {
 			attempt, success, failures := maintenanceSvc.Diagnostics()
 			values := map[string]float64{"janitor_last_attempt_timestamp_seconds": float64(attempt), "janitor_last_success_timestamp_seconds": float64(success), "janitor_errors_total": float64(failures)}
+			for name, value := range maintenanceSvc.Metrics() {
+				values[name] = value
+			}
 			for name, n := range resource.Metrics() {
 				values[name] = n
 			}

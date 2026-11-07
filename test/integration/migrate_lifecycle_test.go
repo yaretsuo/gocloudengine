@@ -110,7 +110,7 @@ func TestMigrationSQLFailureDirtyAndResources(t *testing.T) {
 	require.NoError(t, database.Up(t.Context(), success))
 	v, dirty, err := database.Version(t.Context(), success)
 	require.NoError(t, err)
-	require.Equal(t, uint(11), v)
+	require.Equal(t, uint(12), v)
 	require.False(t, dirty)
 	require.NoError(t, success.PingContext(t.Context()))
 
@@ -137,7 +137,7 @@ func TestMigrationSQLCanOutlastAdvisoryLockBudget(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	require.NoError(t, database.Up(ctx, db))
-	require.NoError(t, database.Down(ctx, db)) // Leave migration 11 pending.
+	require.NoError(t, database.Down(ctx, db)) // Leave migration 12 pending.
 	baseline := db.Stats().InUse
 
 	holder, err := db.BeginTx(ctx, nil)
@@ -145,7 +145,7 @@ func TestMigrationSQLCanOutlastAdvisoryLockBudget(t *testing.T) {
 	t.Cleanup(func() { _ = holder.Rollback() })
 	var holderPID int
 	require.NoError(t, holder.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holderPID))
-	_, err = holder.ExecContext(ctx, "LOCK TABLE users IN ACCESS EXCLUSIVE MODE")
+	_, err = holder.ExecContext(ctx, "LOCK TABLE folders IN ACCESS EXCLUSIVE MODE")
 	require.NoError(t, err)
 
 	result := make(chan error, 1)
@@ -155,7 +155,7 @@ func TestMigrationSQLCanOutlastAdvisoryLockBudget(t *testing.T) {
 		var waiting int
 		err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
 			WHERE datname=current_database() AND wait_event_type='Lock'
-			AND query LIKE '%ALTER TABLE users ADD COLUMN security_version%'
+			AND query LIKE '%CREATE INDEX folders_parent_all_idx%'
 			AND $1=ANY(pg_blocking_pids(pid))`, holderPID).Scan(&waiting)
 		return err == nil && waiting > 0
 	}, 5*time.Second, 10*time.Millisecond, "migration SQL did not wait on the held table lock")
@@ -166,7 +166,7 @@ func TestMigrationSQLCanOutlastAdvisoryLockBudget(t *testing.T) {
 	require.NoError(t, <-result)
 	v, dirty, err := database.Version(ctx, db)
 	require.NoError(t, err)
-	require.Equal(t, uint(11), v)
+	require.Equal(t, uint(12), v)
 	require.False(t, dirty)
 	require.NoError(t, db.PingContext(ctx))
 	require.Equal(t, baseline, db.Stats().InUse)

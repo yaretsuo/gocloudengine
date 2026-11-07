@@ -14,3 +14,9 @@ func TestFsckCLIRejectsDeletionBeforeConfiguration(t *testing.T) {
 		require.ErrorIs(t, runFsck(args), maintenance.ErrDestructiveFsckDisabled)
 	}
 }
+
+func TestFsckCLIRejectsInvalidBoundsBeforeConfig(t *testing.T) {
+	for _, args := range [][]string{{"--batch=0"}, {"--batch=1001"}, {"--samples=-1"}, {"--timeout=0s"}} {
+		require.ErrorContains(t, runFsck(args), "invalid fsck")
+	}
+}

@@ -3,7 +3,9 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,11 +20,13 @@ const (
 
 // Stats reports what one pass removed.
 type Stats struct {
-	Files     int64
-	Folders   int64
-	Shares    int64
-	Tokens    int64
-	TempFiles int64
+	Files                                        int64
+	Folders                                      int64
+	Shares                                       int64
+	Tokens                                       int64
+	TempFiles                                    int64
+	FileAttempts, FolderAttempts, VictimFailures int64
+	BudgetExhausted                              bool
 }
 
 func (s Stats) Any() bool {
@@ -35,21 +39,36 @@ type TokenCleaner interface {
 }
 
 type Service struct {
-	store       Store
-	tx          database.Transactor
-	storage     storage.Storage
-	tokens      TokenCleaner
-	retention   time.Duration
-	batch       int
-	now         func() time.Time
-	log         *slog.Logger
-	lastAttempt atomic.Int64
-	lastSuccess atomic.Int64
-	passErrors  atomic.Uint64
+	mu                                                         sync.Mutex
+	fileAfter, folderAfter                                     *VictimCursor
+	fileCutoff, folderCutoff                                   time.Time
+	folderProgress                                             bool
+	fileBudget, folderBudget                                   int
+	store                                                      Store
+	tx                                                         database.Transactor
+	storage                                                    storage.Storage
+	tokens                                                     TokenCleaner
+	retention                                                  time.Duration
+	batch                                                      int
+	now                                                        func() time.Time
+	log                                                        *slog.Logger
+	lastAttempt                                                atomic.Int64
+	lastSuccess                                                atomic.Int64
+	passErrors                                                 atomic.Uint64
+	fileAttempts, folderAttempts, victimFailures, budgetPasses atomic.Uint64
+	backlogLag                                                 atomic.Int64
 }
 
 func (s *Service) Diagnostics() (attempt, success int64, failures uint64) {
 	return s.lastAttempt.Load(), s.lastSuccess.Load(), s.passErrors.Load()
+}
+
+func (s *Service) Metrics() map[string]float64 {
+	return map[string]float64{
+		"janitor_file_attempts_total": float64(s.fileAttempts.Load()), "janitor_folder_attempts_total": float64(s.folderAttempts.Load()),
+		"janitor_victim_failures_total": float64(s.victimFailures.Load()), "janitor_budget_exhausted_total": float64(s.budgetPasses.Load()),
+		"janitor_retention_backlog_lag_seconds": float64(s.backlogLag.Load()) / float64(time.Second),
+	}
 }
 
 func New(store Store, tx database.Transactor, blobs storage.Storage, tokens TokenCleaner, retention time.Duration, log *slog.Logger) *Service {
@@ -57,14 +76,15 @@ func New(store Store, tx database.Transactor, blobs storage.Storage, tokens Toke
 		log = slog.Default()
 	}
 	return &Service{
-		store:     store,
-		tx:        tx,
-		storage:   blobs,
-		tokens:    tokens,
-		retention: retention,
-		batch:     defaultBatch,
-		now:       time.Now,
-		log:       log,
+		store:      store,
+		tx:         tx,
+		storage:    blobs,
+		tokens:     tokens,
+		retention:  retention,
+		batch:      defaultBatch,
+		fileBudget: 1000, folderBudget: 1000,
+		now: time.Now,
+		log: log,
 	}
 }
 
@@ -110,6 +130,15 @@ func (s *Service) runOnceLogged(ctx context.Context) {
 // RunOnce executes every cleanup step. One failing step does not prevent the
 // others from running; the errors are joined.
 func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
+	if !s.mu.TryLock() {
+		return Stats{}, fmt.Errorf("janitor pass already running")
+	}
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return Stats{}, err
+	}
 	now := s.now()
 	cutoff := now.Add(-s.retention)
 
@@ -118,18 +147,32 @@ func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
 		errs  []error
 	)
 
-	files, err := s.purgeFiles(ctx, cutoff)
+	defer func() {
+		s.fileAttempts.Add(uint64(stats.FileAttempts))
+		s.folderAttempts.Add(uint64(stats.FolderAttempts))
+		s.victimFailures.Add(uint64(stats.VictimFailures))
+		if stats.BudgetExhausted {
+			s.budgetPasses.Add(1)
+		}
+	}()
+	files, err := s.purgeFiles(ctx, cutoff, &stats)
 	stats.Files = files
 	if err != nil {
 		errs = append(errs, err)
 	}
 
-	folders, err := s.purgeFolders(ctx, cutoff)
+	if ctx.Err() != nil {
+		return stats, errors.Join(append(errs, ctx.Err())...)
+	}
+	folders, err := s.purgeFolders(ctx, cutoff, &stats)
 	stats.Folders = folders
 	if err != nil {
 		errs = append(errs, err)
 	}
 
+	if ctx.Err() != nil {
+		return stats, errors.Join(append(errs, ctx.Err())...)
+	}
 	if n, err := s.store.DeleteExpiredShares(ctx, now); err != nil {
 		errs = append(errs, err)
 	} else {
@@ -147,64 +190,119 @@ func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
 	// Age alone cannot distinguish an abandoned temp file from a slow active
 	// upload. Leave staging intact until operation-based cleanup is available.
 
+	queryCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	if oldest, e := s.store.OldestTrash(queryCtx, cutoff); e != nil {
+		errs = append(errs, e)
+	} else if oldest != nil {
+		s.backlogLag.Store(int64(max(time.Duration(0), cutoff.Sub(*oldest))))
+	} else {
+		s.backlogLag.Store(0)
+	}
+	stop()
 	return stats, errors.Join(errs...)
 }
 
-// purgeFiles deletes the object first and the row second. A failed object
-// deletion leaves the row for the next run; object deletion is idempotent.
-func (s *Service) purgeFiles(ctx context.Context, cutoff time.Time) (int64, error) {
-	var total int64
-	for {
-		var (
-			selected int
-			deleted  int
-		)
-		err := s.tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
-			store := s.store.WithTx(q)
-			files, err := store.ExpiredFiles(ctx, cutoff, s.batch)
-			if err != nil {
-				return err
-			}
-			selected = len(files)
-			for _, f := range files {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if err := s.storage.Delete(ctx, f.StorageKey); err != nil {
-					s.log.Warn("janitor: object delete failed; keeping row for retry",
-						"file_id", f.ID, "storage_key", f.StorageKey, "error", err)
-					continue
-				}
-				if err := store.DeleteFile(ctx, f.ID); err != nil {
-					return err
-				}
-				deleted++
-			}
-			return nil
-		})
-		if err != nil {
-			return total, err
-		}
-		total += int64(deleted)
-
-		// Stop when the batch was not full, or when nothing could be removed
-		// (e.g. every object delete failed) to avoid spinning forever.
-		if selected < s.batch || deleted == 0 {
-			return total, nil
-		}
-	}
+// Cursor progress survives bounded passes in this process. A fixed sweep cutoff
+// excludes newly aging trash until the round ends; restart only repeats work.
+func (s *Service) purgeFiles(ctx context.Context, cutoff time.Time, stats *Stats) (int64, error) {
+	return s.purge(ctx, cutoff, stats, false)
 }
-
-func (s *Service) purgeFolders(ctx context.Context, cutoff time.Time) (int64, error) {
+func (s *Service) purgeFolders(ctx context.Context, cutoff time.Time, stats *Stats) (int64, error) {
+	return s.purge(ctx, cutoff, stats, true)
+}
+func (s *Service) purge(ctx context.Context, cutoff time.Time, stats *Stats, folders bool) (int64, error) {
+	after, sweep, budget := &s.fileAfter, &s.fileCutoff, s.fileBudget
+	if folders {
+		after, sweep, budget = &s.folderAfter, &s.folderCutoff, s.folderBudget
+	}
+	if sweep.IsZero() {
+		*sweep = cutoff
+	}
 	var total int64
-	for {
-		n, err := s.store.DeleteEmptyFolders(ctx, cutoff, s.batch)
-		if err != nil {
-			return total, err
+	var failures []error
+	for remaining := budget; remaining > 0; {
+		if err := ctx.Err(); err != nil {
+			return total, errors.Join(append(failures, err)...)
 		}
-		total += n
-		if n < int64(s.batch) {
-			return total, nil
+		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var victims []FileRef
+		var err error
+		if folders {
+			victims, err = s.store.ExpiredFolders(queryCtx, *sweep, *after, min(s.batch, remaining))
+		} else {
+			victims, err = s.store.ExpiredFiles(queryCtx, *sweep, *after, min(s.batch, remaining))
+		}
+		cancel()
+		if err != nil {
+			return total, errors.Join(append(failures, err)...)
+		}
+		if len(victims) == 0 {
+			*after = nil
+			if folders && s.folderProgress {
+				s.folderProgress = false
+				continue
+			} // discover newly exposed parents
+			*sweep = time.Time{}
+			return total, errors.Join(failures...)
+		}
+		for _, victim := range victims {
+			remaining--
+			if folders {
+				stats.FolderAttempts++
+			} else {
+				stats.FileAttempts++
+			}
+			removed := false
+			victimCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			err := s.tx.WithTx(victimCtx, func(ctx context.Context, q database.Querier) error {
+				store := s.store.WithTx(q)
+				if q != nil {
+					if _, e := q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`); e != nil {
+						return e
+					}
+				}
+				if err := store.LockOwner(ctx, victim.OwnerID); err != nil {
+					return err
+				}
+				if folders {
+					var e error
+					removed, e = store.DeleteEmptyFolder(ctx, victim, *sweep)
+					return e
+				}
+				key, exists, e := store.LockedExpiredFile(ctx, victim, *sweep)
+				if e != nil || !exists {
+					return e
+				}
+				// Metadata stays until durable deletion succeeds. Unknown SQL COMMIT is
+				// safe: an old trash row may remain, and idempotent Delete retries it.
+				if e := s.storage.Delete(ctx, key); e != nil {
+					return e
+				}
+				if e := store.DeleteFile(ctx, victim.ID); e != nil {
+					return e
+				}
+				removed = true
+				return nil
+			})
+			stop()
+			position := VictimCursor{victim.DeletedAt, victim.ID}
+			*after = &position
+			if err != nil {
+				stats.VictimFailures++
+				if len(failures) < 8 {
+					failures = append(failures, fmt.Errorf("purge victim %s: %w", victim.ID, err))
+				}
+				s.log.Warn("janitor victim deferred", "id", victim.ID, "folder", folders)
+				continue
+			}
+			if removed {
+				total++
+				if folders {
+					s.folderProgress = true
+				}
+			}
 		}
 	}
+	stats.BudgetExhausted = true
+	return total, errors.Join(failures...)
 }

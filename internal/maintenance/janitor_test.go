@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sort"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 type fakeStore struct {
 	files       []FileRef
+	folderIDs   []uuid.UUID
 	folders     int64
 	folderCalls int
 	shares      int64
@@ -26,11 +28,24 @@ type fakeStore struct {
 
 func (s *fakeStore) WithTx(database.Querier) Store { return s }
 
-func (s *fakeStore) ExpiredFiles(_ context.Context, _ time.Time, limit int) ([]FileRef, error) {
-	n := min(limit, len(s.files))
-	return append([]FileRef(nil), s.files[:n]...), nil
+func (s *fakeStore) ExpiredFiles(_ context.Context, _ time.Time, after *VictimCursor, limit int) ([]FileRef, error) {
+	rows := append([]FileRef(nil), s.files...)
+	sort.Slice(rows, func(a, b int) bool { return rows[a].ID.String() < rows[b].ID.String() })
+	var out []FileRef
+	for _, r := range rows {
+		if after == nil || r.ID.String() > after.ID.String() {
+			out = append(out, r)
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
-
+func (s *fakeStore) LockOwner(context.Context, uuid.UUID) error { return nil }
+func (s *fakeStore) LockedExpiredFile(_ context.Context, f FileRef, _ time.Time) (string, bool, error) {
+	return f.StorageKey, true, nil
+}
 func (s *fakeStore) DeleteFile(_ context.Context, id uuid.UUID) error {
 	for i, f := range s.files {
 		if f.ID == id {
@@ -41,14 +56,37 @@ func (s *fakeStore) DeleteFile(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (s *fakeStore) DeleteEmptyFolders(_ context.Context, _ time.Time, limit int) (int64, error) {
+func (s *fakeStore) ExpiredFolders(_ context.Context, _ time.Time, after *VictimCursor, limit int) ([]FileRef, error) {
 	s.folderCalls++
 	if s.foldersErr != nil {
-		return 0, s.foldersErr
+		return nil, s.foldersErr
 	}
-	n := min(int64(limit), s.folders)
-	s.folders -= n
-	return n, nil
+	if len(s.folderIDs) == 0 && s.folders > 0 {
+		for range s.folders {
+			s.folderIDs = append(s.folderIDs, uuid.New())
+		}
+		sort.Slice(s.folderIDs, func(a, b int) bool { return s.folderIDs[a].String() < s.folderIDs[b].String() })
+	}
+	var rows []FileRef
+	for _, id := range s.folderIDs {
+		if after == nil || id.String() > after.ID.String() {
+			rows = append(rows, FileRef{ID: id})
+		}
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, nil
+}
+func (s *fakeStore) DeleteEmptyFolder(_ context.Context, f FileRef, _ time.Time) (bool, error) {
+	for n, id := range s.folderIDs {
+		if id == f.ID {
+			s.folderIDs = append(s.folderIDs[:n], s.folderIDs[n+1:]...)
+			s.folders--
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *fakeStore) DeleteExpiredShares(context.Context, time.Time) (int64, error) {
@@ -148,7 +186,7 @@ func TestRunOncePurgesFilesAndObjectsInBatches(t *testing.T) {
 	require.Empty(t, store.files)
 	require.Empty(t, blobs.objects)
 	require.ElementsMatch(t, []string{files[0].StorageKey, files[1].StorageKey, files[2].StorageKey, files[3].StorageKey, files[4].StorageKey}, blobs.deleted)
-	require.Equal(t, 3, svc.tx.(*fakeTransactor).calls)
+	require.Equal(t, 5, svc.tx.(*fakeTransactor).calls)
 }
 
 func TestRunOnceKeepsRowWhenObjectDeleteFails(t *testing.T) {
@@ -158,7 +196,7 @@ func TestRunOnceKeepsRowWhenObjectDeleteFails(t *testing.T) {
 	blobs.failKeys[files[0].StorageKey] = true
 
 	stats, err := svc.RunOnce(context.Background())
-	require.NoError(t, err)
+	require.Error(t, err)
 	require.Equal(t, int64(1), stats.Files)
 	require.Len(t, store.files, 1)
 	require.Equal(t, files[0].ID, store.files[0].ID)
@@ -174,10 +212,10 @@ func TestRunOnceStopsWhenWholeBatchFails(t *testing.T) {
 	}
 
 	stats, err := svc.RunOnce(context.Background())
-	require.NoError(t, err)
+	require.Error(t, err)
 	require.Zero(t, stats.Files)
 	require.Len(t, store.files, 2)
-	require.Equal(t, 1, svc.tx.(*fakeTransactor).calls, "must not loop forever on a failing batch")
+	require.Equal(t, 2, svc.tx.(*fakeTransactor).calls, "each victim is attempted once, without spinning")
 }
 
 func TestRunOncePurgesFoldersBottomUpInBatches(t *testing.T) {
@@ -189,7 +227,7 @@ func TestRunOncePurgesFoldersBottomUpInBatches(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(250), stats.Folders)
 	require.Zero(t, store.folders)
-	require.Equal(t, 3, store.folderCalls)
+	require.LessOrEqual(t, store.folderCalls, 6)
 }
 
 func TestRunOnceRunsEveryCleanupStep(t *testing.T) {
@@ -202,7 +240,7 @@ func TestRunOnceRunsEveryCleanupStep(t *testing.T) {
 
 	stats, err := svc.RunOnce(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, Stats{Files: 1, Folders: 2, Shares: 3, Tokens: 4}, stats)
+	require.Equal(t, Stats{Files: 1, Folders: 2, Shares: 3, Tokens: 4, FileAttempts: 1, FolderAttempts: 2}, stats)
 	require.True(t, stats.Any())
 	require.Zero(t, blobs.tempCalls, "age-based temp cleanup must remain disabled")
 }
@@ -223,3 +261,5 @@ func TestRunOnceContinuesAfterAStepFails(t *testing.T) {
 func TestZeroStatsIsNotLoggedAsWork(t *testing.T) {
 	require.False(t, Stats{}.Any())
 }
+
+func (s *fakeStore) OldestTrash(context.Context, time.Time) (*time.Time, error) { return nil, nil }

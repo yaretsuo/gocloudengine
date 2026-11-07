@@ -152,7 +152,9 @@ func (s *PostgresTokenStore) RevokeUser(ctx context.Context, id uuid.UUID, at ti
 func (s *PostgresTokenStore) DeleteExpired(ctx context.Context, before time.Time) (int64, error) {
 	// Keep EVERY used hash until the absolute family deadline, even when its
 	// own expires_at is past. A live descendant must remain revocable by reuse.
-	const query = `DELETE FROM refresh_tokens WHERE family_expires_at < LEAST($1,clock_timestamp())`
+	// Keep the caller cutoff sargable; the separate DB-clock predicate still
+	// prevents an ahead-of-time caller from deleting a live family.
+	const query = `DELETE FROM refresh_tokens WHERE id=ANY(ARRAY(SELECT id FROM refresh_tokens WHERE family_expires_at<$1 AND family_expires_at<clock_timestamp() LIMIT 1000 FOR UPDATE SKIP LOCKED))`
 	res, err := s.db.ExecContext(ctx, query, before)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired refresh tokens: %w", err)

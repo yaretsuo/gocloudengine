@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 type FileRef struct {
 	ID         uuid.UUID
 	StorageKey string
+	OwnerID    uuid.UUID
+	DeletedAt  time.Time
 }
 
 // FileRecord is the metadata compared against the storage backend by fsck.
@@ -32,14 +35,14 @@ type FileRecord struct {
 type Store interface {
 	WithTx(q database.Querier) Store
 
-	// ExpiredFiles locks a batch of trashed files with SKIP LOCKED so several
-	// janitor instances can run safely.
-	ExpiredFiles(ctx context.Context, cutoff time.Time, limit int) ([]FileRef, error)
-	DeleteFile(ctx context.Context, id uuid.UUID) error
-	// DeleteEmptyFolders removes expired leaf folders. Callers repeat until it
-	// returns fewer than limit rows (bottom-up deletion).
-	DeleteEmptyFolders(ctx context.Context, cutoff time.Time, limit int) (int64, error)
+	ExpiredFiles(context.Context, time.Time, *VictimCursor, int) ([]FileRef, error)
+	ExpiredFolders(context.Context, time.Time, *VictimCursor, int) ([]FileRef, error)
+	LockOwner(context.Context, uuid.UUID) error
+	LockedExpiredFile(context.Context, FileRef, time.Time) (string, bool, error)
+	DeleteFile(context.Context, uuid.UUID) error
+	DeleteEmptyFolder(context.Context, FileRef, time.Time) (bool, error)
 	DeleteExpiredShares(ctx context.Context, before time.Time) (int64, error)
+	OldestTrash(context.Context, time.Time) (*time.Time, error)
 }
 
 type PostgresStore struct {
@@ -54,68 +57,62 @@ func (s *PostgresStore) WithTx(q database.Querier) Store {
 	return &PostgresStore{db: q}
 }
 
-func (s *PostgresStore) AllFiles(ctx context.Context) ([]FileRecord, error) {
-	const query = `
-		SELECT id, storage_key, size, sha256, deleted_at
-		FROM files
-		ORDER BY id`
-
-	rows, err := s.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("select all files: %w", err)
-	}
-	defer rows.Close()
-
-	records := make([]FileRecord, 0)
-	for rows.Next() {
-		var (
-			rec       FileRecord
-			deletedAt sql.NullTime
-		)
-		if err := rows.Scan(&rec.ID, &rec.StorageKey, &rec.Size, &rec.SHA256, &deletedAt); err != nil {
-			return nil, fmt.Errorf("scan file record: %w", err)
-		}
-		if deletedAt.Valid {
-			t := deletedAt.Time
-			rec.DeletedAt = &t
-		}
-		records = append(records, rec)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("select all files: %w", err)
-	}
-	return records, nil
+type VictimCursor struct {
+	DeletedAt time.Time
+	ID        uuid.UUID
 }
 
-func (s *PostgresStore) ExpiredFiles(ctx context.Context, cutoff time.Time, limit int) ([]FileRef, error) {
-	const query = `
-		SELECT id, storage_key
-		FROM files
-		WHERE deleted_at IS NOT NULL AND deleted_at < $1
-		ORDER BY deleted_at
-		LIMIT $2
-		FOR UPDATE SKIP LOCKED`
-
-	rows, err := s.db.QueryContext(ctx, query, cutoff, limit)
+func (s *PostgresStore) ExpiredFiles(ctx context.Context, cutoff time.Time, after *VictimCursor, limit int) ([]FileRef, error) {
+	return s.expired(ctx, cutoff, after, limit, false)
+}
+func (s *PostgresStore) ExpiredFolders(ctx context.Context, cutoff time.Time, after *VictimCursor, limit int) ([]FileRef, error) {
+	return s.expired(ctx, cutoff, after, limit, true)
+}
+func (s *PostgresStore) expired(ctx context.Context, cutoff time.Time, after *VictimCursor, limit int, folders bool) ([]FileRef, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("invalid maintenance batch")
+	}
+	table := "files"
+	if folders {
+		table = "folders"
+	}
+	q := `SELECT f.id,f.owner_id,f.deleted_at FROM ` + table + ` f WHERE f.deleted_at IS NOT NULL AND f.deleted_at<$1`
+	if folders {
+		q += ` AND NOT EXISTS(SELECT 1 FROM folders child WHERE child.parent_id=f.id) AND NOT EXISTS(SELECT 1 FROM files ref WHERE ref.folder_id=f.id)`
+	}
+	args := []any{cutoff}
+	if after != nil {
+		q += ` AND (f.deleted_at,f.id)>($2,$3)`
+		args = append(args, after.DeletedAt, after.ID)
+	}
+	args = append(args, limit)
+	q += fmt.Sprintf(` ORDER BY f.deleted_at,f.id LIMIT $%d`, len(args))
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("select expired files: %w", err)
+		return nil, err
 	}
 	defer rows.Close()
-
-	files := make([]FileRef, 0, limit)
+	result := make([]FileRef, 0, limit)
 	for rows.Next() {
 		var f FileRef
-		if err := rows.Scan(&f.ID, &f.StorageKey); err != nil {
-			return nil, fmt.Errorf("scan expired file: %w", err)
+		if err := rows.Scan(&f.ID, &f.OwnerID, &f.DeletedAt); err != nil {
+			return nil, err
 		}
-		files = append(files, f)
+		result = append(result, f)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("select expired files: %w", err)
-	}
-	return files, nil
+	return result, rows.Err()
 }
-
+func (s *PostgresStore) LockOwner(ctx context.Context, id uuid.UUID) error {
+	return s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT`, id).Scan(&id)
+}
+func (s *PostgresStore) LockedExpiredFile(ctx context.Context, f FileRef, cutoff time.Time) (string, bool, error) {
+	var key string
+	err := s.db.QueryRowContext(ctx, `SELECT storage_key FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NOT NULL AND deleted_at<$3 FOR UPDATE`, f.ID, f.OwnerID, cutoff).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return key, err == nil, err
+}
 func (s *PostgresStore) DeleteFile(ctx context.Context, id uuid.UUID) error {
 	const query = `DELETE FROM files WHERE id = $1`
 	res, err := s.db.ExecContext(ctx, query, id)
@@ -128,34 +125,18 @@ func (s *PostgresStore) DeleteFile(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (s *PostgresStore) DeleteEmptyFolders(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
-	const query = `
-		WITH victims AS (
-			SELECT f.id
-			FROM folders f
-			WHERE f.deleted_at IS NOT NULL
-			  AND f.deleted_at < $1
-			  AND NOT EXISTS (SELECT 1 FROM folders child WHERE child.parent_id = f.id)
-			ORDER BY f.deleted_at
-			LIMIT $2
-		)
-		DELETE FROM folders f
-		USING victims v
-		WHERE f.id = v.id`
-
-	res, err := s.db.ExecContext(ctx, query, cutoff, limit)
+func (s *PostgresStore) DeleteEmptyFolder(ctx context.Context, f FileRef, cutoff time.Time) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `DELETE FROM folders f WHERE f.id=$1 AND f.owner_id=$2 AND f.deleted_at IS NOT NULL AND f.deleted_at<$3
+ AND NOT EXISTS(SELECT 1 FROM folders child WHERE child.parent_id=f.id) AND NOT EXISTS(SELECT 1 FROM files ref WHERE ref.folder_id=f.id)`, f.ID, f.OwnerID, cutoff)
 	if err != nil {
-		return 0, fmt.Errorf("delete empty folders: %w", err)
+		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("count deleted folders: %w", err)
-	}
-	return n, nil
+	n, err := r.RowsAffected()
+	return n > 0, err
 }
 
 func (s *PostgresStore) DeleteExpiredShares(ctx context.Context, before time.Time) (int64, error) {
-	const query = `DELETE FROM shares WHERE expires_at < $1`
+	const query = `DELETE FROM shares WHERE id=ANY(ARRAY(SELECT id FROM shares WHERE expires_at<$1 LIMIT 1000 FOR UPDATE SKIP LOCKED))`
 	res, err := s.db.ExecContext(ctx, query, before)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired shares: %w", err)
@@ -165,4 +146,13 @@ func (s *PostgresStore) DeleteExpiredShares(ctx context.Context, before time.Tim
 		return 0, fmt.Errorf("count deleted shares: %w", err)
 	}
 	return n, nil
+}
+
+func (s *PostgresStore) OldestTrash(ctx context.Context, cutoff time.Time) (*time.Time, error) {
+	var oldest sql.NullTime
+	err := s.db.QueryRowContext(ctx, `SELECT LEAST((SELECT min(deleted_at) FROM files WHERE deleted_at<$1),(SELECT min(deleted_at) FROM folders WHERE deleted_at<$1))`, cutoff).Scan(&oldest)
+	if !oldest.Valid {
+		return nil, err
+	}
+	return &oldest.Time, err
 }

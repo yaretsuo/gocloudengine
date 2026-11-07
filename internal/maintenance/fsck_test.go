@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sort"
 	"testing"
 	"time"
 
@@ -154,10 +155,12 @@ func TestFsckReportsMissingCorruptAndSkipsTrash(t *testing.T) {
 	require.Equal(t, 3, report.Problems())
 	require.Equal(t, []MissingFile{{ID: missing.ID, StorageKey: missing.StorageKey}}, report.Missing)
 	require.Len(t, report.Corrupt, 2)
-	require.Equal(t, sizeCorrupt.ID, report.Corrupt[0].ID)
-	require.Contains(t, report.Corrupt[0].Reason, "size mismatch")
-	require.Equal(t, hashCorrupt.ID, report.Corrupt[1].ID)
-	require.Equal(t, "sha256 mismatch", report.Corrupt[1].Reason)
+	corrupt := map[uuid.UUID]string{}
+	for _, c := range report.Corrupt {
+		corrupt[c.ID] = c.Reason
+	}
+	require.Contains(t, corrupt[sizeCorrupt.ID], "size mismatch")
+	require.Equal(t, "sha256 mismatch", corrupt[hashCorrupt.ID])
 
 	// A trashed object is not an orphan: the janitor still owns it.
 	blobs.objects[trashedMissing.StorageKey] = fsckObject{data: []byte("hello"), modTime: fsckNow.Add(-time.Hour)}
@@ -217,4 +220,50 @@ func TestFsckStoreFailureIsReturned(t *testing.T) {
 func sha256Sum(b []byte) []byte {
 	sum := sha256.Sum256(b)
 	return sum[:]
+}
+
+func (s *fsckFakeStore) FileScanEnd(context.Context) (*uuid.UUID, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	var end *uuid.UUID
+	for _, r := range s.records {
+		if end == nil || r.ID.String() > end.String() {
+			id := r.ID
+			end = &id
+		}
+	}
+	return end, nil
+}
+func (s *fsckFakeStore) FilesPage(_ context.Context, after *uuid.UUID, end uuid.UUID, limit int) ([]FileRecord, error) {
+	var rows []FileRecord
+	for _, r := range s.records {
+		if (after == nil || r.ID.String() > after.String()) && r.ID.String() <= end.String() {
+			rows = append(rows, r)
+		}
+	}
+	sort.Slice(rows, func(a, b int) bool { return rows[a].ID.String() < rows[b].ID.String() })
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, s.err
+}
+func (s *fsckFakeStore) CurrentFile(_ context.Context, id uuid.UUID) (FileRecord, bool, error) {
+	for _, r := range s.records {
+		if r.ID == id {
+			return r, true, s.err
+		}
+	}
+	return FileRecord{}, false, s.err
+}
+func (s *fsckFakeStore) Referenced(_ context.Context, keys []string) (map[string]bool, error) {
+	result := map[string]bool{}
+	for _, key := range keys {
+		for _, r := range s.records {
+			if key == r.StorageKey {
+				result[key] = true
+			}
+		}
+	}
+	return result, s.err
 }

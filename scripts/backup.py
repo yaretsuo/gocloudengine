@@ -145,8 +145,8 @@ def backup(deployment, path):
     path.mkdir(mode=0o700, parents=False)
     deployment.compose("stop", "proxy", "app")
     deployment.assert_quiescent()
-    if deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() != b"11:false":
-        raise ValueError("backup requires clean schema 11, including the upload journal and reservations")
+    if deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() != b"12:false":
+        raise ValueError("backup requires clean schema 12, including the upload journal and reservations")
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
     with (path / "storage.tar").open("wb") as out:

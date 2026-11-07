@@ -21,7 +21,9 @@ const tempDir = ".tmp"
 // writes. All filesystem access goes through os.Root, which refuses paths that
 // escape the object root; ValidateKey is an additional guard.
 type Local struct {
-	root *os.Root
+	root     *os.Root
+	faults   *localFaults
+	readOnly bool
 }
 
 func NewLocal(root string) (*Local, error) {
@@ -29,11 +31,24 @@ func NewLocal(root string) (*Local, error) {
 	if err := os.MkdirAll(filepath.Join(objectsPath, tempDir), 0o750); err != nil {
 		return nil, fmt.Errorf("create storage root: %w", err)
 	}
+	if err := syncStorageParents(filepath.Join(objectsPath, tempDir)); err != nil {
+		return nil, fmt.Errorf("sync storage initialization: %w", err)
+	}
 	r, err := os.OpenRoot(objectsPath)
 	if err != nil {
 		return nil, fmt.Errorf("open storage root: %w", err)
 	}
 	return &Local{root: r}, nil
+}
+
+// OpenLocalReadOnly opens an existing object tree without creating directories
+// or syncing/writing the audited volume. It is used by fsck on live/snapshot data.
+func OpenLocalReadOnly(root string) (*Local, error) {
+	r, err := os.OpenRoot(filepath.Join(filepath.Clean(root), "objects"))
+	if err != nil {
+		return nil, fmt.Errorf("open read-only storage: %w", err)
+	}
+	return &Local{root: r, readOnly: true}, nil
 }
 
 func (l *Local) Close() error { return l.root.Close() }
@@ -71,6 +86,9 @@ func (l *Local) uploadTemp(id UploadIdentity) (string, error) {
 }
 
 func (l *Local) PutUpload(ctx context.Context, id UploadIdentity, r io.Reader) (written int64, err error) {
+	if l.readOnly {
+		return 0, ErrReadOnly
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -112,6 +130,9 @@ func (l *Local) openTemp(ctx context.Context, tmp string) (*os.File, error) {
 }
 
 func (l *Local) put(ctx context.Context, key, tmp string, r io.Reader) (int64, error) {
+	if l.readOnly {
+		return 0, ErrReadOnly
+	}
 	f, err := l.openTemp(ctx, tmp)
 	if err != nil {
 		return 0, err
@@ -126,14 +147,14 @@ func (l *Local) put(ctx context.Context, key, tmp string, r io.Reader) (int64, e
 	if err != nil {
 		return 0, fmt.Errorf("write object: %w", err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := f.Chmod(0o640); err != nil {
+		return 0, fmt.Errorf("chmod object: %w", err)
+	}
+	if err := l.syncFile(f); err != nil {
 		return 0, fmt.Errorf("sync object: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return 0, fmt.Errorf("close object: %w", err)
-	}
-	if err := l.root.Chmod(tmp, 0o640); err != nil {
-		return 0, fmt.Errorf("chmod object: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -142,12 +163,23 @@ func (l *Local) put(ctx context.Context, key, tmp string, r io.Reader) (int64, e
 	if err := l.publish(tmp, key); err != nil {
 		return 0, err
 	}
+	// Link has succeeded. Any subsequent failure is NOT proof of absence.
+	for dir := filepath.Dir(filepath.FromSlash(key)); ; dir = filepath.Dir(dir) {
+		if err := l.syncDirectory(dir); err != nil {
+			return written, fmt.Errorf("%w: sync published directory: %w", ErrPublicationUncertain, err)
+		}
+		if dir == "." {
+			break
+		}
+	}
 	// Both names may survive a process crash between publish and unlink. The
 	// explicit operation cleanup handles either or both names idempotently.
 	if err := l.root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, fmt.Errorf("unlink published staging object: %w", err)
+		return written, fmt.Errorf("%w: unlink published staging object: %w", ErrPublicationUncertain, err)
 	}
-	_ = syncDir(l.root, filepath.Dir(filepath.FromSlash(key)))
+	if err := l.syncExistingAncestor(filepath.Dir(tmp)); err != nil {
+		return written, fmt.Errorf("%w: sync staging unlink: %w", ErrPublicationUncertain, err)
+	}
 	return written, nil
 }
 
@@ -174,6 +206,9 @@ func (l *Local) removeEmptyUploadDirs(dir string) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove empty staging directory: %w", err)
 		}
+		if err := l.syncExistingAncestor(filepath.Dir(name)); err != nil {
+			return fmt.Errorf("sync staging directory removal: %w", err)
+		}
 	}
 	return nil
 }
@@ -181,6 +216,11 @@ func (l *Local) removeEmptyUploadDirs(dir string) error {
 func (l *Local) publish(tmp, key string) error {
 	dest := filepath.FromSlash(key)
 	if dir := filepath.Dir(dest); dir != "." {
+		if l.faults != nil && l.faults.mkdir != nil {
+			if err := l.faults.mkdir(dir); err != nil {
+				return err
+			}
+		}
 		if err := l.root.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("create object directory: %w", err)
 		}
@@ -200,6 +240,9 @@ func (l *Local) publish(tmp, key string) error {
 // It does not remove journal tombstones or fence a paused writer: callers may
 // explicitly invoke it again if that writer publishes after this pass.
 func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	dir, err := uploadTempDirectory(id)
 	if err != nil {
 		return err
@@ -207,14 +250,29 @@ func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A restored/malformed namespace must not redirect identity cleanup into
+	// another key's shard. The storage root is exclusively managed by the app;
+	// hostile concurrent filesystem mutation is outside that trust contract.
+	prefix := ""
+	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+		prefix = filepath.Join(prefix, part)
+		info, e := l.root.Lstat(prefix)
+		if errors.Is(e, fs.ErrNotExist) {
+			break
+		}
+		if e != nil {
+			return e
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("managed staging component is not a directory: %s", prefix)
+		}
+	}
 	var errs []error
 	d, err := l.root.Open(dir)
 	if err == nil {
-		entries, readErr := d.ReadDir(-1)
-		_ = d.Close()
-		if readErr != nil {
-			errs = append(errs, readErr)
-		} else {
+		defer d.Close()
+		for {
+			entries, readErr := d.ReadDir(128)
 			for _, entry := range entries {
 				if err := ctx.Err(); err != nil {
 					return errors.Join(append(errs, err)...)
@@ -224,9 +282,23 @@ func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
 					continue
 				}
 				if err := l.root.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					errs = append(errs, err)
+					if len(errs) < 8 {
+						errs = append(errs, err)
+					}
 				}
 			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				if len(errs) < 8 {
+					errs = append(errs, readErr)
+				}
+				break
+			}
+		}
+		if err := l.syncExistingAncestor(dir); err != nil && len(errs) < 8 {
+			errs = append(errs, err)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		errs = append(errs, err)
@@ -287,6 +359,9 @@ func (l *Local) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 }
 
 func (l *Local) Delete(ctx context.Context, key string) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	if err := ValidateKey(key); err != nil {
 		return err
 	}
@@ -296,40 +371,11 @@ func (l *Local) Delete(ctx context.Context, key string) error {
 	if err := l.root.Remove(filepath.FromSlash(key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove object: %w", err)
 	}
-	// Best-effort cleanup of now-empty shard directories.
-	for dir := filepath.Dir(filepath.FromSlash(key)); dir != "."; dir = filepath.Dir(dir) {
-		if err := l.root.Remove(dir); err != nil {
-			break
-		}
-	}
-	return nil
-}
-
-func (l *Local) Walk(ctx context.Context, fn func(key string, size int64) error) error {
-	err := fs.WalkDir(l.root.FS(), ".", func(p string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if p == tempDir {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		return fn(filepath.ToSlash(p), info.Size())
-	})
-	if err != nil {
-		return fmt.Errorf("walk storage: %w", err)
+	// Retain shard directories (at most 256+65536 for canonical keys). This
+	// avoids racing a publisher's parent chain. Missing deletion retries still
+	// sync the nearest existing ancestor before metadata may be removed.
+	if err := l.syncExistingAncestor(filepath.Dir(filepath.FromSlash(key))); err != nil {
+		return fmt.Errorf("sync object deletion: %w", err)
 	}
 	return nil
 }
@@ -341,6 +387,9 @@ func (l *Local) CleanupTemp(ctx context.Context, _ time.Time) (int64, error) {
 }
 
 func (l *Local) Health(ctx context.Context) error {
+	if l.readOnly {
+		return ErrReadOnly
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

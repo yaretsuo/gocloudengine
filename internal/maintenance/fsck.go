@@ -6,85 +6,76 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"io"
 	"log/slog"
-	"sort"
+	"math"
 	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
 
-// FsckStore exposes all file metadata, including soft-deleted rows, so fsck can
-// distinguish live data from trash and from objects that have no row at all.
+// FsckStore only exposes bounded scans/fresh lookups. No metadata snapshot can
+// authorize deletion; journal identities are references even without files rows.
 type FsckStore interface {
-	AllFiles(ctx context.Context) ([]FileRecord, error)
+	FileScanEnd(context.Context) (*uuid.UUID, error)
+	FilesPage(context.Context, *uuid.UUID, uuid.UUID, int) ([]FileRecord, error)
+	CurrentFile(context.Context, uuid.UUID) (FileRecord, bool, error)
+	Referenced(context.Context, []string) (map[string]bool, error)
 }
 
-// ErrDestructiveFsckDisabled prevents deletion based on a stale metadata scan.
-// Uploads may have published objects whose COMMIT outcome is still unknown.
 var ErrDestructiveFsckDisabled = errors.New("online destructive fsck is disabled; run read-only fsck and confirmed-aborted operation cleanup")
 
-// FsckOptions controls a consistency scan.
-type FsckOptions struct {
-	// DeleteOrphans is retained for compatibility but is currently rejected.
-	DeleteOrphans bool
-	// Grace protects objects that may still be part of an in-flight upload.
-	// An object without a row is only treated as an orphan once it is older
-	// than Grace.
-	Grace time.Duration
-}
+const (
+	DefaultFsckBatch   = 256
+	DefaultFsckSamples = 100
+	MaxFsckBatch       = 1000
+	MaxFsckSamples     = 1000
+)
 
-// Orphan is an object that exists on disk but has no files row.
+type FsckOptions struct {
+	DeleteOrphans          bool
+	Grace                  time.Duration
+	BatchSize, SampleLimit int
+	// MetadataOnly checks existence and size, explicitly skipping SHA-256.
+	MetadataOnly bool
+	Progress     func(FsckProgress)
+}
+type FsckProgress struct {
+	Phase                    string
+	Files, Objects, Problems int
+}
 type Orphan struct {
 	Key     string
 	Size    int64
 	ModTime time.Time
 }
-
-// MissingFile is a live metadata row whose object is absent from storage.
 type MissingFile struct {
 	ID         uuid.UUID
 	StorageKey string
 }
-
-// CorruptFile is a live row whose object does not match its metadata.
 type CorruptFile struct {
-	ID         uuid.UUID
-	StorageKey string
-	Reason     string
+	ID                 uuid.UUID
+	StorageKey, Reason string
 }
 
-// FsckReport is the result of one scan.
+// Samples are capped independently; aggregate counters describe the FULL scan.
+// Orphans are untracked candidates at fresh observation, never GC authority.
 type FsckReport struct {
-	Files       int
-	Trashed     int
-	Objects     int
-	Orphans     []Orphan
-	Missing     []MissingFile
-	Corrupt     []CorruptFile
-	WithinGrace int
-
-	DeletedOrphans int64
-	DeletedBytes   int64
+	Files, Trashed, Objects                             int
+	Orphans                                             []Orphan
+	Missing                                             []MissingFile
+	Corrupt                                             []CorruptFile
+	WithinGrace, ManagedObjects, Changed                int
+	MissingCount, CorruptCount, OrphanCount, ReadErrors int
+	HashedFiles                                         int
+	UntrackedBytes                                      int64
+	ByteCountOverflow                                   bool
+	DeletedOrphans, DeletedBytes                        int64 // compatibility: destructive mode is disabled
 }
 
-// Problems counts integrity failures that make stored data unreliable.
-func (r FsckReport) Problems() int {
-	return len(r.Missing) + len(r.Corrupt)
-}
+func (r FsckReport) Problems() int      { return r.MissingCount + r.CorruptCount }
+func (r FsckReport) OrphanBytes() int64 { return r.UntrackedBytes }
 
-// OrphanBytes is the total size of orphan objects found by the read-only scan.
-func (r FsckReport) OrphanBytes() int64 {
-	var total int64
-	for _, o := range r.Orphans {
-		total += o.Size
-	}
-	return total
-}
-
-// Inspector compares Postgres metadata with the storage backend.
 type Inspector struct {
 	store   FsckStore
 	storage storage.Storage
@@ -96,131 +87,239 @@ func NewInspector(store FsckStore, blobs storage.Storage, log *slog.Logger) *Ins
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Inspector{store: store, storage: blobs, now: time.Now, log: log}
+	return &Inspector{store, blobs, time.Now, log}
 }
 
-// Run performs a read-only scan. Destructive scans are rejected before accessing
-// metadata or storage. Non-fatal read failures accompany the partial report.
-func (i *Inspector) Run(ctx context.Context, opts FsckOptions) (FsckReport, error) {
+// Run is a cancellable live audit, not a cross-system snapshot. Errors accompany
+// a partial bounded report. Confirmation of any issue needs a quiescent rescan.
+func (i *Inspector) Run(ctx context.Context, opts FsckOptions) (report FsckReport, result error) {
 	if opts.DeleteOrphans {
-		return FsckReport{}, ErrDestructiveFsckDisabled
+		return report, ErrDestructiveFsckDisabled
 	}
 	if opts.Grace < 0 {
-		return FsckReport{}, fmt.Errorf("fsck: grace must not be negative")
+		return report, fmt.Errorf("fsck: grace must not be negative")
 	}
-
-	records, err := i.store.AllFiles(ctx)
-	if err != nil {
-		return FsckReport{}, err
+	batch, samples := opts.BatchSize, opts.SampleLimit
+	if batch == 0 {
+		batch = DefaultFsckBatch
 	}
-
-	onDisk := make(map[string]int64)
-	if err := i.storage.Walk(ctx, func(key string, size int64) error {
-		onDisk[key] = size
-		return nil
-	}); err != nil {
-		return FsckReport{}, err
+	if samples == 0 {
+		samples = DefaultFsckSamples
 	}
-
-	report := FsckReport{
-		Files:   len(records),
-		Objects: len(onDisk),
+	if batch < 1 || batch > MaxFsckBatch || samples < 1 || samples > MaxFsckSamples {
+		return report, fmt.Errorf("fsck: batch/samples must be 1..1000")
 	}
-	known := make(map[string]struct{}, len(records))
-	var errs []error
-
-	for _, rec := range records {
-		known[rec.StorageKey] = struct{}{}
-		if rec.DeletedAt != nil {
-			// Trashed objects are expected to disappear with the janitor; a
-			// missing object is harmless and its row is not an orphan source.
-			report.Trashed++
-			continue
-		}
-
-		size, ok := onDisk[rec.StorageKey]
-		if !ok {
-			report.Missing = append(report.Missing, MissingFile{
-				ID: rec.ID, StorageKey: rec.StorageKey,
-			})
-			continue
-		}
-		if size != rec.Size {
-			report.Corrupt = append(report.Corrupt, CorruptFile{
-				ID:         rec.ID,
-				StorageKey: rec.StorageKey,
-				Reason:     fmt.Sprintf("size mismatch: metadata=%d object=%d", rec.Size, size),
-			})
-			continue
-		}
-
-		match, err := verifyHash(ctx, i.storage, rec)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				report.Missing = append(report.Missing, MissingFile{
-					ID: rec.ID, StorageKey: rec.StorageKey,
-				})
-				continue
-			}
-			errs = append(errs, fmt.Errorf("verify file %s: %w", rec.ID, err))
-			continue
-		}
-		if !match {
-			report.Corrupt = append(report.Corrupt, CorruptFile{
-				ID:         rec.ID,
-				StorageKey: rec.StorageKey,
-				Reason:     "sha256 mismatch",
-			})
-		}
+	if err := ctx.Err(); err != nil {
+		return report, err
 	}
-
-	orphanKeys := make([]string, 0)
-	for key := range onDisk {
-		if _, ok := known[key]; !ok {
-			orphanKeys = append(orphanKeys, key)
-		}
-	}
-	sort.Strings(orphanKeys)
-
 	cutoff := i.now().Add(-opts.Grace)
-	for _, key := range orphanKeys {
+	var errorsSample []error
+	fail := func(err error) {
+		report.ReadErrors++
+		if len(errorsSample) < samples {
+			errorsSample = append(errorsSample, err)
+		}
+	}
+	finish := func(err error) (FsckReport, error) {
+		if err != nil {
+			errorsSample = append(errorsSample, err)
+		}
+		return report, errors.Join(errorsSample...)
+	}
+	progress := func(phase string) {
+		if opts.Progress != nil {
+			opts.Progress(FsckProgress{phase, report.Files, report.Objects, report.Problems()})
+		}
+	}
+	// Fixed high watermark bounds the metadata keyspace even under inserts.
+	end, err := i.store.FileScanEnd(ctx)
+	if err != nil {
+		return finish(err)
+	}
+	var after *uuid.UUID
+	buffer := make([]byte, 32<<10)
+	for end != nil {
 		if err := ctx.Err(); err != nil {
-			errs = append(errs, err)
+			return finish(err)
+		}
+		rows, err := i.store.FilesPage(ctx, after, *end, batch)
+		if err != nil {
+			return finish(err)
+		}
+		if len(rows) == 0 {
 			break
 		}
-		info, err := i.storage.Stat(ctx, key)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				// The object disappeared between Walk and Stat.
+		for _, rec := range rows {
+			if err := ctx.Err(); err != nil {
+				return finish(err)
+			}
+			report.Files++
+			if rec.DeletedAt != nil {
+				report.Trashed++
 				continue
 			}
-			errs = append(errs, fmt.Errorf("stat orphan %s: %w", key, err))
-			continue
+			info, readErr := i.storage.Stat(ctx, rec.StorageKey)
+			reason := ""
+			missing := errors.Is(readErr, storage.ErrNotFound)
+			if readErr != nil && !missing {
+				fail(fmt.Errorf("stat file %s: %w", rec.ID, readErr))
+				continue
+			}
+			if readErr == nil {
+				if info.Size != rec.Size {
+					reason = "size mismatch"
+				} else if !opts.MetadataOnly {
+					match, e := verifyHash(ctx, i.storage, rec, buffer)
+					missing = errors.Is(e, storage.ErrNotFound)
+					if e != nil && !missing {
+						fail(fmt.Errorf("verify file %s: %w", rec.ID, e))
+						continue
+					}
+					if e == nil {
+						report.HashedFiles++
+						if !match {
+							reason = "sha256 mismatch"
+						}
+					}
+				}
+			}
+			if !missing && reason == "" {
+				continue
+			}
+			// Avoid reporting a row purged/trashed/changed after its page was read.
+			fresh, exists, e := i.store.CurrentFile(ctx, rec.ID)
+			if e != nil {
+				fail(e)
+				continue
+			}
+			if !exists || fresh.DeletedAt != nil || fresh.StorageKey != rec.StorageKey || fresh.Size != rec.Size || !bytes.Equal(fresh.SHA256, rec.SHA256) {
+				report.Changed++
+				continue
+			}
+			if missing {
+				report.MissingCount++
+				if len(report.Missing) < samples {
+					report.Missing = append(report.Missing, MissingFile{rec.ID, rec.StorageKey})
+				}
+			} else {
+				report.CorruptCount++
+				if len(report.Corrupt) < samples {
+					report.Corrupt = append(report.Corrupt, CorruptFile{rec.ID, rec.StorageKey, reason})
+				}
+			}
 		}
-		if info.ModTime.After(cutoff) {
-			report.WithinGrace++
-			continue
+		last := rows[len(rows)-1].ID
+		if after != nil && bytes.Compare(last[:], after[:]) <= 0 {
+			return finish(fmt.Errorf("fsck metadata cursor did not advance"))
 		}
-
-		orphan := Orphan{Key: key, Size: info.Size, ModTime: info.ModTime}
-		report.Orphans = append(report.Orphans, orphan)
+		after = &last
+		progress("metadata")
+		if len(rows) < batch {
+			break
+		}
 	}
-
-	return report, errors.Join(errs...)
+	// Batch fresh membership probes instead of retaining a map of the whole DB.
+	pending := make([]storage.ObjectInfo, 0, batch)
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		keys := make([]string, len(pending))
+		for n, o := range pending {
+			keys[n] = o.Key
+		}
+		refs, e := i.store.Referenced(ctx, keys)
+		if e != nil {
+			return e
+		}
+		candidates := make([]storage.ObjectInfo, 0, len(pending))
+		keys = keys[:0]
+		for _, o := range pending {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if refs[o.Key] {
+				report.ManagedObjects++
+				continue
+			}
+			info, e := i.storage.Stat(ctx, o.Key)
+			if errors.Is(e, storage.ErrNotFound) {
+				report.Changed++
+				continue
+			}
+			if e != nil {
+				fail(e)
+				continue
+			}
+			if info.ModTime.After(cutoff) {
+				report.WithinGrace++
+				continue
+			}
+			candidates = append(candidates, info)
+			keys = append(keys, info.Key)
+		}
+		// A second, fresh primary lookup follows FS observations. An upload T1 is
+		// already durable before publication, including unknown T2 COMMIT outcomes.
+		if len(keys) > 0 {
+			refs, e = i.store.Referenced(ctx, keys)
+			if e != nil {
+				return e
+			}
+		}
+		for _, o := range candidates {
+			if refs[o.Key] {
+				report.ManagedObjects++
+				continue
+			}
+			report.OrphanCount++
+			if o.Size > 0 && report.UntrackedBytes > math.MaxInt64-o.Size {
+				report.UntrackedBytes = math.MaxInt64
+				report.ByteCountOverflow = true
+			} else {
+				report.UntrackedBytes += o.Size
+			}
+			if len(report.Orphans) < samples {
+				report.Orphans = append(report.Orphans, Orphan{o.Key, o.Size, o.ModTime})
+			}
+		}
+		pending = pending[:0]
+		progress("objects")
+		return nil
+	}
+	err = i.storage.Walk(ctx, func(key string, size int64) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		report.Objects++
+		pending = append(pending, storage.ObjectInfo{Key: key, Size: size})
+		if len(pending) == batch {
+			return flush()
+		}
+		return nil
+	})
+	if err != nil {
+		return finish(err)
+	}
+	if err := flush(); err != nil {
+		return finish(err)
+	}
+	progress("complete")
+	return finish(ctx.Err())
 }
-
-func verifyHash(ctx context.Context, blobs storage.Storage, rec FileRecord) (bool, error) {
+func verifyHash(ctx context.Context, blobs storage.Storage, rec FileRecord, buffer []byte) (bool, error) {
 	rc, size, err := blobs.Open(ctx, rec.StorageKey)
 	if err != nil {
 		return false, err
 	}
 	defer rc.Close()
-
 	if size != rec.Size {
 		return false, nil
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, &contextReader{ctx: ctx, r: rc}); err != nil {
+	if _, err := io.CopyBuffer(h, &contextReader{ctx, rc}, buffer); err != nil {
 		return false, err
 	}
 	return bytes.Equal(h.Sum(nil), rec.SHA256), nil

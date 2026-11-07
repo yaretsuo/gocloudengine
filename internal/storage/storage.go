@@ -12,9 +12,11 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("storage object not found")
-	ErrInvalidKey    = errors.New("invalid storage key")
-	ErrAlreadyExists = errors.New("storage object already exists")
+	ErrReadOnly             = errors.New("storage is read-only")
+	ErrNotFound             = errors.New("storage object not found")
+	ErrInvalidKey           = errors.New("invalid storage key")
+	ErrAlreadyExists        = errors.New("storage object already exists")
+	ErrPublicationUncertain = errors.New("storage publication outcome uncertain")
 )
 
 // ObjectInfo describes a stored object without opening it.
@@ -29,6 +31,9 @@ type ObjectInfo struct {
 type Storage interface {
 	// Put streams r into a new object. It must not buffer the whole input in
 	// memory, publish a partial object, or replace an existing object.
+	// Local nil means file data/mode and the final directory-entry chain were
+	// fsynced on a filesystem honoring fsync (see docs/B6_IMPLEMENTATION.md).
+	// An error can follow publication; NEVER infer permission to delete the key.
 	Put(ctx context.Context, key string, r io.Reader) (written int64, err error)
 	// Open returns a seekable reader and the object size.
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error)

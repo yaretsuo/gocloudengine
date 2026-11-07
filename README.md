@@ -179,6 +179,9 @@ folders, files and share links. File bytes live on the local filesystem under
 `STORAGE_ROOT`, behind a `Storage` interface — which keeps an S3 backend a drop-in
 addition requiring its own contracts later. Uploads confirm pending on primary, stream
 without SQL locks, publish without overwrite, then atomically finalize file + journal state.
+Successful local publication syncs file data/mode and the shard-directory chain; errors
+after publication preserve the final blob for journal resolution. The filesystem and
+hardware assumptions are documented in [B6_IMPLEMENTATION](docs/B6_IMPLEMENTATION.md).
 Downloads and public shares are served with `http.ServeContent`,
 so Range requests work for free.
 
@@ -187,6 +190,9 @@ The rollout-gated reconciler repeatedly cleans only confirmed aborted operations
 file references; tombstones are retained indefinitely. Legacy/untracked objects are report-only.
 Online destructive `fsck` and age-based `CleanupTemp` are disabled. Backup/restore must pair
 the PostgreSQL journal with the blob tree while writers and maintenance are stopped.
+Fsck streams metadata/storage batches and caps issue samples; janitor passes have
+explicit work budgets and skip failed victims. See [B6_IMPLEMENTATION](docs/B6_IMPLEMENTATION.md)
+for live-scan semantics, CLI options, migration 12 and measured limits.
 
 ```text
 cmd/app              composition root + CLI (serve, migrate, user, fsck, healthcheck)
