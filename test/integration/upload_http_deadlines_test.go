@@ -133,6 +133,20 @@ func TestProductionOversizeAndReaderError(t *testing.T) {
 	require.Zero(t, n)
 }
 
+func TestProductionTruncatedMultipartIsClientError(t *testing.T) {
+	h := newUploadHarness(t, func(j *files.UploadOperations, s *storage.Local, p upload.Policy) (files.UploadWriter, error) {
+		return upload.NewPipeline(j, j, s, p)
+	}, false)
+	u, token := h.userToken(t, 1<<20)
+	body := []byte("--broken\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nincomplete")
+	r := h.call(t, http.MethodPost, "/api/v1/files", token, strings.NewReader(string(body)), "multipart/form-data; boundary=broken")
+	require.Equal(t, http.StatusBadRequest, r.Status, string(r.Body))
+	require.Equal(t, "validation_error", errorCode(t, r.Body))
+	var count int
+	require.NoError(t, h.db.QueryRow(`SELECT count(*) FROM files WHERE owner_id=$1`, u.ID).Scan(&count))
+	require.Zero(t, count)
+}
+
 type brokenUploadReader struct{}
 
 func (brokenUploadReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

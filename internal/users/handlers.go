@@ -1,6 +1,7 @@
 package users
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -30,7 +31,9 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
 		return
 	}
-	p, err := h.svc.Profile(r.Context(), userID)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	p, err := h.svc.Profile(ctx, userID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

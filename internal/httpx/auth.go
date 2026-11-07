@@ -31,6 +31,9 @@ func RequireAuth(verifier AccessVerifier) func(http.Handler) http.Handler {
 				WriteError(w, r, apperr.Unauthorized("invalid or expired access token"))
 				return
 			}
+			if identity, ok := r.Context().Value(accessIdentityKey).(*accessIdentity); ok {
+				identity.userID = userID
+			}
 			next.ServeHTTP(w, r.WithContext(WithUserID(r.Context(), userID)))
 		})
 	}

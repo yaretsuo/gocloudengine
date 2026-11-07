@@ -132,7 +132,7 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("X-Content-SHA256", hex.EncodeToString(d.File.SHA256))
 
-	http.ServeContent(w, r, d.File.Name, d.File.CreatedAt, d.Body)
+	httpx.ServeDownload(w, r, d.File.Name, d.File.CreatedAt, d.Body)
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {

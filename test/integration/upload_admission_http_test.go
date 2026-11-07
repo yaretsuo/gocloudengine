@@ -85,6 +85,9 @@ func TestProductionAdmissionBeforeStorage(t *testing.T) {
 			case "rollback":
 				require.Zero(t, pending+committed)
 			case "primary_unknown":
+				require.Equal(t, http.StatusInternalServerError, r.Status, string(r.Body))
+				require.Equal(t, "internal_error", errorCode(t, r.Body))
+				require.NotContains(t, string(r.Body), "unexpected EOF")
 				require.Equal(t, 1, pending)
 				require.Zero(t, committed)
 			}

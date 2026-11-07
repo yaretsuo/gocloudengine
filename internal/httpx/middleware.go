@@ -23,7 +23,10 @@ const (
 	userIDKey ctxKey = iota
 	requestIDKey
 	loggerKey
+	accessIdentityKey
 )
+
+type accessIdentity struct{ userID uuid.UUID }
 
 func WithUserID(ctx context.Context, id uuid.UUID) context.Context {
 	return context.WithValue(ctx, userIDKey, id)
@@ -110,7 +113,8 @@ func RequestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			ctx := context.WithValue(r.Context(), loggerKey, log)
+			identity := &accessIdentity{}
+			ctx := context.WithValue(context.WithValue(r.Context(), loggerKey, log), accessIdentityKey, identity)
 			rec := &recorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r.WithContext(ctx))
 
@@ -120,14 +124,14 @@ func RequestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 				"duration_ms", time.Since(start).Milliseconds(),
 				"remote", r.RemoteAddr,
 			)
-			if id, ok := UserID(ctx); ok {
-				attrs = append(attrs, "user_id", id.String())
+			if identity.userID != uuid.Nil {
+				attrs = append(attrs, "user_id", identity.userID.String())
 			}
 
 			switch {
 			case logRoute(r) == "/healthz" || logRoute(r) == "/readyz":
 				log.Debug("request", attrs...)
-			case rec.statusCode() >= 500:
+			case rec.statusCode() >= 500 && rec.statusCode() != http.StatusGatewayTimeout:
 				log.Error("request", attrs...)
 			default:
 				log.Info("request", attrs...)

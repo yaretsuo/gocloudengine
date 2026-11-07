@@ -114,7 +114,7 @@ func (r *Receiver) receiveHTTP(w http.ResponseWriter, request *http.Request, own
 			break
 		}
 		if err := part.Close(); err != nil {
-			return result, err
+			return result, classifyMultipartRead(err)
 		}
 	}
 	if ctx.Err() != nil {
@@ -205,7 +205,7 @@ func (r *Receiver) receiveHTTP(w http.ResponseWriter, request *http.Request, own
 	// A conforming Put has consumed bodyEOFReader through EOF. Keep the outer
 	// bound checked even for a backend returning early; no metadata before EOF.
 	if _, err = io.Copy(io.Discard, request.Body); err != nil {
-		return result, err
+		return result, classifyMultipartRead(err)
 	}
 	if err = body.admissionDeadline(); err != nil {
 		return result, err
@@ -227,10 +227,19 @@ func (r *bodyEOFReader) Read(p []byte) (int, error) {
 	if errors.Is(err, io.EOF) && !r.done {
 		r.done = true
 		if e := r.finish(); e != nil {
-			return n, e
+			return n, classifyMultipartRead(e)
 		}
 	}
-	return n, err
+	return n, classifyMultipartRead(err)
+}
+
+// Only errors observed while reading the HTTP multipart input are client
+// errors. Journal, storage and finalize errors may have the same cause.
+func classifyMultipartRead(err error) error {
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return apperr.Validation("invalid multipart body")
+	}
+	return err
 }
 
 type sniffReader struct {

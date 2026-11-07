@@ -120,5 +120,5 @@ func (h *Handler) PublicDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-SHA256", hex.EncodeToString(download.File.SHA256))
 
-	http.ServeContent(w, r, download.File.Name, download.File.CreatedAt, download.Body)
+	httpx.ServeDownload(w, r, download.File.Name, download.File.CreatedAt, download.Body)
 }
