@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
 	"testing"
 	"time"
 
@@ -176,7 +177,7 @@ func TestCreateShareHonorsTTL(t *testing.T) {
 
 func TestCreateShareRejectsBadTTL(t *testing.T) {
 	svc, repo, _, owner, fileID := newTestService(t)
-	cases := []int64{0, -1, int64(MaxTTL/time.Second) + 1}
+	cases := []int64{0, -1, int64(MaxTTL/time.Second) + 1, math.MaxInt64}
 
 	for _, seconds := range cases {
 		seconds := seconds

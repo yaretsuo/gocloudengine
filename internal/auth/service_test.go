@@ -375,7 +375,7 @@ func TestLoginWithTOTPValidCodeIssuesTokens(t *testing.T) {
 	store.byEmail[user.Email] = user
 	store.byID[user.ID] = user
 
-	totp := NewTOTP(user.OTPSecret, defaultTOTPPeriod)
+	totp := NewTOTP(user.OTPSecret)
 	totp.now = c.Now
 	code, err := totp.GenerateCode()
 	require.NoError(t, err)
@@ -517,7 +517,7 @@ func TestConfirmTOTPRejectsWrongCodeAndKeepsPending(t *testing.T) {
 
 func totpCode(t *testing.T, secret string, c *clock) string {
 	t.Helper()
-	v := NewTOTP(secret, defaultTOTPPeriod)
+	v := NewTOTP(secret)
 	v.now = c.Now
 	code, err := v.GenerateCode()
 	require.NoError(t, err)

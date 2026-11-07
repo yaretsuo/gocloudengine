@@ -32,6 +32,7 @@ type Download struct {
 
 // Folder is a node of the owner's folder tree.
 type Folder struct {
+	sortName  string // PostgreSQL lower(name), never recomputed using Go case folding.
 	ID        uuid.UUID
 	OwnerID   uuid.UUID
 	ParentID  *uuid.UUID
@@ -43,5 +44,11 @@ type Folder struct {
 // Page is a keyset-paginated list of files.
 type Page struct {
 	Items      []File
+	NextCursor string
+}
+
+// FolderPage contains one bounded page of an owner's direct children.
+type FolderPage struct {
+	Items      []Folder
 	NextCursor string
 }

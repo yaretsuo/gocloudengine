@@ -28,15 +28,15 @@ func TestCreateFolderRootAndChild(t *testing.T) {
 	require.NotNil(t, child.ParentID)
 	require.Equal(t, root.ID, *child.ParentID)
 
-	roots, err := svc.ListFolders(context.Background(), owner, nil)
+	roots, err := svc.ListFolders(context.Background(), owner, nil, 0, "")
 	require.NoError(t, err)
-	require.Len(t, roots, 1)
-	require.Equal(t, root.ID, roots[0].ID)
+	require.Len(t, roots.Items, 1)
+	require.Equal(t, root.ID, roots.Items[0].ID)
 
-	children, err := svc.ListFolders(context.Background(), owner, &root.ID)
+	children, err := svc.ListFolders(context.Background(), owner, &root.ID, 0, "")
 	require.NoError(t, err)
-	require.Len(t, children, 1)
-	require.Equal(t, child.ID, children[0].ID)
+	require.Len(t, children.Items, 1)
+	require.Equal(t, child.ID, children.Items[0].ID)
 
 	got, err := svc.GetFolder(context.Background(), owner, child.ID)
 	require.NoError(t, err)
@@ -85,29 +85,36 @@ func TestListFoldersIsOwnerScopedAndSorted(t *testing.T) {
 	repo.addFolder(owner, "Alpha", nil)
 	repo.addFolder(uuid.New(), "foreign", nil)
 
-	folders, err := svc.ListFolders(context.Background(), owner, nil)
+	folders, err := svc.ListFolders(context.Background(), owner, nil, 0, "")
 	require.NoError(t, err)
-	require.Len(t, folders, 2)
-	require.Equal(t, "Alpha", folders[0].Name)
-	require.Equal(t, "zeta", folders[1].Name)
+	require.Len(t, folders.Items, 2)
+	require.Equal(t, "Alpha", folders.Items[0].Name)
+	require.Equal(t, "zeta", folders.Items[1].Name)
 }
 
 func TestListFoldersRejectsForeignParent(t *testing.T) {
 	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
 	foreign := repo.addFolder(uuid.New(), "foreign", nil).ID
 
-	_, err := svc.ListFolders(context.Background(), testOwner(), &foreign)
+	_, err := svc.ListFolders(context.Background(), testOwner(), &foreign, 0, "")
 	requireAppError(t, err, 404, "not_found")
 }
 
-func TestListFoldersRejectsTooManyChildren(t *testing.T) {
+func TestListFoldersPaginates1001Children(t *testing.T) {
 	svc, repo, _ := newTestService(t, 1<<20, 1<<20)
-	for i := range MaxFolderChildren + 1 {
-		repo.addFolder(testOwner(), fmt.Sprintf("folder-%04d", i), nil)
+	owner := testOwner()
+	for i := range 1001 {
+		repo.addFolder(owner, fmt.Sprintf("folder-%04d", i), nil)
 	}
-
-	_, err := svc.ListFolders(context.Background(), testOwner(), nil)
-	requireAppError(t, err, 409, "conflict")
+	page, err := svc.ListFolders(context.Background(), owner, nil, 0, "")
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1000)
+	require.NotEmpty(t, page.NextCursor)
+	next, err := svc.ListFolders(context.Background(), owner, nil, 0, page.NextCursor)
+	require.NoError(t, err)
+	require.Len(t, next.Items, 1)
+	require.Empty(t, next.NextCursor)
+	require.Equal(t, "folder-1000", next.Items[0].Name)
 }
 
 func TestRenameFolder(t *testing.T) {
@@ -221,9 +228,9 @@ func TestDeleteFolderRecursivelyHidesSubtreeAndFiles(t *testing.T) {
 	require.NotNil(t, repo.files[inside.ID].DeletedAt)
 	require.Nil(t, repo.files[outside.ID].DeletedAt)
 
-	roots, err := svc.ListFolders(context.Background(), owner, nil)
+	roots, err := svc.ListFolders(context.Background(), owner, nil, 0, "")
 	require.NoError(t, err)
-	require.Empty(t, roots)
+	require.Empty(t, roots.Items)
 
 	_, err = svc.List(context.Background(), owner, &child.ID, 10, "")
 	requireAppError(t, err, 404, "not_found")

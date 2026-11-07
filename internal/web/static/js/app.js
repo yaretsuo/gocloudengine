@@ -285,19 +285,70 @@ async function handleSetupConfirm(e) {
 
 /* ---------------- files ---------------- */
 
+let folderLoadGeneration = 0;
+let folderPagination = null;
+let visibleFolderCount = 0;
+function folderListURL(folderId, cursor) {
+	const query = new URLSearchParams({ parent_id: folderId || "", limit: "200" });
+	if (cursor) { query.set("cursor", cursor); }
+	return "/api/v1/folders?" + query;
+}
+
+function updateFolderMore() {
+	const button = document.getElementById("folder-more");
+	if (button) {
+		button.hidden = !folderPagination?.cursor;
+		button.disabled = !!folderPagination?.loading;
+	}
+}
+
 async function loadFolder(folderId) {
 	currentFolderId = folderId;
+	const generation = ++folderLoadGeneration;
+	folderPagination = { folderId, generation, cursor: null, loading: false };
+	updateFolderMore();
 	renderBreadcrumbs();
+	try {
+		const [foldersRes, filesRes] = await Promise.all([
+			api(folderListURL(folderId)),
+			api("/api/v1/files?folder_id=" + (folderId || "") + "&limit=100"),
+		]);
+		if (generation !== folderLoadGeneration) { return; }
+		const folders = Array.isArray(foldersRes.data?.items) ? foldersRes.data.items : [];
+		if (!foldersRes.ok) { showStatus(errorMessage(foldersRes.data), true); }
+		folderPagination.cursor = foldersRes.ok ? foldersRes.data?.next_cursor : null;
+		renderFolders(folders);
+		renderFiles(Array.isArray(filesRes.data?.items) ? filesRes.data.items : []);
+		updateFolderMore();
+	} catch {
+		if (generation === folderLoadGeneration) {
+			showStatus("Could not load this folder. Please try again.", true);
+		}
+	}
+}
 
-	const [foldersRes, filesRes] = await Promise.all([
-		api("/api/v1/folders?parent_id=" + (folderId || "")),
-		api("/api/v1/files?folder_id=" + (folderId || "") + "&limit=100"),
-	]);
-
-	const folders = foldersRes.data && Array.isArray(foldersRes.data.items) ? foldersRes.data.items : [];
-	const files = filesRes.data && Array.isArray(filesRes.data.items) ? filesRes.data.items : [];
-	renderFolders(folders);
-	renderFiles(files);
+async function loadMoreFolders() {
+	const page = folderPagination;
+	if (!page?.cursor || page.loading) { return; }
+	page.loading = true;
+	updateFolderMore();
+	try {
+		const res = await api(folderListURL(page.folderId, page.cursor));
+		if (page.generation !== folderLoadGeneration) { return; }
+		if (!res.ok || !Array.isArray(res.data?.items)) {
+			showStatus(errorMessage(res.data), true);
+			return;
+		}
+		renderFolders(res.data.items, true);
+		page.cursor = res.data.next_cursor;
+	} catch {
+		if (page.generation === folderLoadGeneration) {
+			showStatus("Could not load more folders. Please try again.", true);
+		}
+	} finally {
+		page.loading = false;
+		if (page.generation === folderLoadGeneration) { updateFolderMore(); }
+	}
 }
 
 function openFolder(folder) {
@@ -365,13 +416,14 @@ function setCount(id, count) {
 	if (el) { el.textContent = String(count); }
 }
 
-function renderFolders(items) {
+function renderFolders(items, append = false) {
 	const el = document.getElementById("folder-list");
 	if (!el) { return; }
-	el.innerHTML = "";
-	setCount("folder-count", items.length);
+	if (!append) { el.innerHTML = ""; visibleFolderCount = 0; }
+	visibleFolderCount += items.length;
+	setCount("folder-count", visibleFolderCount);
 
-	if (!items.length) {
+	if (!items.length && !append) {
 		el.innerHTML = emptyState("folder-plus", "No folders yet", "Create a folder to keep your files organized.");
 		refreshIcons();
 		return;
@@ -1203,6 +1255,7 @@ async function initIndex() {
 }
 
 function bindIndex() {
+	document.getElementById("folder-more")?.addEventListener("click", loadMoreFolders);
 	const fileInput = document.getElementById("file-input");
 	const uploadBtn = document.getElementById("upload");
 	const newFolderBtn = document.getElementById("new-folder");

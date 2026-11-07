@@ -188,10 +188,14 @@ func (r *fakeRepo) FolderByID(_ context.Context, ownerID, id uuid.UUID) (Folder,
 	return f, nil
 }
 
-func (r *fakeRepo) ListFolders(_ context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error) {
+func (r *fakeRepo) ListFolders(_ context.Context, ownerID uuid.UUID, parentID *uuid.UUID, after *FolderCursor, limit int) ([]Folder, error) {
 	items := make([]Folder, 0)
 	for _, f := range r.folders {
 		if f.OwnerID != ownerID || f.DeletedAt != nil || !sameFolder(f.ParentID, parentID) {
+			continue
+		}
+		f.sortName = strings.ToLower(f.Name)
+		if after != nil && f.sortName <= after.Name {
 			continue
 		}
 		items = append(items, f)
@@ -203,6 +207,9 @@ func (r *fakeRepo) ListFolders(_ context.Context, ownerID uuid.UUID, parentID *u
 		}
 		return a < b
 	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
 	return items, nil
 }
 

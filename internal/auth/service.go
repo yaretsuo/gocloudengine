@@ -41,7 +41,6 @@ type Service struct {
 	tokens       TokenStore
 	tx           database.Transactor
 	issuer       *TokenIssuer
-	totpPeriod   time.Duration
 	refreshTTL   time.Duration
 	familyMaxAge time.Duration
 	now          func() time.Time
@@ -62,7 +61,6 @@ func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issu
 		tokens:       tokens,
 		tx:           tx,
 		issuer:       issuer,
-		totpPeriod:   defaultTOTPPeriod,
 		refreshTTL:   refreshTTL,
 		familyMaxAge: 30 * 24 * time.Hour,
 		now:          time.Now,
@@ -118,7 +116,7 @@ func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgen
 // validateTOTP checks a TOTP code against a user secret, using the service's
 // clock so tests stay deterministic.
 func (s *Service) validateTOTP(secret, code string) error {
-	v := NewTOTP(secret, s.totpPeriod)
+	v := NewTOTP(secret)
 	v.now = s.now
 	return v.Validate(code)
 }
@@ -174,7 +172,7 @@ func (s *Service) WithFamilyLifetime(age time.Duration) *Service {
 }
 
 func (s *Service) consumeOTP(ctx context.Context, store users.AuthStore, user users.User, code string) error {
-	v := NewTOTP(user.OTPSecret, s.totpPeriod)
+	v := NewTOTP(user.OTPSecret)
 	v.now = s.now
 	step, err := v.MatchedStep(code)
 	if err != nil {
@@ -241,7 +239,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string
 		if user.OTPSecretPending == "" || user.OTPPendingUntil == nil || !user.OTPPendingUntil.After(s.now()) {
 			return apperr.Validation("two-factor enrollment expired or has not been started")
 		}
-		v := NewTOTP(user.OTPSecretPending, s.totpPeriod)
+		v := NewTOTP(user.OTPSecretPending)
 		v.now = s.now
 		step, err := v.MatchedStep(code)
 		if err != nil {

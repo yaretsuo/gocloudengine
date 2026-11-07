@@ -13,9 +13,7 @@ import (
 )
 
 const (
-	// defaultTOTPPeriod is the validity window of a TOTP code. It matches the
-	// Google Authenticator default.
-	defaultTOTPPeriod    = 30 * time.Second
+	// The persisted account format matches the authenticator enrollment URL.
 	defaultTOTPPeriodSec = 30 // seconds; the pquerna library expects seconds here
 	defaultTOTPDigits    = 6
 	totpIssuer           = "gocloudengine"
@@ -28,24 +26,12 @@ var ErrInvalidTOTP = errors.New("invalid totp code")
 // verification use the same parameters, so clients never drift.
 type TOTP struct {
 	secret string
-	period time.Duration
-	digits int
 	now    func() time.Time
 }
 
-// NewTOTP binds a TOTP instance to a base32 secret. A non-positive period
-// falls back to the default validity window.
-func NewTOTP(secret string, period time.Duration) *TOTP {
-	if period <= 0 {
-		period = defaultTOTPPeriod
-	}
-	return &TOTP{
-		secret: secret,
-		period: period,
-		digits: defaultTOTPDigits,
-		now:    time.Now,
-	}
-}
+// NewTOTP uses the account format supported by enrollment and persisted replay
+// counters: SHA1, 30 seconds, 6 digits. These parameters cannot vary per caller.
+func NewTOTP(secret string) *TOTP { return &TOTP{secret: secret, now: time.Now} }
 
 func (t *TOTP) Now() time.Time { return t.now() }
 

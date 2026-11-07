@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +20,9 @@ type folderResponse struct {
 }
 
 type folderListResponse struct {
-	Items []folderResponse `json:"items"`
+	Items      []folderResponse `json:"items"`
+	NextCursor *string          `json:"next_cursor"`
+	HasMore    bool             `json:"has_more"`
 }
 
 type createFolderRequest struct {
@@ -66,18 +69,27 @@ func (h *Handler) ListFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limit := DefaultFolderPageSize
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, e := strconv.Atoi(raw)
+		if e != nil || n < 1 || n > MaxFolderPageSize {
+			httpx.WriteError(w, r, apperr.Validation("folder limit must be between 1 and 1000"))
+			return
+		}
+		limit = n
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 	defer cancel()
-	folders, err := h.svc.ListFolders(ctx, ownerID, parentID)
+	page, err := h.svc.ListFolders(ctx, ownerID, parentID, limit, r.URL.Query().Get("cursor"))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	items := make([]folderResponse, 0, len(folders))
-	for _, f := range folders {
+	items := make([]folderResponse, 0, len(page.Items))
+	for _, f := range page.Items {
 		items = append(items, newFolderResponse(f))
 	}
-	httpx.JSON(w, http.StatusOK, folderListResponse{Items: items})
+	httpx.JSON(w, http.StatusOK, folderListResponse{Items: items, NextCursor: folderNextCursor(page.NextCursor), HasMore: page.NextCursor != ""})
 }
 
 func (h *Handler) GetFolder(w http.ResponseWriter, r *http.Request) {
@@ -145,4 +157,11 @@ func newFolderResponse(f Folder) folderResponse {
 		Name:      f.Name,
 		CreatedAt: f.CreatedAt,
 	}
+}
+
+func folderNextCursor(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }

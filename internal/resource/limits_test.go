@@ -153,3 +153,27 @@ func TestUnavailableInodeStatisticsDoNotPretendExhaustion(t *testing.T) {
 	defer release()
 	require.NoError(t, b.CheckWrite())
 }
+
+// B3 already guards staging + disk reserves by subtraction. Exercise the exact
+// int64 boundary to preserve that protection while B5 bounds upload size.
+func TestReservationArithmeticAtInt64Boundary(t *testing.T) {
+	limits := Defaults()
+	limits.Uploads = 2
+	limits.UploadsPerUser = 2
+	limits.StagingBytes = 2 << 40
+	limits.MinFreeBytes = math.MaxInt64 - limits.StagingBytes
+	require.NoError(t, limits.Validate(1<<40))
+	budget, err := NewUploadBudget(limits, 1<<40, func() (Capacity, error) { return Capacity{Bytes: math.MaxInt64, InodesKnown: false}, nil })
+	require.NoError(t, err)
+	one, err := budget.Acquire(t.Context(), "owner")
+	require.NoError(t, err)
+	defer one()
+	two, err := budget.Acquire(t.Context(), "owner")
+	require.NoError(t, err)
+	defer two()
+	active, bytes := budget.Snapshot()
+	require.Equal(t, 2, active)
+	require.EqualValues(t, 2<<40, bytes)
+	limits.MinFreeBytes++
+	require.Error(t, limits.Validate(1<<40))
+}

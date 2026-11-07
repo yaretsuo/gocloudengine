@@ -35,7 +35,7 @@ func TestOTPEnrollmentIsTwoPhaseAndSessionBound(t *testing.T) {
 	setup := decodeJSON[auth.TOTPSetup](t, body)
 	require.NotEmpty(t, setup.Secret)
 
-	v := auth.NewTOTP(setup.Secret, 30*time.Second)
+	v := auth.NewTOTP(setup.Secret)
 	code, err := v.GenerateCode()
 	require.NoError(t, err)
 	wrongCode := "000000"

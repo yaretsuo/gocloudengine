@@ -47,3 +47,16 @@ func TestPolicyEnvironmentIsOptInAndValidated(t *testing.T) {
 	_, err = LoadPolicyFromEnv()
 	require.Error(t, err)
 }
+
+func TestSupportedUploadSizeBoundaries(t *testing.T) {
+	for _, n := range []int64{1, 1 << 30, MaxSupportedUploadBytes, 0, -1, MaxSupportedUploadBytes + 1, math.MaxInt64 - multipartSlack, math.MaxInt64} {
+		p := testPolicy()
+		p.MaxUploadBytes = n
+		_, err := p.Budgets()
+		if n > 0 && n <= MaxSupportedUploadBytes {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
+	}
+}

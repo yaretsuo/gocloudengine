@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -208,11 +207,10 @@ func (c Config) validate() error {
 	if c.TrustProxy && len(c.TrustedProxies) == 0 {
 		return fmt.Errorf("TRUST_PROXY requires an explicit TRUSTED_PROXY_CIDRS allowlist")
 	}
+	if err := validatePublicURL(c.PublicURL, c.Production); err != nil {
+		return err
+	}
 	if c.Production {
-		u, err := url.Parse(c.PublicURL)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-			return fmt.Errorf("production PUBLIC_BASE_URL must be an absolute HTTPS URL")
-		}
 		if !c.TrustProxy || len(c.TrustedProxies) == 0 {
 			return fmt.Errorf("production requires explicitly trusted TLS proxies")
 		}
@@ -263,17 +261,17 @@ func (c Config) validate() error {
 	if c.StorageRoot == "" {
 		return fmt.Errorf("STORAGE_ROOT must not be empty")
 	}
-	if c.MaxUploadBytes <= 0 {
-		return fmt.Errorf("MAX_UPLOAD_BYTES must be positive")
+	if c.MaxUploadBytes <= 0 || c.MaxUploadBytes > upload.MaxSupportedUploadBytes {
+		return fmt.Errorf("MAX_UPLOAD_BYTES must be between 1 byte and 1 TiB")
 	}
 	if c.DefaultQuota <= 0 {
 		return fmt.Errorf("DEFAULT_QUOTA_BYTES must be positive")
 	}
-	if c.AccessTokenTTL <= 0 || c.RefreshTokenTTL <= 0 {
-		return fmt.Errorf("token TTLs must be positive")
+	if c.AccessTokenTTL < time.Second || c.AccessTokenTTL > 24*time.Hour || c.RefreshTokenTTL < time.Second || c.RefreshTokenTTL > 365*24*time.Hour {
+		return fmt.Errorf("ACCESS_TOKEN_TTL must be 1s..24h and REFRESH_TOKEN_TTL 1s..8760h")
 	}
-	if c.RefreshFamilyMaxAge <= 0 || c.RefreshFamilyMaxAge > 365*24*time.Hour {
-		return fmt.Errorf("REFRESH_FAMILY_MAX_AGE must be positive and at most 365 days")
+	if c.RefreshFamilyMaxAge < time.Second || c.RefreshFamilyMaxAge > 365*24*time.Hour {
+		return fmt.Errorf("REFRESH_FAMILY_MAX_AGE must be between 1s and 365 days")
 	}
 	if c.TrashRetention <= 0 || c.JanitorInterval <= 0 || c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("retention, janitor and shutdown durations must be positive")

@@ -53,15 +53,16 @@ func NewRateLimiter(limit rate.Limit, burst int) *RateLimiter {
 
 // Allow reports whether key may perform another request now.
 func (l *RateLimiter) Allow(key string) bool {
-	now := l.now()
-
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := l.now()
 
 	l.sweepLocked(now)
 
 	v, ok := l.visitors[key]
 	if !ok {
+		// Keep existing buckets/rate history; fail closed for new keys until
+		// a scheduled sweep reclaims idle entries. Memory remains bounded.
 		if len(l.visitors) >= rateLimitMaxKeys {
 			return false
 		}
@@ -73,12 +74,15 @@ func (l *RateLimiter) Allow(key string) bool {
 }
 
 func (l *RateLimiter) sweepLocked(now time.Time) {
-	if now.Sub(l.lastCleanup) < rateLimitSweep && len(l.visitors) < rateLimitMaxKeys {
+	// Capacity never bypasses the cadence: at most one O(capacity) pass per
+	// minute, including rejected new keys. No worker or shutdown hook is needed.
+	if now.Sub(l.lastCleanup) < rateLimitSweep {
 		return
 	}
 	l.lastCleanup = now
 	for key, v := range l.visitors {
-		if now.Sub(v.lastSeen) > rateLimitIdleTTL {
+		// Dropping a partially depleted slow bucket would mint an early burst.
+		if now.Sub(v.lastSeen) > rateLimitIdleTTL && v.limiter.TokensAt(now) >= float64(l.burst) {
 			delete(l.visitors, key)
 		}
 	}

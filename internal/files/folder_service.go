@@ -50,24 +50,42 @@ func (s *Service) CreateFolder(ctx context.Context, ownerID uuid.UUID, name stri
 	return folder, nil
 }
 
-func (s *Service) ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error) {
+// ListFolders uses the existing case-insensitive sibling uniqueness as a
+// deterministic key. Pages are live keyset reads, not a database snapshot.
+func (s *Service) ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID, limit int, rawCursor string) (FolderPage, error) {
+	if limit == 0 {
+		limit = DefaultFolderPageSize
+	}
+	if limit < 1 || limit > MaxFolderPageSize {
+		return FolderPage{}, apperr.Validation("folder limit must be between 1 and 1000")
+	}
+	var after *FolderCursor
+	if rawCursor != "" {
+		c, err := decodeFolderCursor(rawCursor, ownerID, parentID)
+		if err != nil {
+			return FolderPage{}, err
+		}
+		after = &c
+	}
 	if parentID != nil {
 		owned, err := s.repo.FolderOwned(ctx, ownerID, *parentID)
 		if err != nil {
-			return nil, err
+			return FolderPage{}, err
 		}
 		if !owned {
-			return nil, apperr.NotFound("parent folder not found")
+			return FolderPage{}, apperr.NotFound("parent folder not found")
 		}
 	}
-	folders, err := s.repo.ListFolders(ctx, ownerID, parentID)
+	folders, err := s.repo.ListFolders(ctx, ownerID, parentID, after, limit+1)
 	if err != nil {
-		return nil, err
+		return FolderPage{}, err
 	}
-	if len(folders) > MaxFolderChildren {
-		return nil, apperr.Conflict("folder has too many child folders to list; move or delete some")
+	next := ""
+	if len(folders) > limit {
+		next = encodeFolderCursor(FolderCursor{Version: 1, OwnerID: ownerID, ParentID: parentID, Name: folders[limit-1].sortName})
+		folders = folders[:limit]
 	}
-	return folders, nil
+	return FolderPage{Items: folders, NextCursor: next}, nil
 }
 
 func (s *Service) GetFolder(ctx context.Context, ownerID, id uuid.UUID) (Folder, error) {

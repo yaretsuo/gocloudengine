@@ -89,14 +89,14 @@ Registration is intentionally CLI-only. With the Compose stack running, use the 
 toolchain (it connects to the loopback-published database):
 
 ```bash
-go run ./cmd/app user create --email you@example.com --password 'change-me'
+read -r -s -p 'Password: ' gce_password
+printf '\n'
+printf '%s\n' "$gce_password" | go run ./cmd/app user create --email you@example.com --password-stdin
+unset gce_password
 ```
 
-Prefer not to leave the password in shell history?
-
-```bash
-printf '%s' 'change-me' | go run ./cmd/app user create --email you@example.com --password-stdin
-```
+The example reads the password without echoing it and sends it through stdin;
+the password itself is absent from shell history and command-line arguments.
 
 Sign in at **http://localhost:8080**. 🎉
 
@@ -106,7 +106,10 @@ Sign in at **http://localhost:8080**. 🎉
 ```bash
 docker compose up -d db
 go run ./cmd/app migrate up
-go run ./cmd/app user create --email you@example.com --password 'change-me'
+read -r -s -p 'Password: ' gce_password
+printf '\n'
+printf '%s\n' "$gce_password" | go run ./cmd/app user create --email you@example.com --password-stdin
+unset gce_password
 go run ./cmd/app serve
 ```
 
@@ -135,9 +138,9 @@ The most important ones:
 | `APP_ADDR` | `:8080` | HTTP listen address |
 | `DATABASE_URL` | — | PostgreSQL connection string (required) |
 | `JWT_SECRET` | — | HS256 signing key, **32+ bytes** (required) |
-| `PUBLIC_BASE_URL` | `http://localhost:8080` | Base URL used to build share links |
+| `PUBLIC_BASE_URL` | `http://localhost:8080` | Absolute HTTP(S) base URL for share links; HTTPS in production; no credentials/query/fragment |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
-| `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of a single upload |
+| `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of a single upload: 1 byte..1 TiB; staging budget must cover it |
 | `UPLOAD_ROLLOUT_ENABLED` | `false` | Activate journaled uploads and reconciler after the rollout gate |
 | `UPLOAD_JOURNAL_MAX_BYTES` | `0` | Operator-measured journal admission threshold; required when enabling |
 | `DEFAULT_QUOTA_BYTES` | `5368709120` | Default per-user quota |

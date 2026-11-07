@@ -13,6 +13,10 @@ import (
 
 const multipartSlack int64 = 4 << 20
 
+// MaxSupportedUploadBytes bounds operator configuration, body-size arithmetic
+// and reservation charges. Default remains 1 GiB; large uploads need staging.
+const MaxSupportedUploadBytes int64 = 1 << 40 // 1 TiB
+
 type Policy struct {
 	MaxUploadBytes    int64
 	MinBytesPerSecond int64
@@ -53,8 +57,8 @@ func durationSum(parts ...time.Duration) (time.Duration, error) {
 
 func (p Policy) Budgets() (Budgets, error) {
 	var b Budgets
-	if p.MaxUploadBytes > math.MaxInt64-multipartSlack {
-		return b, fmt.Errorf("upload size exceeds body-limit capacity")
+	if p.MaxUploadBytes > MaxSupportedUploadBytes {
+		return b, fmt.Errorf("MAX_UPLOAD_BYTES must be at most 1 TiB")
 	}
 	for _, d := range []time.Duration{p.IdleTimeout, p.PublishMargin, p.FinalizeMargin, p.SafetyMargin, p.AdmissionTimeout, p.ResolutionTimeout} {
 		if d <= 0 {

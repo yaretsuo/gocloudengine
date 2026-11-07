@@ -29,7 +29,7 @@ type Repository interface {
 
 	CreateFolder(ctx context.Context, f Folder) (Folder, error)
 	FolderByID(ctx context.Context, ownerID, id uuid.UUID) (Folder, error)
-	ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error)
+	ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID, after *FolderCursor, limit int) ([]Folder, error)
 	RenameFolder(ctx context.Context, ownerID, id uuid.UUID, name string) (Folder, error)
 	MoveFolder(ctx context.Context, ownerID, id uuid.UUID, parentID *uuid.UUID) (Folder, error)
 	IsFolderDescendant(ctx context.Context, ownerID, ancestorID, candidateID uuid.UUID) (bool, error)
@@ -46,12 +46,7 @@ type Repository interface {
 
 const (
 	fileColumns   = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at`
-	folderColumns = `id, owner_id, parent_id, name, created_at, deleted_at`
-
-	// MaxFolderChildren bounds a single folder listing. One extra row is fetched
-	// so the service can tell "exactly at the cap" from "over the cap".
-	MaxFolderChildren = 1000
-	folderListLimit   = MaxFolderChildren + 1
+	folderColumns = `id, owner_id, parent_id, name, created_at, deleted_at, lower(name)`
 )
 
 type PostgresRepository struct {
@@ -255,15 +250,28 @@ func (r *PostgresRepository) FolderByID(ctx context.Context, ownerID, id uuid.UU
 	return scanFolder(r.db.QueryRowContext(ctx, query, ownerID, id))
 }
 
-func (r *PostgresRepository) ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID) ([]Folder, error) {
+func (r *PostgresRepository) ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID, after *FolderCursor, limit int) ([]Folder, error) {
+	// Match the existing partial unique index exactly. lower(name) is unique
+	// within this owner/parent scope, so it is a deterministic key on its own.
 	query := `SELECT ` + folderColumns + ` FROM folders
-		WHERE owner_id = $1
-		  AND deleted_at IS NULL
-		  AND parent_id IS NOT DISTINCT FROM $2
-		ORDER BY lower(name), id
-		LIMIT $3`
+ WHERE owner_id=$1 AND deleted_at IS NULL
+ AND COALESCE(parent_id,'00000000-0000-0000-0000-000000000000'::uuid)=$2`
+	scope := uuid.Nil
+	if parentID != nil {
+		scope = *parentID
+		query += ` AND parent_id=$2`
+	} else {
+		query += ` AND parent_id IS NULL`
+	}
+	args := []any{ownerID, scope}
+	if after != nil {
+		args = append(args, after.Name)
+		query += ` AND lower(name)>$3`
+	}
+	args = append(args, limit)
+	query += fmt.Sprintf(` ORDER BY lower(name) LIMIT $%d`, len(args))
 
-	rows, err := r.db.QueryContext(ctx, query, ownerID, nullUUID(parentID), folderListLimit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list folders: %w", err)
 	}
@@ -409,7 +417,7 @@ func scanFolder(row rowScanner) (Folder, error) {
 		parentID  uuid.NullUUID
 		deletedAt sql.NullTime
 	)
-	err := row.Scan(&f.ID, &f.OwnerID, &parentID, &f.Name, &f.CreatedAt, &deletedAt)
+	err := row.Scan(&f.ID, &f.OwnerID, &parentID, &f.Name, &f.CreatedAt, &deletedAt, &f.sortName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Folder{}, apperr.NotFound("folder not found")
 	}
