@@ -45,9 +45,14 @@
 					</div>
 				</label>
 
+				<label class="field">
+					<span class="field-label">Current authenticator code (required to replace or disable 2FA)</span>
+					<input class="input" id="current-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}">
+				</label>
 				<div id="setup-error" class="alert alert-error" hidden></div>
 
 				<button class="btn btn-primary btn-block" type="submit">Start enrollment</button>
+				<button class="btn btn-secondary btn-block" id="disable-otp" type="button">Disable existing 2FA</button>
 				<p class="auth-alt">Already enrolled? <a href="/">Back to files</a></p>
 			</form>
 
@@ -85,7 +90,7 @@
 					</form>
 
 					<div id="setup-success" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300" hidden>
-						Two-factor authentication is now enabled.
+						Two-factor authentication is now enabled. All sessions were signed out. Wait for a new authenticator code, then sign in again. <a href="/login">Sign in</a>
 					</div>
 
 					<a href="/" class="btn btn-secondary btn-block">Back to files</a>
@@ -95,6 +100,7 @@
 	</main>
 
 	<script src="/static/vendor/lucide.min.js"></script>
+	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
 </body>
 </html>

@@ -1,8 +1,7 @@
 // gocloudengine web UI: vanilla JS, talks to the JSON API with the Bearer
 // access token kept in localStorage.
 
-const TOKEN_KEY = "access_token";
-const REFRESH_KEY = "refresh_token";
+const session = CloudSession.create();
 const THEME_KEY = "theme";
 
 let currentFolderId = null; // null = root
@@ -22,16 +21,13 @@ let pdfRenderId = 0;
 let pdfPageNumber = 1;
 let pdfScale = 1;
 
-function getToken() { return localStorage.getItem(TOKEN_KEY); }
-function getRefreshToken() { return localStorage.getItem(REFRESH_KEY); }
-function setSession(accessToken, refreshToken) {
-	localStorage.setItem(TOKEN_KEY, accessToken);
-	localStorage.setItem(REFRESH_KEY, refreshToken);
-}
-function clearSession() {
-	localStorage.removeItem(TOKEN_KEY);
-	localStorage.removeItem(REFRESH_KEY);
-}
+function getToken() { const value = session.read(); return value ? value.access : null; }
+let observedEpoch = session.read()?.epoch;
+window.addEventListener("storage", (event) => {
+	if (event.key !== "gce.session.epoch") { return; }
+	const current = session.read();
+	if (observedEpoch && current?.epoch !== observedEpoch) { location.href = "/login"; }
+});
 
 /* ---------------- theme & icons ---------------- */
 
@@ -78,62 +74,19 @@ function closeSidebar() { setSidebarOpen(false); }
 
 /* ---------------- authenticated requests ---------------- */
 
-// One in-flight silent refresh shared by every request that receives a 401 at
-// the same time. Without this, concurrent refreshes would rotate the refresh
-// token several times and the backend would revoke the whole token family.
-let refreshPromise = null;
-
-// Public auth endpoints never carry a bearer token and never trigger a silent
-// refresh (a 401 there means bad credentials, not an expired access token).
-const PUBLIC_AUTH_PATHS = new Set([
-	"/api/v1/auth/login",
-	"/api/v1/auth/refresh",
-	"/api/v1/auth/logout",
-]);
-
+const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"]);
 function redirectToLogin() {
-	clearSession();
-	if (window.location.pathname !== "/login") {
-		window.location.href = "/login";
-	}
-}
-
-async function requestNewTokens() {
-	const refreshToken = getRefreshToken();
-	if (!refreshToken) { throw new Error("No refresh token"); }
-
-	// Use the raw fetch here: fetchWithAuth must never call itself.
-	const res = await fetch("/api/v1/auth/refresh", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ refresh_token: refreshToken }),
-	});
-	if (!res.ok) { throw new Error("Refresh failed"); }
-
-	let data = null;
-	try { data = await res.json(); } catch { /* invalid body */ }
-	if (!data || !data.access_token || !data.refresh_token) {
-		throw new Error("Invalid refresh response");
-	}
-
-	setSession(data.access_token, data.refresh_token);
-	return data.access_token;
-}
-
-function refreshAccessToken() {
-	if (!refreshPromise) {
-		refreshPromise = requestNewTokens().finally(() => { refreshPromise = null; });
-	}
-	return refreshPromise;
+	if (window.location.pathname !== "/login") { window.location.href = "/login"; }
 }
 
 async function fetchWithAuth(input, init = {}) {
 	const request = new Request(input, init);
 	const path = new URL(request.url, window.location.origin).pathname;
 	const isPublicAuth = PUBLIC_AUTH_PATHS.has(path);
+	const originalSession = session.read();
 
 	if (!isPublicAuth) {
-		const token = getToken();
+		const token = originalSession?.access;
 		if (token) { request.headers.set("Authorization", `Bearer ${token}`); }
 	}
 
@@ -147,7 +100,9 @@ async function fetchWithAuth(input, init = {}) {
 
 	let token;
 	try {
-		token = await refreshAccessToken();
+		const updated = await session.refresh(originalSession);
+		if (session.read()?.epoch !== originalSession?.epoch) { return response; }
+		token = updated.access;
 	} catch {
 		redirectToLogin();
 		return response;
@@ -227,12 +182,11 @@ async function handleLogin(e) {
 	const totpField = document.getElementById("totp");
 	const totp = totpField ? totpField.value.trim() : "";
 
-	const res = await api("/api/v1/auth/login", {
-		method: "POST",
-		body: JSON.stringify({ email, password, totp_code: totp }),
-	});
+	let res;
+	try { res = await session.login({ email, password, totp_code: totp }); } catch {
+		errorEl.textContent = "Sign in could not complete. Please try again."; errorEl.hidden = false; return;
+	}
 	if (res.ok) {
-		setSession(res.data.access_token, res.data.refresh_token);
 		location.href = "/";
 		return;
 	}
@@ -279,7 +233,7 @@ async function handleSetup(e) {
 
 	const res = await api("/api/v1/auth/otp/setup", {
 		method: "POST",
-		body: JSON.stringify({ password }),
+		body: JSON.stringify({ password, totp_code: document.getElementById("current-totp").value.trim() }),
 	});
 	if (!res.ok) {
 		errorEl.textContent = errorMessage(res.data) || "Two-factor setup failed";
@@ -320,6 +274,8 @@ async function handleSetupConfirm(e) {
 		body: JSON.stringify({ code }),
 	});
 	if (res.ok) {
+		await session.logout();
+		document.getElementById("setup-confirm").hidden = true;
 		document.getElementById("setup-success").hidden = false;
 	} else {
 		errorEl.textContent = errorMessage(res.data) || "Two-factor confirmation failed";
@@ -1305,9 +1261,7 @@ function bindIndex() {
 	}
 
 	signOutBtn.addEventListener("click", async () => {
-		const refresh = getRefreshToken();
-		if (refresh) { try { await api("/api/v1/auth/logout", { method: "POST", body: JSON.stringify({ refresh_token: refresh }) }); } catch { /* ignore */ } }
-		clearSession();
+		await session.logout();
 		location.href = "/login";
 	});
 
@@ -1383,7 +1337,18 @@ function bindIndex() {
 
 /* ---------------- bootstrap ---------------- */
 
+async function handleDisableOTP() {
+	const errorEl = document.getElementById("setup-error");
+	const res = await api("/api/v1/auth/otp/disable", { method: "POST", body: JSON.stringify({
+		password: document.getElementById("password").value,
+		totp_code: document.getElementById("current-totp").value.trim(),
+	}) });
+	if (res.ok) { await session.logout(); location.href = "/login"; return; }
+	errorEl.textContent = errorMessage(res.data); errorEl.hidden = false;
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
+	document.getElementById("disable-otp")?.addEventListener("click", handleDisableOTP);
 	initTheme();
 	refreshIcons();
 

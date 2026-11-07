@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
@@ -46,8 +45,7 @@ func BenchmarkProductionHTTPUpload(b *testing.B) {
 		pipeline, err = upload.NewPipeline(j, j, blobs, p)
 		return pipeline, err
 	}, false)
-	token, _, err := auth.NewTokenIssuer(testJWTSecret, testTokenTTL).Issue(s.owner)
-	require.NoError(b, err)
+	token := fixtureAccessToken(b, s.db, s.owner)
 	b.SetBytes(size)
 	b.ResetTimer()
 	for range b.N {

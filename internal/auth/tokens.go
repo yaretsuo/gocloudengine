@@ -11,6 +11,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/yaretsuo/gocloudengine/internal/database"
 )
 
 var ErrInvalidToken = errors.New("invalid access token")
@@ -23,16 +24,26 @@ const (
 
 type accessClaims struct {
 	jwt.RegisteredClaims
-	Type string `json:"typ"`
+	Type            string `json:"typ"`
+	SecurityVersion int64  `json:"sv"`
+	MFA             bool   `json:"mfa"`
+	FamilyID        string `json:"sid,omitempty"`
 }
 
 // TokenIssuer signs and verifies short-lived HS256 access tokens.
 type TokenIssuer struct {
-	secret   []byte
-	ttl      time.Duration
-	issuer   string
-	audience string
-	now      func() time.Time
+	secret    []byte
+	ttl       time.Duration
+	issuer    string
+	audience  string
+	now       func() time.Time
+	sessionDB database.Querier
+}
+
+func (i *TokenIssuer) WithSessionValidation(db database.Querier) *TokenIssuer {
+	clone := *i
+	clone.sessionDB = db
+	return &clone
 }
 
 func NewTokenIssuer(secret string, ttl time.Duration) *TokenIssuer {
@@ -47,9 +58,17 @@ func NewTokenIssuer(secret string, ttl time.Duration) *TokenIssuer {
 
 func (i *TokenIssuer) TTL() time.Duration { return i.ttl }
 
+// Issue is for signature tests; production authorization requires a session
+// family from Login/Refresh and rejects these unbound tokens.
 func (i *TokenIssuer) Issue(userID uuid.UUID) (string, time.Time, error) {
+	return i.issueSession(userID, 1, false, uuid.Nil, time.Time{})
+}
+func (i *TokenIssuer) issueSession(userID uuid.UUID, version int64, mfa bool, family uuid.UUID, cap time.Time) (string, time.Time, error) {
 	now := i.now()
 	expiresAt := now.Add(i.ttl)
+	if !cap.IsZero() && cap.Before(expiresAt) {
+		expiresAt = cap
+	}
 	claims := accessClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID.String(),
@@ -59,7 +78,11 @@ func (i *TokenIssuer) Issue(userID uuid.UUID) (string, time.Time, error) {
 			IssuedAt:  jwt.NewNumericDate(now),
 			ID:        uuid.NewString(),
 		},
-		Type: "access",
+		Type:            "access",
+		SecurityVersion: version, MFA: mfa,
+	}
+	if family != uuid.Nil {
+		claims.FamilyID = family.String()
 	}
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.secret)
 	if err != nil {
@@ -69,6 +92,11 @@ func (i *TokenIssuer) Issue(userID uuid.UUID) (string, time.Time, error) {
 }
 
 func (i *TokenIssuer) Verify(raw string) (uuid.UUID, error) {
+	id, _, err := i.parse(raw)
+	return id, err
+}
+
+func (i *TokenIssuer) parse(raw string) (uuid.UUID, accessClaims, error) {
 	var claims accessClaims
 	token, err := jwt.ParseWithClaims(raw, &claims,
 		func(*jwt.Token) (any, error) { return i.secret, nil },
@@ -80,13 +108,13 @@ func (i *TokenIssuer) Verify(raw string) (uuid.UUID, error) {
 		jwt.WithTimeFunc(i.now),
 	)
 	if err != nil || !token.Valid || claims.Type != "access" {
-		return uuid.Nil, ErrInvalidToken
+		return uuid.Nil, claims, ErrInvalidToken
 	}
 	id, err := uuid.Parse(claims.Subject)
 	if err != nil {
-		return uuid.Nil, ErrInvalidToken
+		return uuid.Nil, claims, ErrInvalidToken
 	}
-	return id, nil
+	return id, claims, nil
 }
 
 // VerifyAccess implements httpx.AccessVerifier.
@@ -94,7 +122,34 @@ func (i *TokenIssuer) VerifyAccess(ctx context.Context, raw string) (uuid.UUID, 
 	if err := ctx.Err(); err != nil {
 		return uuid.Nil, err
 	}
-	return i.Verify(raw)
+	id, claims, err := i.parse(raw)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if i.sessionDB != nil {
+		if claims.FamilyID == "" {
+			return uuid.Nil, ErrInvalidToken
+		}
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		var version int64
+		var factor, live bool
+		if claims.FamilyID != "" {
+			if _, err := uuid.Parse(claims.FamilyID); err != nil {
+				return uuid.Nil, ErrInvalidToken
+			}
+		}
+		err = i.sessionDB.QueryRowContext(ctx, `SELECT security_version,COALESCE(otp_secret,'')<>'',
+		 EXISTS(SELECT 1 FROM refresh_tokens WHERE user_id=users.id AND family_id=$2::uuid AND security_version=users.security_version AND mfa=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND family_expires_at>clock_timestamp())
+		 FROM users WHERE id=$1`, id, claims.FamilyID, claims.MFA).Scan(&version, &factor, &live)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if claims.SecurityVersion != version || (factor && !claims.MFA) || !live {
+			return uuid.Nil, ErrInvalidToken
+		}
+	}
+	return id, nil
 }
 
 // GenerateRefreshToken returns the raw token for the client and the SHA-256

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
@@ -102,8 +101,7 @@ func TestProductionHTTPCrashRestart(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("child HTTP startup missing")
 			}
-			token, _, err := auth.NewTokenIssuer(testJWTSecret, testTokenTTL).Issue(s.owner)
-			require.NoError(t, err)
+			token := fixtureAccessToken(t, s.db, s.owner)
 			buf, ct := multipartUpload(t, "crash.txt", []byte("payload"), 0)
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/v1/files", buf)
 			require.NoError(t, err)

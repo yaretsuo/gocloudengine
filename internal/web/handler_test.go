@@ -18,6 +18,7 @@ import (
 )
 
 type fakeUserStore struct {
+	users.AuthStore
 	byEmail map[string]users.User
 }
 
@@ -55,6 +56,7 @@ func (fakeTokenStore) ByHashForUpdate(context.Context, []byte) (auth.RefreshToke
 }
 func (fakeTokenStore) Revoke(context.Context, uuid.UUID, time.Time) error       { return nil }
 func (fakeTokenStore) RevokeFamily(context.Context, uuid.UUID, time.Time) error { return nil }
+func (fakeTokenStore) RevokeUser(context.Context, uuid.UUID, time.Time) error   { return nil }
 func (fakeTokenStore) DeleteExpired(context.Context, time.Time) (int64, error)  { return 0, nil }
 
 type fakeTransactor struct{}

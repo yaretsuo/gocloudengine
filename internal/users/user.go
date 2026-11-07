@@ -21,6 +21,9 @@ type User struct {
 	// OTPSecretPending is a candidate secret written by the enrollment flow. It
 	// becomes active only after the user proves possession of it via ConfirmTOTP.
 	OTPSecretPending string
+	SecurityVersion  int64
+	OTPLastStep      *int64
+	OTPPendingUntil  *time.Time
 }
 
 // Profile is a read model for GET /me.

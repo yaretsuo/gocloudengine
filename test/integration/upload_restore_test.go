@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
-	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
@@ -68,8 +67,7 @@ func TestUploadPairedBackupRestoreRehearsal(t *testing.T) {
 	legacy, err := files.NewPostgresRepository(s.db).CreateFile(t.Context(), files.File{OwnerID: s.owner, Name: "legacy", Size: 7, MIME: "text/plain", SHA256: sum[:], StorageKey: legacyKey})
 	require.NoError(t, err)
 	h := newDBHarness(t, s.db, s.blobs, nil, false)
-	token, _, err := auth.NewTokenIssuer(testJWTSecret, testTokenTTL).Issue(s.owner)
-	require.NoError(t, err)
+	token := fixtureAccessToken(t, s.db, s.owner)
 	requireDownloadAndShare(t, h, committed.FileID, token, payload)
 	requireDownloadAndShare(t, h, legacy.ID, token, payload)
 	h.server.Close() // quiescent writers, handlers, and no workers in fixture
@@ -131,13 +129,13 @@ func TestUploadMigrationDownUpOnDisposableSchema(t *testing.T) {
 	require.NoError(t, database.Down(t.Context(), s.db))
 	v, dirty, err := database.Version(t.Context(), s.db)
 	require.NoError(t, err)
-	require.Equal(t, uint(9), v)
+	require.Equal(t, uint(10), v)
 	require.False(t, dirty)
 	require.Error(t, upload.CheckReady(t.Context(), s.db))
 	require.NoError(t, database.Down(t.Context(), s.db))
 	v, _, err = database.Version(t.Context(), s.db)
 	require.NoError(t, err)
-	require.Equal(t, uint(8), v)
+	require.Equal(t, uint(9), v)
 	require.NoError(t, database.Down(t.Context(), s.db))
 	require.NoError(t, database.Up(t.Context(), s.db))
 	require.NoError(t, upload.CheckReady(context.Background(), s.db))

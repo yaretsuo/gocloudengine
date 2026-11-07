@@ -82,6 +82,57 @@ func (f *fakeUserStore) ActivateOTPSecret(_ context.Context, id uuid.UUID, pendi
 	return nil
 }
 
+func (f *fakeUserStore) WithAuthTx(database.Querier) users.AuthStore { return f }
+func (f *fakeUserStore) LockByID(ctx context.Context, id uuid.UUID) (users.User, error) {
+	return f.ByID(ctx, id)
+}
+func (f *fakeUserStore) ConsumeOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
+	u, e := f.ByID(ctx, id)
+	if e != nil {
+		return e
+	}
+	if u.OTPSecret != secret || (u.OTPLastStep != nil && step <= *u.OTPLastStep) {
+		return apperr.New(401, "invalid_otp", "invalid or already used otp code")
+	}
+	u.OTPLastStep = &step
+	f.save(u)
+	return nil
+}
+func (f *fakeUserStore) StageOTP(ctx context.Context, id uuid.UUID, secret string, until time.Time) error {
+	u, e := f.ByID(ctx, id)
+	if e != nil {
+		return e
+	}
+	u.OTPSecretPending = secret
+	u.OTPPendingUntil = &until
+	f.save(u)
+	return nil
+}
+func (f *fakeUserStore) ActivateOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
+	if err := f.ActivateOTPSecret(ctx, id, secret); err != nil {
+		return err
+	}
+	u, _ := f.ByID(ctx, id)
+	u.SecurityVersion++
+	u.OTPLastStep = &step
+	u.OTPPendingUntil = nil
+	f.save(u)
+	return nil
+}
+func (f *fakeUserStore) DisableOTP(ctx context.Context, id uuid.UUID) error {
+	u, e := f.ByID(ctx, id)
+	if e != nil {
+		return e
+	}
+	u.SecurityVersion++
+	u.OTPSecret = ""
+	u.OTPSecretPending = ""
+	u.OTPLastStep = nil
+	u.OTPPendingUntil = nil
+	f.save(u)
+	return nil
+}
+
 type fakeTokenStore struct {
 	tokens map[uuid.UUID]*RefreshToken
 }
@@ -123,6 +174,15 @@ func (s *fakeTokenStore) RevokeFamily(_ context.Context, familyID uuid.UUID, at 
 	return nil
 }
 
+func (s *fakeTokenStore) RevokeUser(_ context.Context, id uuid.UUID, at time.Time) error {
+	for _, t := range s.tokens {
+		if t.UserID == id && t.RevokedAt == nil {
+			t.RevokedAt = &at
+		}
+	}
+	return nil
+}
+
 func (s *fakeTokenStore) DeleteExpired(context.Context, time.Time) (int64, error) { return 0, nil }
 
 type fakeTransactor struct{ calls int }
@@ -145,11 +205,12 @@ func newTestService(t *testing.T) (*Service, *fakeTokenStore, *clock, users.User
 	require.NoError(t, err)
 
 	user := users.User{
-		ID:           uuid.New(),
-		Email:        "alice@example.com",
-		PasswordHash: hash,
-		QuotaBytes:   1 << 30,
-		CreatedAt:    time.Now(),
+		ID:              uuid.New(),
+		Email:           "alice@example.com",
+		PasswordHash:    hash,
+		QuotaBytes:      1 << 30,
+		CreatedAt:       time.Now(),
+		SecurityVersion: 1,
 	}
 	userStore := &fakeUserStore{
 		byEmail: map[string]users.User{user.Email: user},
@@ -379,60 +440,50 @@ func TestSetupTOTPDoesNotReplaceActiveSecretBeforeConfirmation(t *testing.T) {
 	user.OTPSecret = oldSecret
 	store := svc.users.(*fakeUserStore)
 	store.save(user)
-
-	setup, err := svc.SetupTOTP(ctx, user.ID, testPassword)
+	_, err := svc.SetupTOTP(ctx, user.ID, testPassword)
+	requireStatus(t, err, 401)
+	setup, err := svc.SetupTOTP(ctx, user.ID, testPassword, totpCode(t, oldSecret, c))
 	require.NoError(t, err)
-	require.NotEqual(t, oldSecret, setup.Secret)
-
-	stored, err := svc.users.ByID(ctx, user.ID)
+	stored, err := store.ByID(ctx, user.ID)
 	require.NoError(t, err)
-	require.Equal(t, oldSecret, stored.OTPSecret, "active factor must not change during setup")
-	require.Equal(t, setup.Secret, stored.OTPSecretPending)
-
-	oldCode := totpCode(t, oldSecret, c)
-	newCode := totpCode(t, setup.Secret, c)
-
-	// The pending secret is not accepted at login yet.
-	_, err = svc.Login(ctx, user.Email, testPassword, newCode, "")
-	requireStatus(t, err, http.StatusUnauthorized)
-
-	// The current active factor still works.
-	_, err = svc.Login(ctx, user.Email, testPassword, oldCode, "")
+	require.Equal(t, oldSecret, stored.OTPSecret)
+	c.Advance(30 * time.Second)
+	_, err = svc.Login(ctx, user.Email, testPassword, totpCode(t, setup.Secret, c), "")
+	requireStatus(t, err, 401)
+	_, err = svc.Login(ctx, user.Email, testPassword, totpCode(t, oldSecret, c), "")
 	require.NoError(t, err)
-
-	// Only an explicit confirmation promotes the new secret.
-	require.NoError(t, svc.ConfirmTOTP(ctx, user.ID, newCode))
-	stored, err = svc.users.ByID(ctx, user.ID)
-	require.NoError(t, err)
-	require.Equal(t, setup.Secret, stored.OTPSecret)
-	require.Empty(t, stored.OTPSecretPending)
-
-	_, err = svc.Login(ctx, user.Email, testPassword, oldCode, "")
-	requireStatus(t, err, http.StatusUnauthorized)
-	_, err = svc.Login(ctx, user.Email, testPassword, newCode, "")
+	code := totpCode(t, setup.Secret, c)
+	require.NoError(t, svc.ConfirmTOTP(ctx, user.ID, code))
+	_, err = svc.Login(ctx, user.Email, testPassword, code, "")
+	requireStatus(t, err, 401)
+	c.Advance(30 * time.Second)
+	_, err = svc.Login(ctx, user.Email, testPassword, totpCode(t, setup.Secret, c), "")
 	require.NoError(t, err)
 }
 
 func TestConfirmTOTPPromotesPendingSecret(t *testing.T) {
 	ctx := context.Background()
-	svc, _, c, user := newTestService(t)
-
+	svc, tokens, c, user := newTestService(t)
+	pair, err := svc.Login(ctx, user.Email, testPassword, "", "")
+	require.NoError(t, err)
 	setup, err := svc.SetupTOTP(ctx, user.ID, testPassword)
 	require.NoError(t, err)
 	code := totpCode(t, setup.Secret, c)
 	require.NoError(t, svc.ConfirmTOTP(ctx, user.ID, code))
-
 	stored, err := svc.users.ByID(ctx, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, setup.Secret, stored.OTPSecret)
 	require.Empty(t, stored.OTPSecretPending)
-
-	_, err = svc.Login(ctx, user.Email, testPassword, "000000", "")
-	var ae *apperr.Error
-	require.True(t, errors.As(err, &ae))
-	require.Equal(t, "invalid_otp", ae.Code)
-
+	require.Equal(t, user.SecurityVersion+1, stored.SecurityVersion)
+	for _, tok := range tokens.tokens {
+		require.NotNil(t, tok.RevokedAt)
+	}
+	_, err = svc.Refresh(ctx, pair.RefreshToken, "")
+	requireStatus(t, err, 401)
 	_, err = svc.Login(ctx, user.Email, testPassword, code, "")
+	requireStatus(t, err, 401)
+	c.Advance(30 * time.Second)
+	_, err = svc.Login(ctx, user.Email, testPassword, totpCode(t, setup.Secret, c), "")
 	require.NoError(t, err)
 }
 

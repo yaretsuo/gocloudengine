@@ -51,7 +51,7 @@ func (s *PostgresStore) Create(ctx context.Context, email, passwordHash string, 
 
 func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error) {
 	const query = `
-		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret, otp_secret_pending
+		SELECT ` + authColumns + `
 		FROM users
 		WHERE email = $1`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, email))
@@ -59,7 +59,7 @@ func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error)
 
 func (s *PostgresStore) ByID(ctx context.Context, id uuid.UUID) (User, error) {
 	const query = `
-		SELECT id, email, password_hash, quota_bytes, created_at, otp_secret, otp_secret_pending
+		SELECT ` + authColumns + `
 		FROM users
 		WHERE id = $1`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, id))
@@ -138,7 +138,7 @@ func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 		otpPending sql.NullString
 	)
 	err := row.Scan(
-		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret, &otpPending,
+		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret, &otpPending, &u.SecurityVersion, &u.OTPLastStep, &u.OTPPendingUntil,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, apperr.NotFound("user not found")

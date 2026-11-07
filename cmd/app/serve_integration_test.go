@@ -23,6 +23,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
+	"github.com/yaretsuo/gocloudengine/internal/users"
 )
 
 func TestProductionServeRolloutAndWorkerLifecycle(t *testing.T) {
@@ -73,8 +74,13 @@ func TestProductionServeRolloutAndWorkerLifecycle(t *testing.T) {
 			owner := uuid.New()
 			_, err = db.Exec(`INSERT INTO users(id,email,password_hash)VALUES($1,$2,'test')`, owner, owner.String()+"@test.invalid")
 			require.NoError(t, err)
-			token, _, err := auth.NewTokenIssuer(cfg.JWTSecret, time.Minute).Issue(owner)
+			hash, err := users.HashPassword("fixture-password")
 			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE users SET password_hash=$2 WHERE id=$1`, owner, hash)
+			require.NoError(t, err)
+			pair, err := auth.NewService(users.NewPostgresStore(db), auth.NewPostgresTokenStore(db), database.NewTransactor(db), auth.NewTokenIssuer(cfg.JWTSecret, time.Minute), time.Hour).Login(t.Context(), owner.String()+"@test.invalid", "fixture-password", "", "")
+			require.NoError(t, err)
+			token := pair.AccessToken
 			var body bytes.Buffer
 			mw := multipart.NewWriter(&body)
 			part, err := mw.CreateFormFile("file", "app.txt")

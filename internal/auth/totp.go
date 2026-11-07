@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"image/png"
@@ -64,19 +65,30 @@ func (t *TOTP) GenerateCode() (string, error) {
 // Validate checks a user-supplied code against the bound secret. One step of
 // skew before or after the current time is tolerated to absorb clock drift.
 func (t *TOTP) Validate(code string) error {
-	valid, err := totp.ValidateCustom(code, t.secret, t.now(), totp.ValidateOpts{
-		Period:    defaultTOTPPeriodSec,
-		Digits:    otp.Digits(defaultTOTPDigits),
-		Algorithm: otp.AlgorithmSHA1,
-		Skew:      1,
-	})
-	if err != nil {
-		return err
+	_, err := t.MatchedStep(code)
+	return err
+}
+
+// Return the actual accepted step (highest in a rare colliding-code window),
+// so PostgreSQL can atomically consume it. Never consume an invalid code.
+func (t *TOTP) MatchedStep(code string) (int64, error) {
+	if len(code) != defaultTOTPDigits {
+		return 0, ErrInvalidTOTP
 	}
-	if !valid {
-		return ErrInvalidTOTP
+	step := t.now().Unix() / defaultTOTPPeriodSec
+	for _, candidate := range []int64{step + 1, step, step - 1} {
+		if candidate < 0 {
+			continue
+		}
+		want, err := totp.GenerateCodeCustom(t.secret, time.Unix(candidate*defaultTOTPPeriodSec, 0), totp.ValidateOpts{Period: defaultTOTPPeriodSec, Digits: otp.Digits(defaultTOTPDigits), Algorithm: otp.AlgorithmSHA1})
+		if err != nil {
+			return 0, err
+		}
+		if subtle.ConstantTimeCompare([]byte(code), []byte(want)) == 1 {
+			return candidate, nil
+		}
 	}
-	return nil
+	return 0, ErrInvalidTOTP
 }
 
 // GenerateTOTPKey creates a new TOTP key for an account. The secret is randomly

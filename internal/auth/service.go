@@ -16,12 +16,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/users"
 )
 
-type UserStore interface {
-	ByEmail(ctx context.Context, email string) (users.User, error)
-	ByID(ctx context.Context, id uuid.UUID) (users.User, error)
-	SetOTPSecretPending(ctx context.Context, id uuid.UUID, secret string) error
-	ActivateOTPSecret(ctx context.Context, id uuid.UUID, pendingSecret string) error
-}
+type UserStore = users.AuthStore
 
 // TokenPair is the response of login and refresh.
 type TokenPair struct {
@@ -42,14 +37,15 @@ type TOTPSetup struct {
 }
 
 type Service struct {
-	users      UserStore
-	tokens     TokenStore
-	tx         database.Transactor
-	issuer     *TokenIssuer
-	totpPeriod time.Duration
-	refreshTTL time.Duration
-	now        func() time.Time
-	passwords  *resource.Pool
+	users        UserStore
+	tokens       TokenStore
+	tx           database.Transactor
+	issuer       *TokenIssuer
+	totpPeriod   time.Duration
+	refreshTTL   time.Duration
+	familyMaxAge time.Duration
+	now          func() time.Time
+	passwords    *resource.Pool
 }
 
 var defaultPasswordPool = func() *resource.Pool { p, _ := resource.NewPool(1, 8); return p }()
@@ -62,15 +58,29 @@ func (s *Service) WithPasswordPool(pool *resource.Pool) *Service {
 
 func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issuer *TokenIssuer, refreshTTL time.Duration) *Service {
 	return &Service{
-		users:      users,
-		tokens:     tokens,
-		tx:         tx,
-		issuer:     issuer,
-		totpPeriod: defaultTOTPPeriod,
-		refreshTTL: refreshTTL,
-		now:        time.Now,
-		passwords:  defaultPasswordPool,
+		users:        users,
+		tokens:       tokens,
+		tx:           tx,
+		issuer:       issuer,
+		totpPeriod:   defaultTOTPPeriod,
+		refreshTTL:   refreshTTL,
+		familyMaxAge: 30 * 24 * time.Hour,
+		now:          time.Now,
+		passwords:    defaultPasswordPool,
 	}
+}
+
+// Auth lock-then-read protocols require a fresh snapshot after owner-lock
+// acquisition, independent of the database/role default isolation setting.
+func (s *Service) withTx(ctx context.Context, fn func(context.Context, database.Querier) error) error {
+	return s.tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
+		if q != nil {
+			if _, err := q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`); err != nil {
+				return err
+			}
+		}
+		return fn(ctx, q)
+	})
 }
 
 func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgent string) (TokenPair, error) {
@@ -84,15 +94,25 @@ func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgen
 		return TokenPair{}, err
 	}
 
-	// Two-factor authentication: an account with a TOTP secret demands a valid
-	// code before any token is issued.
-	if user.OTPSecret != "" {
-		if err := s.validateTOTP(user.OTPSecret, totpCode); err != nil {
-			return TokenPair{}, apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
+	var pair TokenPair
+	err = s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
+		store := s.users.WithAuthTx(q)
+		fresh, e := store.LockByID(ctx, user.ID)
+		if e != nil {
+			return e
 		}
-	}
-
-	return s.newPair(ctx, s.tokens, user.ID, uuid.New(), userAgent)
+		if fresh.PasswordHash != user.PasswordHash || fresh.SecurityVersion != user.SecurityVersion {
+			return apperr.Unauthorized("authentication changed; sign in again")
+		}
+		if fresh.OTPSecret != "" {
+			if e := s.consumeOTP(ctx, store, fresh, totpCode); e != nil {
+				return e
+			}
+		}
+		pair, e = s.newPair(ctx, s.tokens.WithTx(q), fresh, uuid.New(), s.now().Add(s.familyMaxAge), userAgent)
+		return e
+	})
+	return pair, err
 }
 
 // validateTOTP checks a TOTP code against a user secret, using the service's
@@ -147,13 +167,29 @@ func (s *Service) Enabled(ctx context.Context, email string) (bool, error) {
 	return user.OTPSecret != "", nil
 }
 
+func (s *Service) WithFamilyLifetime(age time.Duration) *Service {
+	clone := *s
+	clone.familyMaxAge = age
+	return &clone
+}
+
+func (s *Service) consumeOTP(ctx context.Context, store users.AuthStore, user users.User, code string) error {
+	v := NewTOTP(user.OTPSecret, s.totpPeriod)
+	v.now = s.now
+	step, err := v.MatchedStep(code)
+	if err != nil {
+		return apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
+	}
+	return store.ConsumeOTP(ctx, user.ID, user.OTPSecret, step)
+}
+
 // SetupTOTP verifies the caller's password and stages a freshly generated TOTP
 // secret in otp_secret_pending. The active factor is intentionally left
 // untouched until ConfirmTOTP proves that the caller can produce a code from
 // the pending secret. This prevents a password-only attacker from replacing an
 // existing second factor and also avoids locking a user out if enrollment is
 // abandoned halfway through.
-func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password string) (TOTPSetup, error) {
+func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password string, currentCode ...string) (TOTPSetup, error) {
 	user, err := s.users.ByID(ctx, userID)
 	if err != nil {
 		return TOTPSetup{}, err
@@ -163,36 +199,89 @@ func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password stri
 	}
 	key, err := GenerateTOTPKey(user.Email)
 	if err != nil {
-		return TOTPSetup{}, fmt.Errorf("generate totp key: %w", err)
-	}
-	if err := s.users.SetOTPSecretPending(ctx, user.ID, key.Secret()); err != nil {
 		return TOTPSetup{}, err
 	}
 	qr, err := QRCodePNG(key, 256, 256)
 	if err != nil {
 		return TOTPSetup{}, err
 	}
-	return TOTPSetup{
-		Secret:     key.Secret(),
-		QRCode:     base64.StdEncoding.EncodeToString(qr),
-		OtpauthURL: key.URL(),
-	}, nil
+	err = s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
+		store := s.users.WithAuthTx(q)
+		fresh, e := store.LockByID(ctx, userID)
+		if e != nil {
+			return e
+		}
+		if fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
+			return apperr.Unauthorized("authentication changed; sign in again")
+		}
+		if fresh.OTPSecret != "" {
+			code := ""
+			if len(currentCode) > 0 {
+				code = currentCode[0]
+			}
+			if e := s.consumeOTP(ctx, store, fresh, code); e != nil {
+				return e
+			}
+		}
+		return store.StageOTP(ctx, userID, key.Secret(), s.now().Add(10*time.Minute))
+	})
+	if err != nil {
+		return TOTPSetup{}, err
+	}
+	return TOTPSetup{Secret: key.Secret(), QRCode: base64.StdEncoding.EncodeToString(qr), OtpauthURL: key.URL()}, nil
 }
 
-// ConfirmTOTP validates a code against the pending secret and only then
-// promotes it to the active factor.
 func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string) error {
-	user, err := s.users.ByID(ctx, userID)
+	return s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
+		store := s.users.WithAuthTx(q)
+		user, err := store.LockByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if user.OTPSecretPending == "" || user.OTPPendingUntil == nil || !user.OTPPendingUntil.After(s.now()) {
+			return apperr.Validation("two-factor enrollment expired or has not been started")
+		}
+		v := NewTOTP(user.OTPSecretPending, s.totpPeriod)
+		v.now = s.now
+		step, err := v.MatchedStep(code)
+		if err != nil {
+			return apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
+		}
+		if err := store.ActivateOTP(ctx, userID, user.OTPSecretPending, step); err != nil {
+			return err
+		}
+		return s.tokens.WithTx(q).RevokeUser(ctx, userID, s.now())
+	})
+}
+
+func (s *Service) DisableTOTP(ctx context.Context, id uuid.UUID, password, code string) error {
+	user, err := s.users.ByID(ctx, id)
 	if err != nil {
 		return err
 	}
-	if user.OTPSecretPending == "" {
-		return apperr.Validation("two-factor enrollment has not been started")
+	if err := s.verifyUserPassword(ctx, user, password); err != nil {
+		return err
 	}
-	if err := s.validateTOTP(user.OTPSecretPending, code); err != nil {
-		return apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
-	}
-	return s.users.ActivateOTPSecret(ctx, user.ID, user.OTPSecretPending)
+	return s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
+		store := s.users.WithAuthTx(q)
+		fresh, err := store.LockByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
+			return apperr.Unauthorized("authentication changed; sign in again")
+		}
+		if fresh.OTPSecret == "" {
+			return apperr.Validation("two-factor authentication is not enabled")
+		}
+		if err := s.consumeOTP(ctx, store, fresh, code); err != nil {
+			return err
+		}
+		if err := store.DisableOTP(ctx, id); err != nil {
+			return err
+		}
+		return s.tokens.WithTx(q).RevokeUser(ctx, id, s.now())
+	})
 }
 
 // Refresh rotates the presented token. Reusing an already-rotated token revokes
@@ -207,7 +296,7 @@ func (s *Service) Refresh(ctx context.Context, raw, userAgent string) (TokenPair
 		pair    TokenPair
 		invalid bool
 	)
-	err := s.tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
+	err := s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
 		store := s.tokens.WithTx(q)
 		tok, err := store.ByHashForUpdate(ctx, hash)
 		if err != nil {
@@ -219,16 +308,12 @@ func (s *Service) Refresh(ctx context.Context, raw, userAgent string) (TokenPair
 		}
 
 		now := s.now()
-		switch {
-		case tok.RevokedAt != nil:
-			// Token reuse: assume theft and revoke every token in the family.
+		user, err := s.users.WithAuthTx(q).LockByID(ctx, tok.UserID)
+		if err != nil {
+			return err
+		}
+		if tok.RevokedAt != nil || !tok.ExpiresAt.After(now) || !tok.FamilyExpiresAt.After(now) || tok.SecurityVersion != user.SecurityVersion || tok.MFA != (user.OTPSecret != "") {
 			if err := store.RevokeFamily(ctx, tok.FamilyID, now); err != nil {
-				return err
-			}
-			invalid = true
-			return nil
-		case !tok.ExpiresAt.After(now):
-			if err := store.Revoke(ctx, tok.ID, now); err != nil {
 				return err
 			}
 			invalid = true
@@ -238,7 +323,7 @@ func (s *Service) Refresh(ctx context.Context, raw, userAgent string) (TokenPair
 		if err := store.Revoke(ctx, tok.ID, now); err != nil {
 			return err
 		}
-		p, err := s.newPair(ctx, store, tok.UserID, tok.FamilyID, userAgent)
+		p, err := s.newPair(ctx, store, user, tok.FamilyID, tok.FamilyExpiresAt, userAgent)
 		if err != nil {
 			return err
 		}
@@ -254,14 +339,15 @@ func (s *Service) Refresh(ctx context.Context, raw, userAgent string) (TokenPair
 	return pair, nil
 }
 
-// Logout revokes the presented refresh token. It is idempotent.
+// Logout revokes the entire family, including descendants of an already used
+// token. It is idempotent and cannot lose a race with rotation.
 func (s *Service) Logout(ctx context.Context, raw string) error {
 	if raw == "" {
 		return nil
 	}
 	hash := HashRefreshToken(raw)
 
-	return s.tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
+	return s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
 		store := s.tokens.WithTx(q)
 		tok, err := store.ByHashForUpdate(ctx, hash)
 		if err != nil {
@@ -270,15 +356,15 @@ func (s *Service) Logout(ctx context.Context, raw string) error {
 			}
 			return err
 		}
-		if tok.RevokedAt != nil {
-			return nil
-		}
-		return store.Revoke(ctx, tok.ID, s.now())
+		return store.RevokeFamily(ctx, tok.FamilyID, s.now())
 	})
 }
 
-func (s *Service) newPair(ctx context.Context, store TokenStore, userID, familyID uuid.UUID, userAgent string) (TokenPair, error) {
-	access, _, err := s.issuer.Issue(userID)
+func (s *Service) newPair(ctx context.Context, store TokenStore, user users.User, familyID uuid.UUID, familyEnd time.Time, userAgent string) (TokenPair, error) {
+	if s.familyMaxAge <= 0 || !familyEnd.After(s.now()) {
+		return TokenPair{}, apperr.Unauthorized("session family expired")
+	}
+	access, accessEnd, err := s.issuer.issueSession(user.ID, user.SecurityVersion, user.OTPSecret != "", familyID, familyEnd)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -287,12 +373,13 @@ func (s *Service) newPair(ctx context.Context, store TokenStore, userID, familyI
 		return TokenPair{}, err
 	}
 	refresh := RefreshToken{
-		ID:        uuid.New(),
-		UserID:    userID,
-		FamilyID:  familyID,
-		TokenHash: hash,
-		UserAgent: truncateUserAgent(userAgent),
-		ExpiresAt: s.now().Add(s.refreshTTL),
+		ID:              uuid.New(),
+		UserID:          user.ID,
+		FamilyID:        familyID,
+		TokenHash:       hash,
+		UserAgent:       truncateUserAgent(userAgent),
+		ExpiresAt:       minTime(s.now().Add(s.refreshTTL), familyEnd),
+		FamilyExpiresAt: familyEnd, SecurityVersion: user.SecurityVersion, MFA: user.OTPSecret != "",
 	}
 	if err := store.Create(ctx, refresh); err != nil {
 		return TokenPair{}, err
@@ -301,7 +388,7 @@ func (s *Service) newPair(ctx context.Context, store TokenStore, userID, familyI
 	return TokenPair{
 		AccessToken:      access,
 		TokenType:        "Bearer",
-		ExpiresIn:        int(s.issuer.TTL().Seconds()),
+		ExpiresIn:        max(0, int(accessEnd.Sub(s.issuer.now()).Seconds())),
 		RefreshToken:     raw,
 		RefreshExpiresAt: refresh.ExpiresAt,
 	}, nil
@@ -314,4 +401,11 @@ func truncateUserAgent(ua string) string {
 		return string(runes[:512])
 	}
 	return ua
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

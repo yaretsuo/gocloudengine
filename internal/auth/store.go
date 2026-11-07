@@ -14,14 +14,17 @@ import (
 )
 
 type RefreshToken struct {
-	ID        uuid.UUID
-	UserID    uuid.UUID
-	FamilyID  uuid.UUID
-	TokenHash []byte
-	UserAgent string
-	ExpiresAt time.Time
-	RevokedAt *time.Time
-	CreatedAt time.Time
+	ID              uuid.UUID
+	UserID          uuid.UUID
+	FamilyID        uuid.UUID
+	TokenHash       []byte
+	UserAgent       string
+	ExpiresAt       time.Time
+	RevokedAt       *time.Time
+	CreatedAt       time.Time
+	FamilyExpiresAt time.Time
+	SecurityVersion int64
+	MFA             bool
 }
 
 type TokenStore interface {
@@ -30,6 +33,7 @@ type TokenStore interface {
 	ByHashForUpdate(ctx context.Context, hash []byte) (RefreshToken, error)
 	Revoke(ctx context.Context, id uuid.UUID, at time.Time) error
 	RevokeFamily(ctx context.Context, familyID uuid.UUID, at time.Time) error
+	RevokeUser(ctx context.Context, userID uuid.UUID, at time.Time) error
 	DeleteExpired(ctx context.Context, before time.Time) (int64, error)
 }
 
@@ -47,11 +51,11 @@ func (s *PostgresTokenStore) WithTx(q database.Querier) TokenStore {
 
 func (s *PostgresTokenStore) Create(ctx context.Context, t RefreshToken) error {
 	const query = `
-		INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, user_agent, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, user_agent, expires_at,family_expires_at,security_version,mfa)
+		SELECT $1, $2, $3, $4, $5, $6,$7,$8,$9 WHERE $7>clock_timestamp()
 		RETURNING created_at`
 	err := s.db.QueryRowContext(ctx, query,
-		t.ID, t.UserID, t.FamilyID, t.TokenHash, t.UserAgent, t.ExpiresAt,
+		t.ID, t.UserID, t.FamilyID, t.TokenHash, t.UserAgent, t.ExpiresAt, t.FamilyExpiresAt, t.SecurityVersion, t.MFA,
 	).Scan(&t.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create refresh token: %w", err)
@@ -60,8 +64,21 @@ func (s *PostgresTokenStore) Create(ctx context.Context, t RefreshToken) error {
 }
 
 func (s *PostgresTokenStore) ByHashForUpdate(ctx context.Context, hash []byte) (RefreshToken, error) {
+	// Nonlocking identity hint, then the SAME owner lock for every family token.
+	// Read the presented token in a new statement after waiting for that lock.
+	var owner uuid.UUID
+	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM refresh_tokens WHERE token_hash=$1`, hash).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RefreshToken{}, apperr.NotFound("refresh token not found")
+	}
+	if err != nil {
+		return RefreshToken{}, err
+	}
+	if err := s.lockOwner(ctx, owner); err != nil {
+		return RefreshToken{}, err
+	}
 	const query = `
-		SELECT id, user_id, family_id, token_hash, user_agent, expires_at, revoked_at, created_at
+		SELECT id, user_id, family_id, token_hash, user_agent, expires_at, revoked_at, created_at,family_expires_at,security_version,mfa
 		FROM refresh_tokens
 		WHERE token_hash = $1
 		FOR UPDATE`
@@ -70,9 +87,9 @@ func (s *PostgresTokenStore) ByHashForUpdate(ctx context.Context, hash []byte) (
 		t       RefreshToken
 		revoked sql.NullTime
 	)
-	err := s.db.QueryRowContext(ctx, query, hash).Scan(
+	err = s.db.QueryRowContext(ctx, query, hash).Scan(
 		&t.ID, &t.UserID, &t.FamilyID, &t.TokenHash, &t.UserAgent,
-		&t.ExpiresAt, &revoked, &t.CreatedAt,
+		&t.ExpiresAt, &revoked, &t.CreatedAt, &t.FamilyExpiresAt, &t.SecurityVersion, &t.MFA,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RefreshToken{}, apperr.NotFound("refresh token not found")
@@ -95,6 +112,25 @@ func (s *PostgresTokenStore) Revoke(ctx context.Context, id uuid.UUID, at time.T
 }
 
 func (s *PostgresTokenStore) RevokeFamily(ctx context.Context, familyID uuid.UUID, at time.Time) error {
+	if db, ok := s.db.(*sql.DB); ok {
+		return database.NewTransactor(db).WithTx(ctx, func(ctx context.Context, q database.Querier) error {
+			if _, err := q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`); err != nil {
+				return err
+			}
+			return s.WithTx(q).RevokeFamily(ctx, familyID, at)
+		})
+	}
+	var owner uuid.UUID
+	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM refresh_tokens WHERE family_id=$1 LIMIT 1`, familyID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.lockOwner(ctx, owner); err != nil {
+		return err
+	}
 	const query = `UPDATE refresh_tokens SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`
 	if _, err := s.db.ExecContext(ctx, query, familyID, at); err != nil {
 		return fmt.Errorf("revoke refresh token family: %w", err)
@@ -102,10 +138,21 @@ func (s *PostgresTokenStore) RevokeFamily(ctx context.Context, familyID uuid.UUI
 	return nil
 }
 
+func (s *PostgresTokenStore) lockOwner(ctx context.Context, id uuid.UUID) error {
+	return s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&id)
+}
+func (s *PostgresTokenStore) RevokeUser(ctx context.Context, id uuid.UUID, at time.Time) error {
+	if err := s.lockOwner(ctx, id); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL`, id, at)
+	return err
+}
+
 func (s *PostgresTokenStore) DeleteExpired(ctx context.Context, before time.Time) (int64, error) {
-	// Only delete tokens whose family lifetime is over. Revoked-but-unexpired
-	// rows are kept so reuse detection can still revoke the whole family.
-	const query = `DELETE FROM refresh_tokens WHERE expires_at < $1`
+	// Keep EVERY used hash until the absolute family deadline, even when its
+	// own expires_at is past. A live descendant must remain revocable by reuse.
+	const query = `DELETE FROM refresh_tokens WHERE family_expires_at < LEAST($1,clock_timestamp())`
 	res, err := s.db.ExecContext(ctx, query, before)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired refresh tokens: %w", err)

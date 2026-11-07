@@ -327,3 +327,17 @@ func (h *harness) fileCount(t *testing.T, ownerID uuid.UUID) int {
 		`SELECT count(*) FROM files WHERE owner_id = $1`, ownerID).Scan(&n))
 	return n
 }
+
+// Synthetic fixtures still authenticate through the real session service.
+func fixtureAccessToken(t testing.TB, db *sql.DB, owner uuid.UUID) string {
+	t.Helper()
+	hash, err := users.HashPassword(testPassword)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE users SET password_hash=$2 WHERE id=$1`, owner, hash)
+	require.NoError(t, err)
+	user, err := users.NewPostgresStore(db).ByID(t.Context(), owner)
+	require.NoError(t, err)
+	pair, err := auth.NewService(users.NewPostgresStore(db), auth.NewPostgresTokenStore(db), database.NewTransactor(db), auth.NewTokenIssuer(testJWTSecret, testTokenTTL), testRefreshTTL).Login(t.Context(), user.Email, testPassword, "", "")
+	require.NoError(t, err)
+	return pair.AccessToken
+}

@@ -42,13 +42,14 @@ type Config struct {
 	Production     bool
 	MetricsEnabled bool
 
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
-	MaxUploadBytes  int64
-	DefaultQuota    int64
-	TrashRetention  time.Duration
-	JanitorInterval time.Duration
-	ShutdownTimeout time.Duration
+	AccessTokenTTL      time.Duration
+	RefreshTokenTTL     time.Duration
+	RefreshFamilyMaxAge time.Duration
+	MaxUploadBytes      int64
+	DefaultQuota        int64
+	TrashRetention      time.Duration
+	JanitorInterval     time.Duration
+	ShutdownTimeout     time.Duration
 
 	LogLevel  slog.Level
 	LogFormat string // "json" or "text"
@@ -167,6 +168,9 @@ func Load() (Config, error) {
 	if cfg.RefreshTokenTTL, err = envDuration("REFRESH_TOKEN_TTL", 30*24*time.Hour); err != nil {
 		return Config{}, err
 	}
+	if cfg.RefreshFamilyMaxAge, err = envDuration("REFRESH_FAMILY_MAX_AGE", 30*24*time.Hour); err != nil {
+		return Config{}, err
+	}
 	if cfg.MaxUploadBytes, err = envBytes("MAX_UPLOAD_BYTES", 1<<30); err != nil {
 		return Config{}, err
 	}
@@ -267,6 +271,9 @@ func (c Config) validate() error {
 	}
 	if c.AccessTokenTTL <= 0 || c.RefreshTokenTTL <= 0 {
 		return fmt.Errorf("token TTLs must be positive")
+	}
+	if c.RefreshFamilyMaxAge <= 0 || c.RefreshFamilyMaxAge > 365*24*time.Hour {
+		return fmt.Errorf("REFRESH_FAMILY_MAX_AGE must be positive and at most 365 days")
 	}
 	if c.TrashRetention <= 0 || c.JanitorInterval <= 0 || c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("retention, janitor and shutdown durations must be positive")

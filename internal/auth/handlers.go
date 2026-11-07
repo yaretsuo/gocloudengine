@@ -97,6 +97,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 type totpSetupRequest struct {
 	Password string `json:"password"`
+	TOTPCode string `json:"totp_code"`
 }
 
 type totpConfirmRequest struct {
@@ -104,7 +105,8 @@ type totpConfirmRequest struct {
 }
 
 type totpConfirmResponse struct {
-	Enabled bool `json:"enabled"`
+	Enabled        bool `json:"enabled"`
+	Reauthenticate bool `json:"reauthenticate"`
 }
 
 // SetupOTP re-authenticates the caller with their password and stages a fresh
@@ -130,12 +132,33 @@ func (h *Handler) SetupOTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 	defer cancel()
-	setup, err := h.svc.SetupTOTP(ctx, userID, req.Password)
+	setup, err := h.svc.SetupTOTP(ctx, userID, req.Password, req.TOTPCode)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, setup)
+}
+
+func (h *Handler) DisableOTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	var req totpSetupRequest
+	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
+	defer cancel()
+	if err := h.svc.DisableTOTP(ctx, id, req.Password, req.TOTPCode); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]bool{"enabled": false, "reauthenticate": true})
 }
 
 // ConfirmOTP validates a code against the pending secret and promotes it to the
@@ -165,5 +188,5 @@ func (h *Handler) ConfirmOTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, totpConfirmResponse{Enabled: true})
+	httpx.JSON(w, http.StatusOK, totpConfirmResponse{Enabled: true, Reauthenticate: true})
 }

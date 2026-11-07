@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/yaretsuo/gocloudengine/internal/auth"
@@ -65,7 +66,14 @@ func TestOTPEnrollmentIsTwoPhaseAndSessionBound(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, status, string(body))
 	require.Equal(t, "invalid_otp", errorCode(t, body))
 
-	// ...and login with the correct code succeeds.
+	// Enrollment consumed this step; it cannot be used as a login code.
+	status, body = h.json(t, http.MethodGet, "/api/v1/me", profile.AccessToken, nil)
+	require.Equal(t, 401, status, string(body))
+	status, body = h.json(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"email": u.Email, "password": testPassword, "totp_code": code})
+	require.Equal(t, 401, status, string(body))
+	// A fresh step in the skew window is accepted.
+	code, err = totp.GenerateCode(setup.Secret, time.Now().Add(30*time.Second))
+	require.NoError(t, err)
 	status, body = h.json(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
 		"email": u.Email, "password": testPassword, "totp_code": code,
 	})

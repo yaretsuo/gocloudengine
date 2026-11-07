@@ -43,6 +43,9 @@ type Deps struct {
 }
 
 func NewRouter(d Deps) http.Handler {
+	if d.DB != nil && d.Issuer != nil {
+		d.Issuer = d.Issuer.WithSessionValidation(d.DB)
+	}
 	r := chi.NewRouter()
 	r.Use(
 		httpx.RequestID,
@@ -100,6 +103,7 @@ func NewRouter(d Deps) http.Handler {
 			// factor (the original bypass).
 			r.With(otpLimit).Post("/auth/otp/setup", d.AuthHandler.SetupOTP)
 			r.With(otpLimit).Post("/auth/otp/confirm", d.AuthHandler.ConfirmOTP)
+			r.With(otpLimit).Post("/auth/otp/disable", d.AuthHandler.DisableOTP)
 
 			r.Post("/files", d.FilesHandler.Upload)
 			r.Get("/files", d.FilesHandler.List)
