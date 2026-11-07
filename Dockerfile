@@ -1,22 +1,26 @@
-# syntax=docker/dockerfile:1
-
-FROM golang:1.27-alpine AS builder
+FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS builder
 
 WORKDIR /src
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download && go mod verify
 
 COPY . .
 
 ARG VERSION=dev
-ENV CGO_ENABLED=0 GOOS=linux
-RUN go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/app ./cmd/app \
+ENV CGO_ENABLED=0 GOOS=linux GOAMD64=v1 GOEXPERIMENT="" GOENV=off GOWORK=off GOTOOLCHAIN=local
+RUN go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w -buildid= -X main.Version=${VERSION}" -o /out/app ./cmd/app \
 	&& mkdir -p /out/data \
 	&& touch /out/data/.keep \
 	&& chown -R 65532:65532 /out/data
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source="https://github.com/yaretsuo/gocloudengine" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 
 COPY --from=builder --chown=65532:65532 /out/app /app
 COPY --from=builder --chown=65532:65532 /out/data /data

@@ -137,7 +137,9 @@ func (s *Service) Get(ctx context.Context, ownerID, id uuid.UUID) (File, error) 
 	return s.repo.FileByID(ctx, ownerID, id)
 }
 
-// Download opens the stored object and verifies that its size matches metadata.
+// Download acquires metadata/content under ctx. On success the caller owns
+// Body and must close it after serving (also HEAD/Range). The body outlives ctx
+// as specified by storage.Storage.Open; ctx is not a transfer deadline.
 func (s *Service) Download(ctx context.Context, ownerID, id uuid.UUID) (Download, error) {
 	f, err := s.repo.FileByID(ctx, ownerID, id)
 	if err != nil {

@@ -16,3 +16,14 @@ secrets
 backups
 *.pem
 *.key
+
+.tools
+dist
+artifacts
+.venv
+
+# Keep the embedded static tree identical to local release builds.
+!internal/web/static/vendor/README.md
+
+go.work
+go.work.sum

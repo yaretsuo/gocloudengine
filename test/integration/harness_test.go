@@ -165,7 +165,7 @@ func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBu
 		UserHandler:   users.NewHandler(userSvc),
 		FilesHandler:  files.NewHandler(fileSvc, writer.MaxUploadBytes()),
 		SharesHandler: shares.NewHandler(shareSvc),
-		WebHandler:    web.NewHandler(authSvc),
+		WebHandler:    web.NewHandler(),
 	})
 
 	server := httptest.NewUnstartedServer(router)

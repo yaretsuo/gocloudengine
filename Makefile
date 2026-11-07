@@ -1,52 +1,47 @@
 APP      := app
 BIN_DIR  := bin
 GO       ?= go
-TAILWIND ?= tailwindcss
+PYTHON   ?= python3
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS  := -s -w -X main.Version=$(VERSION)
+LDFLAGS  := -s -w -buildid= -X main.Version=$(VERSION)
 
-.PHONY: build run test test-integration migrate-up migrate-down migrate-reset migrate-version lint vet fmt cover docker-build assets
-
+.PHONY: build run test test-race test-integration test-critical test-browser lint vet fmt check fuzz cover docker-build assets assets-check release migrate-up migrate-down migrate-reset migrate-version
 build:
-	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP) ./cmd/app
-
+	CGO_ENABLED=0 $(GO) build -mod=readonly -buildvcs=false -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP) ./cmd/app
 run:
-	$(GO) run ./cmd/app serve
-
+	$(GO) run -mod=readonly ./cmd/app serve
 test:
-	$(GO) test -race -count=1 ./...
-
+	$(PYTHON) scripts/ci/test.py unit
+test-race:
+	$(PYTHON) scripts/ci/test.py race
 test-integration:
-	$(GO) test -race -count=1 -tags=integration ./test/integration/...
-
-migrate-up:
-	$(GO) run ./cmd/app migrate up
-
-migrate-down:
-	$(GO) run ./cmd/app migrate down
-
-migrate-reset:
-	$(GO) run ./cmd/app migrate reset
-
-migrate-version:
-	$(GO) run ./cmd/app migrate version
-
+	$(PYTHON) scripts/ci/test.py integration --postgres $(or $(POSTGRES),17)
+test-critical:
+	$(PYTHON) scripts/ci/test.py critical --postgres $(or $(POSTGRES),17)
+test-browser:
+	$(PYTHON) test/acceptance/b5_browser.py
+	$(PYTHON) test/acceptance/b7_e2e.py
 lint:
-	golangci-lint run ./...
-
+	$(PYTHON) scripts/ci/lint.py
 vet:
-	$(GO) vet ./...
-
+	$(GO) vet -mod=readonly ./...
 fmt:
-	gofmt -w cmd internal
-
+	gofmt -w cmd internal test/integration
+check:
+	$(PYTHON) scripts/ci/check.py
+fuzz:
+	$(PYTHON) scripts/ci/fuzz.py
 cover:
-	$(GO) test -race -count=1 -coverprofile=coverage.out ./...
+	$(GO) test -mod=readonly -race -count=1 -coverprofile=coverage.out ./...
 	$(GO) tool cover -func=coverage.out
-
 docker-build:
-	docker build -t gocloudengine:$(VERSION) .
-
-# Requires the Tailwind standalone CLI (or `npx tailwindcss`) in PATH.
+	docker build --build-arg VERSION=$(VERSION) --build-arg REVISION=$$(git rev-parse HEAD) -t gocloudengine:$(VERSION) .
 assets:
-	$(TAILWIND) -c tailwind.config.js -i assets/tailwind.input.css -o internal/web/static/vendor/tailwind.min.css --minify
+	$(PYTHON) scripts/ci/tools.py tailwindcss
+	.tools/tailwindcss -c tailwind.config.js -i assets/tailwind.input.css -o internal/web/static/vendor/tailwind.min.css --minify
+assets-check:
+	$(PYTHON) scripts/ci/assets.py --rebuild
+release:
+	$(PYTHON) scripts/ci/release.py --version $(VERSION)
+migrate-up migrate-down migrate-reset migrate-version:
+	$(GO) run -mod=readonly ./cmd/app migrate $(patsubst migrate-%,%,$@)

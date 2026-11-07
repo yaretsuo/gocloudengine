@@ -35,7 +35,15 @@ type Storage interface {
 	// fsynced on a filesystem honoring fsync (see docs/B6_IMPLEMENTATION.md).
 	// An error can follow publication; NEVER infer permission to delete the key.
 	Put(ctx context.Context, key string, r io.Reader) (written int64, err error)
-	// Open returns a seekable reader and the object size.
+	// Open returns an independent seekable stream and its immutable size. ctx
+	// bounds acquisition only: cancelling it after success MUST NOT invalidate
+	// the stream. The caller owns it and MUST Close on every successful Open,
+	// after the last Read/Seek (including HEAD, Range and error responses).
+	// It remains usable until Close; callers must not concurrently Read/Seek.
+	// Cancellation cannot interrupt an already-blocked local filesystem read.
+	// Network adapters must implement seeking (e.g. ranged reopens/spooling)
+	// and bounded I/O/Close without tying reader lifetime to acquisition ctx.
+	// This is not a streaming-only object-store interface.
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error)
 	// Stat returns object metadata without opening the content.
 	Stat(ctx context.Context, key string) (ObjectInfo, error)

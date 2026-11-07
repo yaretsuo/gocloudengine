@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
-	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
@@ -28,13 +27,10 @@ var (
 )
 
 // Handler serves the HTML pages of the web UI and the embedded static assets.
-type Handler struct {
-	auth *auth.Service
-}
+type Handler struct{}
 
-func NewHandler(authSvc *auth.Service) *Handler {
-	return &Handler{auth: authSvc}
-}
+// NewHandler serves embedded pages without depending on authentication state.
+func NewHandler() *Handler { return &Handler{} }
 
 // Static serves the embedded CSS/JS assets under /static/. The embed patterns
 // keep the "static/" prefix, so the request path maps directly onto the FS key.

@@ -140,7 +140,13 @@ func TestSlowValidAndCancelledJSONOnRealHTTP(t *testing.T) {
 			req, err = http.NewRequestWithContext(ctx, http.MethodPost, s.URL, pr)
 			require.NoError(t, err)
 			result := make(chan error, 1)
-			go func() { _, err := client.Do(req); result <- err }()
+			go func() {
+				response, requestErr := client.Do(req)
+				if response != nil {
+					_ = response.Body.Close()
+				}
+				result <- requestErr
+			}()
 			go func() { _, _ = pw.Write([]byte(`{"name":`)) }()
 			select {
 			case <-started:

@@ -182,3 +182,25 @@ func TestNewKeyShape(t *testing.T) {
 type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+// Acquisition deadlines are intentionally independent of reader ownership.
+// Download handlers cancel their metadata context before serving HEAD/Range.
+func TestOpenReaderOutlivesAcquisitionContext(t *testing.T) {
+	l, _ := newLocal(t)
+	key := storage.NewKey()
+	_, err := l.Put(t.Context(), key, strings.NewReader("0123456789"))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	reader, size, err := l.Open(ctx, key)
+	require.NoError(t, err)
+	defer func() { _ = reader.Close() }()
+	cancel()
+	require.EqualValues(t, 10, size)
+	_, err = reader.Seek(4, io.SeekStart)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, "456789", string(data))
+	_, _, err = l.Open(ctx, key)
+	require.ErrorIs(t, err, context.Canceled)
+}

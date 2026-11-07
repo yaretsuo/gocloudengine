@@ -1,90 +1,17 @@
 package web
 
 import (
-	"context"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-
-	"github.com/yaretsuo/gocloudengine/internal/apperr"
-	"github.com/yaretsuo/gocloudengine/internal/auth"
-	"github.com/yaretsuo/gocloudengine/internal/database"
-	"github.com/yaretsuo/gocloudengine/internal/users"
 )
 
-type fakeUserStore struct {
-	users.AuthStore
-	byEmail map[string]users.User
-}
-
-func (f *fakeUserStore) ByEmail(_ context.Context, email string) (users.User, error) {
-	u, ok := f.byEmail[email]
-	if !ok {
-		return users.User{}, apperr.NotFound("user not found")
-	}
-	return u, nil
-}
-
-func (f *fakeUserStore) ByID(_ context.Context, id uuid.UUID) (users.User, error) {
-	for _, u := range f.byEmail {
-		if u.ID == id {
-			return u, nil
-		}
-	}
-	return users.User{}, apperr.NotFound("user not found")
-}
-
-func (f *fakeUserStore) SetOTPSecretPending(_ context.Context, _ uuid.UUID, _ string) error {
-	return nil
-}
-
-func (f *fakeUserStore) ActivateOTPSecret(_ context.Context, _ uuid.UUID, _ string) error {
-	return nil
-}
-
-type fakeTokenStore struct{}
-
-func (fakeTokenStore) WithTx(database.Querier) auth.TokenStore         { return fakeTokenStore{} }
-func (fakeTokenStore) Create(context.Context, auth.RefreshToken) error { return nil }
-func (fakeTokenStore) ByHashForUpdate(context.Context, []byte) (auth.RefreshToken, error) {
-	return auth.RefreshToken{}, apperr.NotFound("refresh token not found")
-}
-func (fakeTokenStore) Revoke(context.Context, uuid.UUID, time.Time) error       { return nil }
-func (fakeTokenStore) RevokeFamily(context.Context, uuid.UUID, time.Time) error { return nil }
-func (fakeTokenStore) RevokeUser(context.Context, uuid.UUID, time.Time) error   { return nil }
-func (fakeTokenStore) DeleteExpired(context.Context, time.Time) (int64, error)  { return 0, nil }
-
-type fakeTransactor struct{}
-
-func (fakeTransactor) WithTx(context.Context, func(context.Context, database.Querier) error) error {
-	return nil
-}
-
-func newTestAuthService(t *testing.T, otpEnabled bool) *auth.Service {
-	t.Helper()
-	hash, err := users.HashPassword("correct horse battery staple")
-	require.NoError(t, err)
-	user := users.User{
-		ID:           uuid.New(),
-		Email:        "alice@example.com",
-		PasswordHash: hash,
-		OTPSecret:    "",
-	}
-	if otpEnabled {
-		user.OTPSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
-	}
-	userStore := &fakeUserStore{byEmail: map[string]users.User{user.Email: user}}
-	issuer := auth.NewTokenIssuer("01234567890123456789012345678901", 15*time.Minute)
-	return auth.NewService(userStore, fakeTokenStore{}, fakeTransactor{}, issuer, 30*24*time.Hour)
-}
-
 func TestLoginPageRendersWithTotpField(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, true))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/login?email=alice@example.com", nil)
@@ -98,7 +25,7 @@ func TestLoginPageRendersWithTotpField(t *testing.T) {
 }
 
 func TestLoginPageRendersWithoutTotpField(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/login?email=alice@example.com", nil)
@@ -114,7 +41,7 @@ func TestLoginPageRendersWithoutTotpField(t *testing.T) {
 }
 
 func TestLoginPageScriptWiresTOTPFlow(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/static/js/app.js", nil)
@@ -128,7 +55,7 @@ func TestLoginPageScriptWiresTOTPFlow(t *testing.T) {
 }
 
 func TestIndexRendersWithoutAuth(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -153,11 +80,12 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `max-h-[85vh]`)
 	require.Contains(t, body, `max-w-[90vw]`)
 	require.Contains(t, body, `rounded-full`)
-	require.Contains(t, body, `/static/vendor/pdfjs/pdf.min.js`)
+	// PDF.js is loaded lazily as an ES module; no legacy UMD bundle remains.
+	require.NotContains(t, body, `/static/vendor/pdfjs/pdf.min.js`)
 }
 
 func TestAppJSWiresPreviewFlow(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/static/js/app.js", nil)
@@ -172,17 +100,18 @@ func TestAppJSWiresPreviewFlow(t *testing.T) {
 	require.Contains(t, body, "URL.revokeObjectURL")
 	require.Contains(t, body, "application/pdf")
 	require.Contains(t, body, `mime.startsWith("image/")`)
-	require.Contains(t, body, "pdfjsLib")
+	require.Contains(t, body, `await import("/static/vendor/pdfjs/pdf.min.mjs")`)
 	require.Contains(t, body, "getDocument")
-	require.Contains(t, body, "pdf.worker.min.js")
+	require.Contains(t, body, "pdf.worker.min.mjs")
 	require.Contains(t, body, "isEvalSupported: false")
-	require.Contains(t, body, "pdfDoc.destroy()")
+	require.Contains(t, body, "useWasm: false")
+	require.Contains(t, body, "destroyPDFTask(pdfLoadingTask)")
 	require.Contains(t, body, `"pdf-canvas"`)
 	require.Contains(t, body, `"preview-pdf-wrap"`)
 }
 
 func TestStaticServesEmbeddedAsset(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/static/css/app.css", nil)
@@ -194,14 +123,18 @@ func TestStaticServesEmbeddedAsset(t *testing.T) {
 }
 
 func TestStaticServesVendoredAssets(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	for _, path := range []string{
 		"/static/vendor/tailwind.min.css",
 		"/static/vendor/lucide.min.js",
 		"/static/vendor/InterVariable.woff2",
-		"/static/vendor/pdfjs/pdf.min.js",
-		"/static/vendor/pdfjs/pdf.worker.min.js",
+		"/static/vendor/pdfjs/pdf.min.mjs",
+		"/static/vendor/pdfjs/pdf.worker.min.mjs",
+		"/static/vendor/pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap",
+		"/static/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf",
+		"/static/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js",
+		"/static/vendor/pdfjs/wasm/openjpeg_nowasm_fallback.js",
 		"/static/js/theme-init.js",
 	} {
 		t.Run(path, func(t *testing.T) {
@@ -211,12 +144,25 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.NotEmpty(t, rec.Body.Bytes())
+			if strings.HasSuffix(path, ".mjs") || strings.HasSuffix(path, ".js") {
+				kind, _, err := mime.ParseMediaType(rec.Header().Get("Content-Type"))
+				require.NoError(t, err)
+				require.Contains(t, []string{"text/javascript", "application/javascript"}, kind, "ES modules require a JavaScript MIME type with nosniff")
+			}
 		})
 	}
 }
 
+func TestLegacyPDFBundlesAreNotServed(t *testing.T) {
+	for _, path := range []string{"/static/vendor/pdfjs/pdf.min.js", "/static/vendor/pdfjs/pdf.worker.min.js"} {
+		rec := httptest.NewRecorder()
+		NewHandler().Static(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusNotFound, rec.Code)
+	}
+}
+
 func TestSetupPageRenders(t *testing.T) {
-	h := NewHandler(newTestAuthService(t, false))
+	h := NewHandler()
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/settings/2fa", nil)

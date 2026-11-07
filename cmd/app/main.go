@@ -23,8 +23,8 @@ const usage = `gocloudengine
 Usage:
   app serve [flags]                 start the HTTP server
   app migrate <up|down|reset|version>  manage database migrations
-  app user create --email x --password y [--quota-bytes N]
-  app fsck [--delete-orphans] [--grace=1h]  check metadata vs storage
+  app user create --email x --password-stdin [--quota-bytes N]
+  app fsck [--batch N] [--samples N] [--metadata-only]  read-only audit
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics
   app version                       print the build version

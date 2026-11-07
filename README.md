@@ -32,7 +32,7 @@ TOTP two-factor authentication, streaming transfers and public share links.
 - 🖥️ **Web UI with dark / light theme** — responsive layout, breadcrumbs, context menus,
   drag & drop upload and a clean file browser. Theme choice is remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
-  background, including concurrent requests, so users stay signed in without interruption.
+  background with Web Locks coordination across tabs; unsupported/ambiguous refresh fails closed and requires sign-in.
 - 🛡️ **Two-factor authentication (TOTP)** — enroll from the UI, confirm a 6-digit code,
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
@@ -52,7 +52,7 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ### Prerequisites
 
-- **Go 1.27+**
+- **Go 1.27.3**
 - **Docker** with **Docker Compose** (used for PostgreSQL)
 - `make` (optional, but convenient)
 
@@ -125,7 +125,7 @@ make build          # produces bin/app
 ```
 
 `make build` stamps the version from `git describe --tags`. The Docker image is
-multi-stage (`golang:1.27-alpine` → `distroless/static:nonroot`) and runs as UID/GID 65532.
+multi-stage (exact Go 1.27.3 → distroless Debian 12 nonroot, both pinned by digest) and runs as UID/GID 65532.
 </details>
 
 ### Configuration
@@ -176,8 +176,9 @@ consumed, and dependencies are wired manually in `cmd/app`.
 
 **Storage.** PostgreSQL is the single source of truth for metadata: users, refresh tokens,
 folders, files and share links. File bytes live on the local filesystem under
-`STORAGE_ROOT`, behind a `Storage` interface — which keeps an S3 backend a drop-in
-addition requiring its own contracts later. Uploads confirm pending on primary, stream
+`STORAGE_ROOT`, behind a `Storage` interface. It requires seeking, independent reader
+lifetime and local publication/cleanup guarantees; a network/S3 adapter needs a separate
+design rather than a simple backend substitution. Uploads confirm pending on primary, stream
 without SQL locks, publish without overwrite, then atomically finalize file + journal state.
 Successful local publication syncs file data/mode and the shard-directory chain; errors
 after publication preserve the final blob for journal resolution. The filesystem and
@@ -210,16 +211,103 @@ docs/DESIGN.md       detailed design document and API reference
 ## 🧪 Testing
 
 ```bash
-make test              # unit tests with the race detector
-make test-integration  # integration tests (requires Docker / testcontainers)
-make lint              # golangci-lint
+make test                    # go test -mod=readonly ./..., JSON evidence in artifacts/
+make test-race               # go test -mod=readonly -race ./...
+make vet                    # go vet -mod=readonly ./...
+make check                  # gofmt, mod verify/tidy, version/action pins
+make lint                   # pinned golangci-lint, explicit B6 baseline; full report retained
+make test-integration POSTGRES=16  # real isolated PostgreSQL, integration tags, cmd/app too
+make test-integration POSTGRES=17
+make test-critical          # 12 barrier-based SQL regressions, each repeated 3 times
+make fuzz                  # five bounded fuzz targets, 3 seconds each
 ```
+
+Integration needs a local Docker daemon; missing Docker/build tags cannot silently pass.
+No commands above use `data/` or an existing PostgreSQL volume. The lint gate rejects new
+findings; it does **not** mean that the full legacy lint report is clean.
+
+Browser tests (Linux amd64, Python 3.12 or 3.14):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes --only-binary=:all: -r test/acceptance/requirements.lock
+.venv/bin/python -m playwright install chromium
+# On Ubuntu, install OS libraries with: .venv/bin/python -m playwright install-deps chromium
+export CHROMIUM_PATH="$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+make test-browser PYTHON=.venv/bin/python
+```
+
+On Arch, `CHROMIUM_PATH=/usr/bin/chromium` uses system Chromium instead. B4/B5 tests use a
+controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and temporary
+storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
+two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
+Test accounts, profiles and containers are isolated and removed after execution.
+
+## Builds, releases and dependency audit
+
+```bash
+make build                   # backend build never regenerates frontend assets
+make assets-check            # checksums + byte-identical pinned Tailwind rebuild
+make docker-build            # production binary/templates/static assets/migrations, nonroot
+make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.3, linux/amd64 candidate
+(cd dist && sha256sum -c SHA256SUMS)
+python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
+```
+
+`release.yml` runs on version tags or explicit dispatch, repeats CI, builds/checks the
+binary twice, verifies it equals the container binary, generates SBOM/checksums and runs
+a production TLS/readiness/restore smoke. It saves candidates as Actions artifacts and
+**does not publish a release or registry image**. No publishing secrets are configured.
+For a local uncommitted dry-run use `release.py --allow-dirty --version local-test`; its
+build metadata explicitly records `dirty=true`. Such output is not a release.
+
+`security.yml` runs weekly/on demand. Go reachability, all Go modules, final image and
+browser SBOMs/raw findings are retained. Exit 2 means scanner/tool/network failure;
+exit 10 means blocking findings; neither is PASS. See [B7](docs/B7_IMPLEMENTATION.md) for
+current blockers (including test-dependency findings), the PDF.js 6.5.438 remediation,
+the lint baseline and exact verified versions/digests. Mitigations do not waive HIGH
+findings in either gate. SBOMs are inventories,
+not proof of absence of vulnerabilities. Tool/action/image locks and browser provenance
+are documented in [vendor README](internal/web/static/vendor/README.md); updates require
+reviewed upstream hashes, regenerated reports and the same regression/smoke checks.
+Focused PDF parser/lifecycle regressions run without npm dependencies:
+`GOMAXPROCS=2 UV_THREADPOOL_SIZE=2 node --test --test-isolation=none --test-concurrency=1 test/acceptance/pdf_test.mjs`
+(Node 26 was used locally). These tests do not replace Chromium rendering E2E.
+
+## Production operations and limits
+
+Use [B2 production deployment](docs/B2_IMPLEMENTATION.md), not the development Compose,
+for public TLS ingress, secrets, DB role separation and hardening. Paired offline backup:
+
+```bash
+python3 scripts/backup.py --env-file .env.prod backup backups/NEW_EMPTY_DIRECTORY
+python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
+# Restore only into explicitly selected fresh recovery volumes/environment:
+python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
+```
+
+Backup stops writers/maintenance and pairs PostgreSQL metadata/upload journal with blob
+bytes and SHA-256. Target RPO is 24h and initial RTO 4h for <=100 GiB, subject to measured,
+verified off-host backups and restore drills; online uploads are not a consistent backup.
+`app fsck` is read-only, verifies SHA-256 by default and caps samples (`--metadata-only`
+skips hashing); `--delete-orphans` is rejected. Janitor has bounded passes and retries
+failed victims; it does not collect arbitrary untracked blobs or delete active staging
+by age. Missing bytes cannot be reconstructed by fsck. See B2/B6 for recovery steps.
+
+Default upload maximum is 1 GiB; the supported configured bound is 1 TiB, with matching
+quota/staging/journal/free-space budgets and ingress/deadline settings. Process upload
+budgets do not imply distributed coordination. Folder pages max/default 1000, UI pages
+200; pages are live keyset scans, not a snapshot. Browser downloads/previews still collect
+a full Blob in memory (A18 is not part of B7). Local Put success means file and required
+directory entries were fsynced under the filesystem/hardware assumptions in
+[B6](docs/B6_IMPLEMENTATION.md); power-loss guarantees were not tested by cutting power.
+A successful CI alone is not a production-readiness claim.
 
 ## 🛠 What I'd do next
 
 - **WebDAV endpoint** — mount storage as a network drive in Finder, Explorer and rclone.
-- **S3-compatible backend** — implement the existing `Storage` interface for AWS S3,
-  MinIO and R2, enabling horizontal scaling and cheaper cold storage.
+- **S3-compatible backend** — design ranged reads/seek, reader lifetime, publication and
+  maintenance capabilities before implementing an adapter for AWS S3, MinIO or R2.
 - **User registration** — self-service sign-up with email verification and invite codes,
   while keeping the CLI as an admin fallback.
 

@@ -34,7 +34,8 @@ type UploadCleanupStorage interface {
 	DeleteUpload(context.Context, storage.UploadIdentity) error
 }
 
-// All limits are explicit. This worker is opt-in, not installed in production.
+// UploadReconcilePolicy bounds work. Production activates the worker behind the upload
+// rollout gate; confirmed-aborted cleanup never collects untracked objects.
 // Batch is a TOTAL task budget across expiry and aborted cleanup, not per queue.
 type UploadReconcilePolicy struct {
 	Batch, Concurrency                                                    int
