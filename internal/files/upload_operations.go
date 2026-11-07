@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
 
@@ -31,11 +32,12 @@ var (
 )
 
 type UploadIntent struct {
-	FileID     uuid.UUID
-	StorageKey string
-	Name       string
-	FolderID   *uuid.UUID
-	TTL        time.Duration
+	FileID       uuid.UUID
+	StorageKey   string
+	Name         string
+	FolderID     *uuid.UUID
+	TTL          time.Duration
+	ReserveBytes int64 // Requested upper bound, never Content-Length.
 }
 
 type UploadOperation struct {
@@ -45,7 +47,8 @@ type UploadOperation struct {
 	State               UploadState
 	CreatedAt           time.Time
 	ExpiresAt           time.Time
-	Expired             bool // Sampled from clock_timestamp() after row locking.
+	Expired             bool   // Sampled from clock_timestamp() after row locking.
+	ReservedBytes       *int64 // NULL only for trusted legacy/lower-level fixtures.
 }
 
 // UploadedContent describes an already completed storage write. This repository
@@ -62,6 +65,13 @@ type UploadOperations struct {
 	db       *sql.DB
 	capacity int64
 	rechecks []time.Duration
+	maxFiles int64
+}
+
+func (r *UploadOperations) WithFileLimit(n int64) *UploadOperations {
+	clone := *r
+	clone.maxFiles = n
+	return &clone
 }
 
 func NewUploadOperations(db *sql.DB) *UploadOperations { return &UploadOperations{db: db} }
@@ -158,7 +168,7 @@ func (r *UploadOperations) withTx(ctx context.Context, ownerID, operationID uuid
 	if !primary {
 		return fmt.Errorf("upload transaction requires PostgreSQL primary")
 	}
-	bound := &UploadOperationTx{tx: tx, ctx: ctx, ownerID: ownerID, id: operationID, quota: quota}
+	bound := &UploadOperationTx{tx: tx, ctx: ctx, ownerID: ownerID, id: operationID, quota: quota, maxFiles: r.maxFiles}
 	if err := fn(bound); err != nil {
 		return err
 	}
@@ -174,12 +184,14 @@ func (r *UploadOperations) withTx(ctx context.Context, ownerID, operationID uuid
 // UploadOperationTx is bound to a single transaction, owner and operation ID.
 // Callers cannot switch operations or supply identity again during finalization.
 type UploadOperationTx struct {
-	tx      *sql.Tx
-	ctx     context.Context
-	ownerID uuid.UUID
-	id      uuid.UUID
-	quota   int64
-	err     error
+	tx       *sql.Tx
+	ctx      context.Context
+	ownerID  uuid.UUID
+	id       uuid.UUID
+	quota    int64
+	err      error
+	reserved *int64
+	maxFiles int64
 }
 
 func (t *UploadOperationTx) remember(err *error) {
@@ -216,9 +228,9 @@ func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err err
 	}
 	// Timestamp is sampled once, after the owner lock. No Go/DB clock mixing.
 	_, err = t.tx.ExecContext(t.ctx, `WITH admission AS MATERIALIZED (SELECT clock_timestamp() AS ts)
-		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at)
-		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond' FROM admission`,
-		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds())
+		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at,reserved_bytes)
+		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond',$8 FROM admission`,
+		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds(), t.reserved)
 	if err != nil {
 		return op, fmt.Errorf("create upload operation: %w", err)
 	}
@@ -231,9 +243,9 @@ func (t *UploadOperationTx) Lock() (op UploadOperation, err error) {
 		return op, t.err
 	}
 	var folder uuid.NullUUID
-	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at
+	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at,reserved_bytes
 		FROM upload_operations WHERE id=$1 AND owner_id=$2 FOR UPDATE`, t.id, t.ownerID).Scan(
-		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt)
+		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt, &op.ReservedBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return op, apperr.NotFound("upload operation not found")
 	}
@@ -279,6 +291,18 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 	if content.Size > t.quota-used {
 		return f, apperr.QuotaExceeded("storage quota exceeded")
 	}
+	if op.ReservedBytes != nil && content.Size > *op.ReservedBytes {
+		return f, apperr.QuotaExceeded("upload exceeds its reservation")
+	}
+	if t.maxFiles > 0 {
+		var n int64
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM files WHERE owner_id=$1`, t.ownerID).Scan(&n); err != nil {
+			return f, err
+		}
+		if n >= t.maxFiles {
+			return f, resource.Denied("files")
+		}
+	}
 	if op.FolderID != nil {
 		owned, err := repo.FolderOwned(t.ctx, t.ownerID, *op.FolderID)
 		if err != nil {
@@ -296,7 +320,7 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 		return File{}, err
 	}
 	result, err := t.tx.ExecContext(t.ctx, `UPDATE upload_operations SET state='committed',
-		size=$3, mime=$4, sha256=$5, updated_at=clock_timestamp(), completed_at=clock_timestamp()
+		size=$3, mime=$4, sha256=$5, reserved_bytes=0, updated_at=clock_timestamp(), completed_at=clock_timestamp()
 		WHERE id=$1 AND owner_id=$2 AND state='pending' AND expires_at > clock_timestamp()`,
 		t.id, t.ownerID, content.Size, content.MIME, content.SHA256)
 	if err != nil {
@@ -334,7 +358,7 @@ func (t *UploadOperationTx) Abort(code string, expiredOnly bool) (op UploadOpera
 		return op, ErrUploadNotExpired
 	}
 	result, err := t.tx.ExecContext(t.ctx, `UPDATE upload_operations SET state='aborted', failure_code=$3,
-		updated_at=clock_timestamp(), completed_at=clock_timestamp(), cleanup_next_at=clock_timestamp()
+		reserved_bytes=0, updated_at=clock_timestamp(), completed_at=clock_timestamp(), cleanup_next_at=clock_timestamp()
 		WHERE id=$1 AND owner_id=$2 AND state='pending' AND (NOT $4::boolean OR expires_at <= clock_timestamp())`,
 		t.id, t.ownerID, code, expiredOnly)
 	if err != nil {

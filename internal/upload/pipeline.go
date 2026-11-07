@@ -15,6 +15,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
 
@@ -38,6 +39,39 @@ type Pipeline struct {
 	policy    Policy
 	stopped   atomic.Bool
 	metrics   *uploadCounters
+	resources *resource.UploadBudget
+}
+
+func (p *Pipeline) WithResources(b *resource.UploadBudget) *Pipeline {
+	receiver := *p.receiver
+	receiver.blobs = guardedStorage{UploadStorage: receiver.blobs, budget: b}
+	clone := &Pipeline{receiver: &receiver, finalizer: p.finalizer, policy: p.policy, metrics: p.metrics, resources: b}
+	clone.stopped.Store(p.stopped.Load())
+	return clone
+}
+
+type guardedStorage struct {
+	storage.UploadStorage
+	budget *resource.UploadBudget
+}
+
+func (s guardedStorage) PutUpload(ctx context.Context, id storage.UploadIdentity, r io.Reader) (int64, error) {
+	if err := s.budget.CheckWrite(); err != nil {
+		return 0, err
+	}
+	return s.UploadStorage.PutUpload(ctx, id, &guardedReader{Reader: r, budget: s.budget})
+}
+
+type guardedReader struct {
+	io.Reader
+	budget *resource.UploadBudget
+}
+
+func (r *guardedReader) Read(p []byte) (int, error) {
+	if err := r.budget.CheckWrite(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }
 
 func NewPipeline(journal Journal, executor UploadExecutor, blobs PipelineStorage, policy Policy) (*Pipeline, error) {
@@ -97,6 +131,23 @@ func (p *Pipeline) finish(ctx context.Context, op files.UploadOperation, out Com
 }
 
 func (p *Pipeline) UploadHTTP(w http.ResponseWriter, r *http.Request, owner uuid.UUID, folder *uuid.UUID) (file files.File, err error) {
+	if err = r.Context().Err(); err != nil {
+		return file, err
+	}
+	if p.resources != nil {
+		release, e := p.resources.Acquire(r.Context(), owner.String())
+		if e != nil {
+			// Rejection precedes receiver/body deadlines. net/http must not
+			// drain an unbounded slow HTTP/1 body after the error handler.
+			if r.ProtoMajor == 1 {
+				r.Close = true
+				w.Header().Set("Connection", "close")
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+			}
+			return file, e
+		}
+		defer release()
+	}
 	if err = p.begin(); err != nil {
 		return file, err
 	}
@@ -153,6 +204,16 @@ func uploadError(err error) error {
 // Upload supports trusted in-process readers, using the same immutable journal
 // and finalizer. HTTP must use UploadHTTP so blocked network Read is interruptible.
 func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file files.File, err error) {
+	if err = parent.Err(); err != nil {
+		return file, err
+	}
+	if p.resources != nil {
+		release, e := p.resources.Acquire(parent, in.OwnerID.String())
+		if e != nil {
+			return file, e
+		}
+		defer release()
+	}
 	if err = p.begin(); err != nil {
 		return file, err
 	}
@@ -183,7 +244,7 @@ func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file fi
 	ctx, cancel := context.WithTimeout(parent, b.Operation)
 	defer cancel()
 	admission, stop := context.WithTimeout(ctx, p.policy.AdmissionTimeout)
-	e = p.receiver.journal.CreatePendingUpload(admission, in.OwnerID, op.ID, files.UploadIntent{FileID: op.FileID, StorageKey: op.StorageKey, Name: name, FolderID: in.FolderID, TTL: b.Operation})
+	e = p.receiver.journal.CreatePendingUpload(admission, in.OwnerID, op.ID, files.UploadIntent{FileID: op.FileID, StorageKey: op.StorageKey, Name: name, FolderID: in.FolderID, TTL: b.Operation, ReserveBytes: p.policy.MaxUploadBytes})
 	if e != nil {
 		stop()
 		admission, stop = context.WithTimeout(context.WithoutCancel(ctx), p.policy.ResolutionTimeout)

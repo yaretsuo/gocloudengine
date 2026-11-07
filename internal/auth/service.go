@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 )
 
@@ -48,6 +49,15 @@ type Service struct {
 	totpPeriod time.Duration
 	refreshTTL time.Duration
 	now        func() time.Time
+	passwords  *resource.Pool
+}
+
+var defaultPasswordPool = func() *resource.Pool { p, _ := resource.NewPool(1, 8); return p }()
+
+func (s *Service) WithPasswordPool(pool *resource.Pool) *Service {
+	clone := *s
+	clone.passwords = pool
+	return &clone
 }
 
 func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issuer *TokenIssuer, refreshTTL time.Duration) *Service {
@@ -59,6 +69,7 @@ func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issu
 		totpPeriod: defaultTOTPPeriod,
 		refreshTTL: refreshTTL,
 		now:        time.Now,
+		passwords:  defaultPasswordPool,
 	}
 }
 
@@ -99,20 +110,23 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 	if err != nil {
 		if apperr.IsNotFound(err) {
 			// Equalize timing with the existing-user path.
-			_, _ = users.VerifyPassword(users.DummyPasswordHash(), password)
+			if err := s.passwords.Do(ctx, func() error { _, e := users.VerifyPassword(users.DummyPasswordHash(), password); return e }); err != nil {
+				return users.User{}, err
+			}
 			return users.User{}, apperr.Unauthorized("invalid email or password")
 		}
 		return users.User{}, err
 	}
 
-	if err := s.verifyUserPassword(user, password); err != nil {
+	if err := s.verifyUserPassword(ctx, user, password); err != nil {
 		return users.User{}, err
 	}
 	return user, nil
 }
 
-func (s *Service) verifyUserPassword(user users.User, password string) error {
-	ok, err := users.VerifyPassword(user.PasswordHash, password)
+func (s *Service) verifyUserPassword(ctx context.Context, user users.User, password string) error {
+	var ok bool
+	err := s.passwords.Do(ctx, func() error { var e error; ok, e = users.VerifyPassword(user.PasswordHash, password); return e })
 	if err != nil {
 		return fmt.Errorf("verify password: %w", err)
 	}
@@ -144,7 +158,7 @@ func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password stri
 	if err != nil {
 		return TOTPSetup{}, err
 	}
-	if err := s.verifyUserPassword(user, password); err != nil {
+	if err := s.verifyUserPassword(ctx, user, password); err != nil {
 		return TOTPSetup{}, err
 	}
 	key, err := GenerateTOTPKey(user.Email)

@@ -14,12 +14,14 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
 )
 
 // Config is the complete runtime configuration. It is loaded once at startup
 // and treated as immutable afterwards.
 type Config struct {
+	Resources                                             resource.Limits
 	UploadRechecks                                        []time.Duration
 	UploadTombstoneRetention                              string
 	UploadEnabled                                         bool
@@ -69,6 +71,24 @@ func Load() (Config, error) {
 	}
 
 	var err error
+	cfg.Resources = resource.Defaults()
+	for key, dst := range map[string]*int64{
+		"UPLOAD_STAGING_MAX_BYTES": &cfg.Resources.StagingBytes, "STORAGE_MIN_FREE_BYTES": &cfg.Resources.MinFreeBytes, "STORAGE_MIN_FREE_INODES": &cfg.Resources.MinFreeInodes,
+		"MAX_FILES_PER_USER": &cfg.Resources.Files, "MAX_FOLDERS_PER_USER": &cfg.Resources.Folders, "MAX_SHARES_PER_USER": &cfg.Resources.Shares,
+	} {
+		if *dst, err = envBytes(key, *dst); err != nil {
+			return Config{}, err
+		}
+	}
+	for key, dst := range map[string]*int{"UPLOAD_MAX_CONCURRENT": &cfg.Resources.Uploads, "UPLOAD_MAX_CONCURRENT_PER_USER": &cfg.Resources.UploadsPerUser, "ARGON2_MAX_CONCURRENT": &cfg.Resources.ArgonSlots, "ARGON2_QUEUE_SIZE": &cfg.Resources.ArgonQueue} {
+		if raw := os.Getenv(key); raw != "" {
+			n, e := strconv.Atoi(raw)
+			if e != nil {
+				return Config{}, fmt.Errorf("invalid %s", key)
+			}
+			*dst = n
+		}
+	}
 	if cfg.DatabaseURL, err = secret("DATABASE_URL"); err != nil {
 		return Config{}, err
 	}
@@ -178,6 +198,9 @@ func Load() (Config, error) {
 }
 
 func (c Config) validate() error {
+	if err := c.Resources.Validate(c.MaxUploadBytes); err != nil {
+		return err
+	}
 	if c.TrustProxy && len(c.TrustedProxies) == 0 {
 		return fmt.Errorf("TRUST_PROXY requires an explicit TRUSTED_PROXY_CIDRS allowlist")
 	}

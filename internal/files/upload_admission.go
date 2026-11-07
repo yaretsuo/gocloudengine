@@ -9,12 +9,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
 type PendingConfirmation struct {
 	Operation      UploadOperation
 	Remaining      time.Duration
-	AvailableBytes int64 // A hint, not a reservation or final quota check.
+	AvailableBytes int64 // Confirmed reservation, or legacy hint for old fixtures.
 }
 
 // CreatePendingUpload is only T1. It never writes bytes or creates files.
@@ -48,7 +49,36 @@ func (r *UploadOperations) CreatePendingUpload(ctx context.Context, owner, id uu
 			return err
 		}
 		if used > tx.quota {
+			resource.CountRejection("quota")
 			return apperr.QuotaExceeded("storage quota exceeded")
+		}
+		var pending, count int64
+		var reserved string
+		// SUM(bigint) is numeric; clamp in SQL before casting to avoid overflow
+		// from deliberately conservative migration charges on old operations.
+		if err := tx.tx.QueryRowContext(ctx, `SELECT count(*),LEAST(COALESCE(sum(reserved_bytes),0),9223372036854775807)::text FROM upload_operations WHERE owner_id=$1 AND state='pending'`, owner).Scan(&pending, &reserved); err != nil {
+			return err
+		}
+		var bytes int64
+		if _, err := fmt.Sscan(reserved, &bytes); err != nil {
+			return err
+		}
+		if r.maxFiles > 0 {
+			if err := tx.tx.QueryRowContext(ctx, `SELECT count(*) FROM files WHERE owner_id=$1`, owner).Scan(&count); err != nil {
+				return err
+			}
+			if count >= r.maxFiles || pending >= r.maxFiles-count {
+				return resource.Denied("files")
+			}
+		}
+		if in.ReserveBytes > 0 {
+			available := tx.quota - used
+			if bytes > available || (available == bytes && pending > 0) {
+				resource.CountRejection("quota")
+				return apperr.QuotaExceeded("quota reserved by other uploads")
+			}
+			charge := min(in.ReserveBytes, available-bytes)
+			tx.reserved = &charge
 		}
 		_, err = tx.Create(in)
 		return err
@@ -101,7 +131,11 @@ func (r *UploadOperations) ConfirmPendingUpload(ctx context.Context, owner, id u
 		if micros > math.MaxInt64/int64(time.Microsecond) {
 			return fmt.Errorf("upload remaining lifetime overflows duration")
 		}
-		result = PendingConfirmation{Operation: op, Remaining: time.Duration(micros) * time.Microsecond, AvailableBytes: max(0, tx.quota-used)}
+		available := max(0, tx.quota-used)
+		if op.ReservedBytes != nil {
+			available = min(available, *op.ReservedBytes)
+		}
+		result = PendingConfirmation{Operation: op, Remaining: time.Duration(micros) * time.Microsecond, AvailableBytes: available}
 		return nil
 	})
 	if err != nil {

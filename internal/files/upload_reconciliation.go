@@ -24,6 +24,7 @@ type CleanupTicket struct {
 
 type UploadJournalStats struct {
 	Rows, Bytes, Pending, Committed, Aborted, PendingDue, CleanupDue, Overdue int64
+	ReservedBytes                                                             int64
 	PendingLag, CleanupLag                                                    time.Duration
 }
 
@@ -266,14 +267,14 @@ func (r *UploadOperations) recordUploadCleanup(ctx context.Context, owner, id uu
 func (r *UploadOperations) UploadJournalStats(ctx context.Context, overdue time.Duration) (s UploadJournalStats, err error) {
 	var pendingLag, cleanupLag float64
 	err = r.db.QueryRowContext(ctx, `WITH t AS (SELECT clock_timestamp() AS n)
-		SELECT count(*),pg_total_relation_size('upload_operations'),
+		SELECT count(*),pg_total_relation_size('upload_operations'),LEAST(COALESCE(sum(reserved_bytes) FILTER(WHERE state='pending'),0),9223372036854775807)::bigint,
 		count(*) FILTER(WHERE state='pending'),count(*) FILTER(WHERE state='committed'),count(*) FILTER(WHERE state='aborted'),
 		count(*) FILTER(WHERE state='pending' AND expires_at<=t.n),
 		count(*) FILTER(WHERE state='aborted' AND cleanup_next_at<=t.n),
 		count(*) FILTER(WHERE (state='pending' AND expires_at<=t.n-$1::bigint*interval '1 microsecond') OR (state='aborted' AND cleanup_next_at<=t.n-$1::bigint*interval '1 microsecond')),
 		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-expires_at))) FILTER(WHERE state='pending'),0),
 		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-cleanup_next_at))) FILTER(WHERE state='aborted'),0)
-		FROM upload_operations CROSS JOIN t`, overdue.Microseconds()).Scan(&s.Rows, &s.Bytes, &s.Pending, &s.Committed, &s.Aborted, &s.PendingDue, &s.CleanupDue, &s.Overdue, &pendingLag, &cleanupLag)
+		FROM upload_operations CROSS JOIN t`, overdue.Microseconds()).Scan(&s.Rows, &s.Bytes, &s.ReservedBytes, &s.Pending, &s.Committed, &s.Aborted, &s.PendingDue, &s.CleanupDue, &s.Overdue, &pendingLag, &cleanupLag)
 	s.PendingLag = time.Duration(pendingLag * float64(time.Second))
 	s.CleanupLag = time.Duration(cleanupLag * float64(time.Second))
 	return

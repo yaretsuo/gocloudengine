@@ -18,6 +18,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpapi"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
@@ -73,6 +74,20 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 	defer store.Close()
+	limits := cfg.Resources
+	// Programmatic integration fixtures predate resource configuration. Load()
+	// always validates explicit limits for deployed processes.
+	if limits.Uploads == 0 {
+		limits = resource.Defaults()
+	}
+	budget, err := resource.NewUploadBudget(limits, cfg.MaxUploadBytes, store.Capacity)
+	if err != nil {
+		return err
+	}
+	passwordPool, err := resource.NewPool(limits.ArgonSlots, limits.ArgonQueue)
+	if err != nil {
+		return err
+	}
 
 	var pipeline *upload.Pipeline
 	var reconciler *maintenance.UploadReconciler
@@ -87,6 +102,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if e != nil {
 			return e
 		}
+		journal = journal.WithFileLimit(limits.Files)
 		if len(cfg.UploadRechecks) > 0 {
 			journal, e = journal.WithRecheckSchedule(cfg.UploadRechecks)
 			if e != nil {
@@ -97,6 +113,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if err != nil {
 			return err
 		}
+		pipeline = pipeline.WithResources(budget)
 		reconciler, err = maintenance.NewUploadReconciler(db, journal, store, cfg.UploadReconcile, log)
 		if err != nil {
 			return err
@@ -109,15 +126,15 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	issuer := auth.NewTokenIssuer(cfg.JWTSecret, cfg.AccessTokenTTL)
 
 	userSvc := users.NewService(userStore, cfg.DefaultQuota)
-	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL)
-	fileSvc := files.NewService(files.NewPostgresRepository(db), tx, store, cfg.MaxUploadBytes, log)
+	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL).WithPasswordPool(passwordPool)
+	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, cfg.MaxUploadBytes, log)
 	if pipeline != nil {
 		fileSvc, err = fileSvc.WithUploader(pipeline)
 		if err != nil {
 			return err
 		}
 	}
-	shareSvc := shares.NewService(shares.NewPostgresRepository(db), fileSvc, cfg.PublicURL)
+	shareSvc := shares.NewService(shares.NewPostgresRepository(db).WithCountLimit(limits.Shares), fileSvc, cfg.PublicURL)
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
 	var metrics *diagnostics.Metrics
 	if cfg.MetricsEnabled {
@@ -125,6 +142,15 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		metrics.Extra = func() map[string]float64 {
 			attempt, success, failures := maintenanceSvc.Diagnostics()
 			values := map[string]float64{"janitor_last_attempt_timestamp_seconds": float64(attempt), "janitor_last_success_timestamp_seconds": float64(success), "janitor_errors_total": float64(failures)}
+			for name, n := range resource.Metrics() {
+				values[name] = n
+			}
+			active, bytes := budget.Snapshot()
+			values["resource_uploads_active"] = float64(active)
+			values["resource_staging_reserved_bytes"] = float64(bytes)
+			a, q := passwordPool.Snapshot()
+			values["resource_argon_active"] = float64(a)
+			values["resource_argon_waiting"] = float64(q)
 			if pipeline != nil {
 				p, r := pipeline.Metrics(), reconciler.Metrics()
 				values["upload_active"] = float64(p.Active)
@@ -134,6 +160,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 				values["upload_journal_bytes"] = float64(r.Journal.Bytes)
 				values["upload_journal_budget_bytes"] = float64(cfg.UploadJournalMaxBytes)
 				values["upload_journal_pending"] = float64(r.Journal.Pending)
+				values["resource_quota_reserved_bytes"] = float64(r.Journal.ReservedBytes)
 				values["upload_cleanup_due"] = float64(r.Journal.CleanupDue)
 				values["upload_cleanup_lag_seconds"] = r.Journal.CleanupLag.Seconds()
 				values["upload_pending_lag_seconds"] = r.Journal.PendingLag.Seconds()

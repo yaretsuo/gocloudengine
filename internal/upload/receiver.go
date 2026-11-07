@@ -129,7 +129,7 @@ func (r *Receiver) receiveHTTP(w http.ResponseWriter, request *http.Request, own
 	// Never accept operation identity from a client or regenerate it on retry.
 	id, fileID, key := uuid.New(), uuid.New(), storage.NewKey()
 	result.Operation = files.UploadOperation{ID: id, OwnerID: owner, FileID: fileID, StorageKey: key, Name: name, FolderID: folder}
-	intent := files.UploadIntent{FileID: fileID, StorageKey: key, Name: name, FolderID: folder, TTL: r.budgets.Operation}
+	intent := files.UploadIntent{FileID: fileID, StorageKey: key, Name: name, FolderID: folder, TTL: r.budgets.Operation, ReserveBytes: r.policy.MaxUploadBytes}
 	admissionCtx, stopAdmission := context.WithTimeout(ctx, r.policy.AdmissionTimeout)
 	defer stopAdmission()
 	createErr := r.journal.CreatePendingUpload(admissionCtx, owner, id, intent)

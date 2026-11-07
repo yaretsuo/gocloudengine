@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
 // Repository is declared by the consumer (the shares service). Owner scoping for
@@ -30,7 +31,14 @@ const (
 )
 
 type PostgresRepository struct {
-	db database.Querier
+	db        database.Querier
+	maxShares int64
+}
+
+func (r *PostgresRepository) WithCountLimit(n int64) *PostgresRepository {
+	clone := *r
+	clone.maxShares = n
+	return &clone
 }
 
 func NewPostgresRepository(db database.Querier) *PostgresRepository {
@@ -38,10 +46,54 @@ func NewPostgresRepository(db database.Querier) *PostgresRepository {
 }
 
 func (r *PostgresRepository) WithTx(q database.Querier) Repository {
-	return &PostgresRepository{db: q}
+	return &PostgresRepository{db: q, maxShares: r.maxShares}
 }
 
 func (r *PostgresRepository) Create(ctx context.Context, s Share) (Share, error) {
+	if r.maxShares > 0 {
+		if db, ok := r.db.(*sql.DB); ok {
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				return Share{}, err
+			}
+			defer tx.Rollback()
+			bound := &PostgresRepository{db: tx, maxShares: r.maxShares}
+			created, err := bound.Create(ctx, s)
+			if err != nil {
+				return Share{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return Share{}, err
+			}
+			return created, nil
+		}
+		var owner uuid.UUID
+		err := r.db.QueryRowContext(ctx, `SELECT owner_id FROM files WHERE id=$1 AND deleted_at IS NULL`, s.FileID).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Share{}, apperr.NotFound("file not found")
+		}
+		if err != nil {
+			return Share{}, err
+		}
+		// Same owner-first serialization as file/folder mutations and uploads.
+		if err := r.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, owner).Scan(&owner); err != nil {
+			return Share{}, err
+		}
+		var live bool
+		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL)`, s.FileID, owner).Scan(&live); err != nil {
+			return Share{}, err
+		}
+		if !live {
+			return Share{}, apperr.NotFound("file not found")
+		}
+		var n int64
+		if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM shares s JOIN files f ON f.id=s.file_id WHERE f.owner_id=$1`, owner).Scan(&n); err != nil {
+			return Share{}, err
+		}
+		if n >= r.maxShares {
+			return Share{}, resource.Denied("shares")
+		}
+	}
 	const query = `
 		INSERT INTO shares (id, file_id, token_hash, expires_at)
 		VALUES ($1, $2, $3, $4)

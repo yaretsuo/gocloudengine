@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
 // Repository is declared by the consumer (the files service). Every method
@@ -54,7 +55,14 @@ const (
 )
 
 type PostgresRepository struct {
-	db database.Querier
+	db         database.Querier
+	maxFolders int64
+}
+
+func (r *PostgresRepository) WithFolderLimit(n int64) *PostgresRepository {
+	clone := *r
+	clone.maxFolders = n
+	return &clone
 }
 
 func NewPostgresRepository(db database.Querier) *PostgresRepository {
@@ -62,7 +70,7 @@ func NewPostgresRepository(db database.Querier) *PostgresRepository {
 }
 
 func (r *PostgresRepository) WithTx(q database.Querier) Repository {
-	return &PostgresRepository{db: q}
+	return &PostgresRepository{db: q, maxFolders: r.maxFolders}
 }
 
 func (r *PostgresRepository) CreateFile(ctx context.Context, f File) (File, error) {
@@ -201,6 +209,36 @@ func (r *PostgresRepository) FolderOwned(ctx context.Context, ownerID, folderID 
 }
 
 func (r *PostgresRepository) CreateFolder(ctx context.Context, f Folder) (Folder, error) {
+	// Trash counts until retention physically removes the metadata; moves do
+	// not add rows. Pool calls open a transaction; bound calls keep its owner lock.
+	if r.maxFolders > 0 {
+		if db, ok := r.db.(*sql.DB); ok {
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				return Folder{}, err
+			}
+			defer tx.Rollback()
+			bound := &PostgresRepository{db: tx, maxFolders: r.maxFolders}
+			created, err := bound.CreateFolder(ctx, f)
+			if err != nil {
+				return Folder{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return Folder{}, err
+			}
+			return created, nil
+		}
+		if err := r.LockOwner(ctx, f.OwnerID); err != nil {
+			return Folder{}, err
+		}
+		var n int64
+		if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM folders WHERE owner_id=$1`, f.OwnerID).Scan(&n); err != nil {
+			return Folder{}, err
+		}
+		if n >= r.maxFolders {
+			return Folder{}, resource.Denied("folders")
+		}
+	}
 	query := `INSERT INTO folders (owner_id, parent_id, name)
 		VALUES ($1, $2, $3)
 		RETURNING ` + folderColumns
