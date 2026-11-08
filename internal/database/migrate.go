@@ -6,243 +6,143 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
-
-	"github.com/golang-migrate/migrate/v4"
-	migratedb "github.com/golang-migrate/migrate/v4/database"
-	migratepgx "github.com/golang-migrate/migrate/v4/database/pgx/v5"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
+	"os"
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-const (
-	migrationLockWait   = 15 * time.Second
-	migrationSQLTimeout = 30 * time.Second
-)
+// DirtyMigrationError describes a persisted, unresolved migration attempt.
+// Version is the signed TARGET version, including -1 for a failed Down of 1.
+type DirtyMigrationError struct{ Version int64 }
 
-type boundedLockDriver struct {
-	migratedb.Driver
-	ctx context.Context
+func (e DirtyMigrationError) Error() string {
+	return fmt.Sprintf("dirty database version %d; inspect the migration outcome before repairing state", e.Version)
 }
 
-func (d *boundedLockDriver) Lock() error {
-	if err := d.ctx.Err(); err != nil {
-		return err
-	}
-	wait := migrationLockWait
-	if deadline, ok := d.ctx.Deadline(); ok && time.Until(deadline) < wait {
-		wait = time.Until(deadline)
-	}
-	if wait <= 0 {
-		return context.DeadlineExceeded
-	}
-	ms := max(int64(1), wait.Milliseconds())
-	// PostgreSQL statement_timeout interrupts pg_advisory_lock itself.
-	if err := d.Driver.Run(strings.NewReader(fmt.Sprintf("SET statement_timeout = '%dms'", ms))); err != nil {
-		return err
-	}
-	if err := d.Driver.Lock(); err != nil {
-		return err
-	}
-	// Run and Lock use the same pinned sql.Conn. DEFAULT would restore the
-	// startup lock budget from RuntimeParams, so install the SQL budget here.
-	setErr := d.Driver.Run(strings.NewReader(fmt.Sprintf("SET statement_timeout = '%dms'", migrationSQLTimeout.Milliseconds())))
-	if setErr != nil || d.ctx.Err() != nil {
-		// Migrate.lock will not call Unlock when Lock returns an error.
-		unlockErr := d.Driver.Unlock()
-		return errors.Join(setErr, d.ctx.Err(), unlockErr)
-	}
-	return nil
+type migrationState struct {
+	version int64
+	dirty   bool
+	present bool
 }
 
-// cloneMigrationDB gives migrate an owned pool with the caller's pgx config,
-// including search_path. Migrate.Close must never receive the caller's pool.
-type ownedMigrationPool struct {
-	db    *sql.DB
-	mu    sync.Mutex
-	conns []*pgx.Conn
+type migrationStep struct {
+	version, target int64
+	name, body      string
 }
 
-func (p *ownedMigrationPool) forceClose() {
-	p.mu.Lock()
-	conns := append([]*pgx.Conn(nil), p.conns...)
-	p.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	for _, conn := range conns {
-		_ = conn.Close(ctx)
+func planMigrations(catalog []sqlMigration, state migrationState, action string) ([]migrationStep, error) {
+	if state.dirty {
+		return nil, DirtyMigrationError{Version: state.version}
 	}
-	_ = p.db.Close()
-}
-
-func cloneMigrationDB(ctx context.Context, db *sql.DB) (*ownedMigrationPool, error) {
-	borrowed, err := db.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var cfg *pgx.ConnConfig
-	err = borrowed.Raw(func(raw any) error {
-		conn, ok := raw.(*stdlib.Conn)
-		if !ok {
-			return fmt.Errorf("migration requires pgx stdlib connection")
+	index := -1
+	if state.present {
+		for i, file := range catalog {
+			if file.version == state.version {
+				index = i
+				break
+			}
 		}
-		cfg = conn.Conn().Config()
-		return nil
-	})
-	closeErr := borrowed.Close()
-	if err := errors.Join(err, closeErr); err != nil {
-		return nil, err
-	}
-	wait := migrationLockWait
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
-		wait = time.Until(deadline)
-	}
-	if wait <= 0 {
-		return nil, context.DeadlineExceeded
-	}
-	if cfg.RuntimeParams == nil {
-		cfg.RuntimeParams = make(map[string]string)
-	}
-	// WithInstance itself takes the migration advisory lock before it returns.
-	// Every private session must therefore start with a server-side statement
-	// timeout; setting it only in our Driver.Lock wrapper would be too late.
-	cfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(max(int64(1), wait.Milliseconds()), 10)
-	pool := &ownedMigrationPool{}
-	pool.db = sql.OpenDB(stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(func(_ context.Context, conn *pgx.Conn) error {
-		pool.mu.Lock()
-		pool.conns = append(pool.conns, conn)
-		pool.mu.Unlock()
-		return nil
-	})))
-	pool.db.SetMaxOpenConns(2)
-	return pool, nil
-}
-
-func newMigrator(ctx context.Context, borrowed *sql.DB) (*migrate.Migrate, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	pool, err := cloneMigrationDB(ctx, borrowed)
-	if err != nil {
-		return nil, err
-	}
-	keep := false
-	defer func() {
-		if !keep {
-			pool.forceClose()
+		if index == -1 {
+			return nil, fmt.Errorf("migration version %d is absent from the embedded catalog", state.version)
 		}
-	}()
-	if err := pool.db.PingContext(ctx); err != nil {
-		return nil, err
 	}
-	driver, err := migratepgx.WithInstance(pool.db, &migratepgx.Config{
-		MigrationsTable: "schema_migrations", StatementTimeout: migrationSQLTimeout,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create migration driver: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		_ = driver.Close()
-		return nil, err
-	}
-	src, err := iofs.New(migrationsFS, "migrations")
-	if err != nil {
-		_ = driver.Close()
-		return nil, fmt.Errorf("create migration source: %w", err)
-	}
-	m, err := migrate.NewWithInstance("iofs", src, "pgx5", &boundedLockDriver{Driver: driver, ctx: ctx})
-	if err != nil {
-		_ = src.Close()
-		_ = driver.Close()
-		return nil, fmt.Errorf("create migrator: %w", err)
-	}
-	// v4.20.1 Migrate.lock has a timer that does not join Driver.Lock. Let
-	// PostgreSQL end the statement first; then Close ends this private session.
-	m.LockTimeout = time.Duration(math.MaxInt64)
-	keep = true
-	return m, nil
-}
-
-func closeMigrator(m *migrate.Migrate) error {
-	sourceErr, dbErr := m.Close()
-	return errors.Join(sourceErr, dbErr)
-}
-
-func stopMigratorOnCancel(ctx context.Context, m *migrate.Migrate) func() bool {
-	return context.AfterFunc(ctx, func() {
-		select {
-		case m.GracefulStop <- true:
-		default:
+	var steps []migrationStep
+	if action == "up" {
+		for _, file := range catalog[index+1:] {
+			steps = append(steps, migrationStep{file.version, file.version, file.upName, file.up})
 		}
-	})
+		return steps, nil
+	}
+	if action != "down" && action != "reset" {
+		return nil, fmt.Errorf("unknown migration action %q", action)
+	}
+	if index == -1 && action == "down" {
+		return nil, fmt.Errorf("no migration to roll back: %w", os.ErrNotExist)
+	}
+	for i := index; i >= 0; i-- {
+		target := int64(-1)
+		if i > 0 {
+			target = catalog[i-1].version
+		}
+		file := catalog[i]
+		steps = append(steps, migrationStep{file.version, target, file.downName, file.down})
+		if action == "down" {
+			break
+		}
+	}
+	return steps, nil
 }
 
-func runMigration(ctx context.Context, db *sql.DB, action string, fn func(*migrate.Migrate) error) (err error) {
+func runMigration(ctx context.Context, db *sql.DB, action string) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	m, err := newMigrator(ctx, db)
+	catalog, err := migrationCatalog(migrationsFS)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, closeMigrator(m)) }()
-	defer stopMigratorOnCancel(ctx, m)()
-	err = fn(m)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(err, migrate.ErrNoChange) {
-		return nil
-	}
+	session, err := openMigrationSession(ctx, db)
 	if err != nil {
-		return fmt.Errorf("migrate %s: %w", action, err)
+		return err
 	}
-	return nil
+	defer func() { err = errors.Join(err, session.close()) }()
+	steps, err := planMigrations(catalog, session.state, action)
+	if err != nil {
+		return err
+	}
+	for _, step := range steps {
+		// Graceful cancellation stops dispatch between files. A started file and
+		// its bookkeeping finish boundedly, like the previous GracefulStop contract.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := session.apply(step); err != nil {
+			return errors.Join(fmt.Errorf("migrate %s version %d (%s): %w", action, step.version, step.name, err), ctx.Err())
+		}
+	}
+	return ctx.Err()
 }
 
-// Up applies all pending migrations.
-func Up(ctx context.Context, db *sql.DB) error {
-	return runMigration(ctx, db, "up", func(m *migrate.Migrate) error { return m.Up() })
+// Up applies all remaining embedded migrations, stopping at unresolved dirty state.
+func Up(ctx context.Context, db *sql.DB) error { return runMigration(ctx, db, "up") }
+
+// Down rolls back exactly one migration. The CLI additionally guards the journal.
+func Down(ctx context.Context, db *sql.DB) error { return runMigration(ctx, db, "down") }
+
+// Reset rolls back all migrations. Intended for empty, disposable development DBs.
+func Reset(ctx context.Context, db *sql.DB) error { return runMigration(ctx, db, "reset") }
+
+func publicMigrationVersion(state migrationState) (uint, bool, error) {
+	if !state.present {
+		return 0, false, nil
+	}
+	if state.version == -1 {
+		return 0, true, DirtyMigrationError{Version: -1}
+	}
+	v := state.version
+	if v <= 0 {
+		return 0, state.dirty, fmt.Errorf("invalid migration version")
+	}
+	if uint64(v) > uint64(^uint(0)) {
+		return 0, state.dirty, fmt.Errorf("migration version exceeds platform uint")
+	}
+	return uint(v), state.dirty, nil
 }
 
-// Down rolls back exactly one migration.
-func Down(ctx context.Context, db *sql.DB) error {
-	return runMigration(ctx, db, "down", func(m *migrate.Migrate) error { return m.Steps(-1) })
-}
-
-// Reset rolls back all migrations. Intended for local development only.
-func Reset(ctx context.Context, db *sql.DB) error {
-	return runMigration(ctx, db, "reset", func(m *migrate.Migrate) error { return m.Down() })
-}
-
-// Version reports the current migration version. version is 0 when none has
-// been applied yet.
+// Version reports persisted state without clearing dirty. A failed Down of the
+// first migration returns a DirtyMigrationError instead of hiding its -1 sentinel.
 func Version(ctx context.Context, db *sql.DB) (version uint, dirty bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
-	m, err := newMigrator(ctx, db)
+	session, err := openMigrationSession(ctx, db)
 	if err != nil {
 		return 0, false, err
 	}
-	defer func() { err = errors.Join(err, closeMigrator(m)) }()
-	version, dirty, err = m.Version()
-	if ctx.Err() != nil {
-		return 0, false, ctx.Err()
+	defer func() { err = errors.Join(err, session.close()) }()
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
 	}
-	if errors.Is(err, migrate.ErrNilVersion) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("migration version: %w", err)
-	}
-	return version, dirty, nil
+	return publicMigrationVersion(session.state)
 }

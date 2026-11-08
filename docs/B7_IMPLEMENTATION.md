@@ -1,20 +1,681 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
 История B7 начата 2026-11-07 на `main` / `f91a709` (B6), с чистого дерева.
-Текущее исправление CI — **2026-11-08**, ветка **b7-ci-security**, исходный HEAD **8bd38fc**,
-draft PR **#1**. Рабочее дерево перед этим исправлением чистое. В рамках текущей
+Текущий этап **B7.6** — migration runner candidate, **2026-11-08**, ветка
+**b7-ci-security**, HEAD **35fa315**, draft PR **#1**. Незакоммиченные отчёты
+B7.4/B7.5 сохранены. В рамках текущей
 работы commit, push, merge, GitHub Release и registry publication не выполнялись.
-Schema **12**, Docker pins/guard и security policy не менялись. Ниже описано
-узкое исправление lifecycle heartbeat и acceptance fixtures.
+В B7.6 заменён migration helper и удалён migrate dependency carrier. Все 24 SQL,
+schema **12**, deployment, Docker pins/guard и security policy не менялись.
 
-**B7 остаётся BLOCKED.** Второй удалённый Actions run **42496292882** подтвердил
-установку Docker **29.9.3**, Docker guard и Go unit/race/vet/lint job — **PASS**.
-Остались четыре acceptance failures; изменения ниже ещё не запускались на runner.
-Кроме них сохраняются три module HIGH из B7.3: **CVE-2026-41567**,
-**CVE-2026-42306** (Docker module), **CVE-2026-32286** (pgproto3/v2).
-Их graph-only статус не снимает блокировку test dependency audit.
+**B7 остаётся BLOCKED.** Пользователь подтвердил **GitHub Actions CI #15 — SUCCESS**
+на текущем этапе; прежние четыре CI failures ниже — исторический срез, не текущие
+блокеры. Обычный CI не заменяет отдельный scheduled/manual `security.yml`.
+В базовом 35fa315 оставались **CVE-2026-41567**, **CVE-2026-42306** и
+**CVE-2026-32286**. Candidate B7.6 удаляет их module paths; diagnostic offline
+audit даёт 0 HIGH/CRITICAL. Полные metadata/security/PG checks ещё не завершены,
+поэтому итог candidate — **READY FOR HOST VALIDATION**, не release acceptance.
 PDF Chromium E2E ранее подтверждён на хосте: 1 test PASS, 6.261s, Chromium
 156.0.8078.79. Это отдельный результат, не PASS текущего two-tab fixture.
+
+## B7.6 — PostgreSQL migration runner candidate
+
+**READY FOR HOST VALIDATION. B7 остаётся BLOCKED.** Реализация и узкие локальные
+проверки готовы; ниже явно выделены неисполненные PostgreSQL checks и incomplete
+security evidence. Это не утверждение полной SQL compatibility или production
+readiness. Исходные B7.4/B7.5 отчёты ниже сохранены без переписывания результатов.
+Evidence текущего этапа — ignored `artifacts/b76/`.
+
+### Архитектура и использованный контракт
+
+Прямые imports migrate удалены из двух мест. Реально использовались только
+`database.Up`, `Down`, `Reset`, `Version`; прежний внутренний `Steps(-1)` теперь
+реализован планом одного Down. Force и произвольные Steps в app API/CLI не
+использовались и не добавлены. Не воспроизводится registry/plugin API migrate.
+
+- `migration_catalog.go`: валидирует весь embedded каталог до DB mutation,
+  numeric order, positive int64 versions, duplicate/missing up/down pairs.
+  SQL остаётся opaque body; semicolons/PLpgSQL не парсятся и не переписываются.
+- `migrate.go`: state/planning, четыре прежние helper signatures и typed
+  `DirtyMigrationError{Version int64}`. Dirty никогда не исправляется автоматически.
+  Up идёт до конца каталога, Down выбирает один predecessor, Reset — весь
+  обратный план. Каталог может иметь numeric gaps, target берётся из каталога.
+- `migration_session.go`: копирует pgx configuration из временно заимствованного
+  caller connection, включая search_path/TLS/DialFunc, открывает **своё** pgx
+  connection. Shared pool не закрывается. Bootstrap/metadata client budget —
+  30s, connect ≤15s, lock wait server-side ≤15s/оставшегося caller deadline;
+  после lock server timeout 30s. Lock acquisition synchronous, без detached
+  goroutine и без позднего acquire после возврата helper-а.
+- Session advisory key сохранён точно, включая CRC32 uint32 overflow и порядок
+  schema/table/database; три frozen golden vectors проверены. Lock держится
+  через ensure-table, чтение состояния и все file/state transactions.
+- Создание таблицы — только при отсутствии, под lock. Формат прежний:
+  `schema_migrations(version bigint NOT NULL PRIMARY KEY, dirty boolean NOT NULL)`.
+  Existing table не сбрасывается/не пересоздаётся. Состояние записывается
+  UPDATE/INSERT с проверкой expected version/dirty; последний successful Down
+  удаляет единственную sentinel row, как прежнее nil state. TRUNCATE не нужен.
+- Каждый файл: **commit dirty(target) → file transaction commit → commit
+  clean(target)**. Явная file transaction сохраняет прежнюю implicit atomicity
+  нынешних SQL и делает COMMIT boundary доступным wire tests. Она не включает
+  dirty marker. Ошибка любого commit означает stop/unresolved, без retry SQL.
+- Graceful cancellation сохранена между файлами: начатый файл и bookkeeping
+  завершаются со своими 30s budgets; следующий не запускается. Cancel не
+  объявляется доказательством rollback и не обещает мгновенного interrupt.
+  Lock wait без caller deadline может занять до 15s, как прежде.
+- Explicit unlock/owned close имеют отдельный cleanup budget. Учтён pgx async
+  close: IsClosed может предшествовать закрытию socket. При pending cleanup
+  runner закрывает **только owned socket** и ждёт CleanupDone boundedly;
+  timeout возвращается как ошибка. Нельзя немедленно считать освобождёнными
+  server locks при network failure: PostgreSQL освобождает их при disconnect.
+
+### Семантическая совместимость
+
+| Операция/состояние | Старое → новое | Статус |
+|---|---|---|
+| Fresh Up / clean v1…11 | Оставшийся numeric prefix до 12, прежние SQL | Сохранено в плане; real SQL validation pending |
+| Up clean 12 | Успешный no-op без state/data rewrite | Сохранено; regression проверяет xmin и revoked_at |
+| Down / Reset | Один файл / все down files, не Drop database | Сохранено; CLI journal guard не изменён |
+| Empty state | Version=0,false; Reset no-op; Down error | Сохранено |
+| Dirty positive version | Version возвращает v,true; Up/Down/Reset отказывают | Сохранено; error type принадлежит database, tests обновлены только по type/import |
+| Failed Up / Down | Persisted version — **target**, dirty=true, SQL file rollback | Сохранено, включая target 11 при failed Down 12 |
+| Failed Down 1 | Raw (-1,true) сохраняется | Сохранено; Version теперь возвращает typed error и dirty=true, CLI exit 1 вместо прежнего скрытия dirty |
+| Invalid multi-row/zero/negative state | Прежний LIMIT 1/нулевое отображение могли скрыть invalid state | Явный отказ; это hardening невалидного состояния, не его нормализация |
+| Lock namespace, session ownership | Тот же bigint key, pinned session через все transactions | Golden unit PASS; SQL serialization pending |
+| Caller cancellation/deadline | Stop между файлами, bounded active SQL, context error | Сохранено; metadata/setup дополнительно ограничены client timeout |
+| Unknown COMMIT | Dirty/unknown или уже committed clean, без автоматического replay | Сохранено; actual lost-reply tests добавлены |
+| Runtime/migration roles, startup | Existing Version без CREATE; serve не мигрирует; B2/B3/A02 guards | Код deployment/guards не менялся; production smoke pending |
+
+Расхождения относятся к запрошенному исправлению dirty -1 и отказу принимать
+corrupt state; они не исправляют его автоматически. CLI код не потребовал
+изменений: он уже возвращает ошибку Version до печати «no migrations applied».
+Новый CLI integration проверяет actual os.Exit mapping и unsupported force.
+
+### Regression coverage и фактическое исполнение
+
+Добавлены unit tests каталога, state machine, cancellation-before-DB, signed
+sentinel, immutable historical catalog digest и independent legacy key vectors.
+Все 24 SQL дополнительно сравнены побайтно с HEAD. Старые expected versions,
+lock deadlines и B6 index migration expectations не подменялись. В прежнем
+lifecycle test изменены только внешний error type, frozen legacy key вместо
+upstream helper и fixture application_name для ограниченной диагностики.
+
+Новый integration fixture применяет исторический SQL **напрямую**, независимо
+от нового planner/state writer, и создаёт legacy state table. Данные включают
+users, zero-byte file metadata, refresh rows и active TOTP secret там, где это
+позволяет исходная версия. Это полезная независимая prefix fixture, но **не
+исполненный one-time comparison с прежним бинарником**; такой comparison pending.
+
+| Сценарий | Test / result |
+|---|---|
+| Fresh →12, Reset, nil state | TestMigrationRunnerFreshAndReset; **compile PASS / SQL SKIP** |
+| Existing clean 1,2,3,4,5,6,7,8,9,10,11,12 →12 | TestMigrationRunnerLegacyVersions, 12 subcases; данные/OTP/session revocation/no-op; **compile PASS / все SQL SKIP** |
+| Dirty -1 и 1…12, invalid rows | TestMigrationRunnerDirtyAndInvalidStates; **compile PASS / SQL SKIP** |
+| Failed Down 1, raw (-1,true) | TestMigrationRunnerFailedDownSentinel; **compile PASS / SQL SKIP** |
+| Failed Up 12 / failed Down 12 | TestMigrationRunnerFileRollback; first DDL must roll back, target dirty preserved; **compile PASS / SQL SKIP** |
+| Concurrent Up | TestMigrationRunnerConcurrentSerialization; real relation/advisory barriers, pool/locks checks; **compile PASS / SQL SKIP** |
+| Graceful cancel during file 11 | TestMigrationRunnerGracefulCancellation; finish 11, never dispatch 12; **compile PASS / SQL SKIP** |
+| Lost replies: dirty, SQL, clean commits | TestMigrationRunnerWireCommitUnknown; existing commitReplyDropConn consumes real server COMMIT/ReadyForQuery, no mocks; **compile PASS / SQL SKIP** |
+| Actual CLI clean/dirty/-1/force exit codes | TestMigrationCLIStateCompatibility; isolated PostgreSQL + existing CLI subprocess helper; **compile PASS / SQL SKIP** |
+| Existing lifecycle / B6 index / A02 and B4 migrations | Сохранены; tagged compile/vet PASS, **SQL SKIP** |
+
+Все девять новых top-level SQL/CLI tests добавлены в scripts/ci/test.py REQUIRED;
+static check подтвердил существование имён. GitHub matrix PG16/17 не менялась.
+Конкурентность доказывают PostgreSQL lock barriers, не произвольные sleeps.
+Существующий B1 16s test сохранён: он специально проверяет SQL budget > lock budget.
+
+### Dependency graph и security evidence
+
+go.mod: удалены migrate require и более не нужный pgerrcode indirect. Go-jose
+исчез из graph, его override удалён. x/net 0.60.0→0.62.0 сохранён. gRPC selector
+теперь 1.67.0 из containerd, но **resolved source всегда 1.83.2** благодаря
+same-path unversioned replace; прежний version-specific 1.82.0 pin был бы
+недостаточен. Новых прямых modules/фиктивных imports/форков нет. Tidy удалил
+12 go.sum lines (171→159); checksums не отключались и вручную не подменялись.
+
+| Advisory | Базовый 35fa315 | Candidate |
+|---|---|---|
+| CVE-2026-41567 | Docker module 28.5.2 HIGH | docker/docker отсутствует в successful go mod graph и diagnostic MVS inventory |
+| CVE-2026-42306 | Тот же legacy Docker HIGH | Module path отсутствует, finding отсутствует в diagnostic offline audit |
+| CVE-2026-32286 | pgproto3/v2 2.3.3 HIGH | pgproto3/v2, pgx/v4, pgconn отсутствуют |
+
+Это structural removal **трёх исходных findings**, не уже завершённый full
+security gate. MVS diagnostic list уменьшился **251→93 dependencies**; migrate,
+dktest и legacy paths отсутствуют и в graph, и в свежих binaries. Runtime binary
+содержит 15 dependency modules, integration binary — 54, cmd/app integration —55;
+fresh import scopes: 15 runtime /55 compiled-test modules. Testcontainers и
+поддерживаемые Moby API/client остаются для настоящих integration tests.
+
+Обычный `go list -m -json all` **INCOMPLETE**: в cache нет четырёх .info:
+go-spew 1.1.1, go-difflib 1.0.0, genproto/googleapis/rpc
+`v0.0.0-20240903143218-8af14fe29dc1`, protobuf 1.34.2. Отдельная попытка из
+writable temporary metadata cache, с официальным proxy и включённым sumdb,
+также завершилась exit 1: DNS socket operation not permitted. Metadata не
+сочинялись, Error fields сохранены в sidecar. `go mod graph` завершается exit 0.
+
+Для advisory diagnostics создан CycloneDX с **всеми 93 selected/effective pairs**,
+fresh scope labels и явным INCOMPLETE metadata marker. Он не выдаётся за нормальный
+completed scan.py inventory: четыре Error не проходят обычный module_version
+guard. Offline Trivy со всей доступной DB (UpdatedAt
+`2026-11-07T12:52:01.765289267Z`) и coverage validation всех 93 pairs нашёл
+**0 HIGH/CRITICAL**, **CVE-2026-81870 LOW** (otel/sdk 1.44.0) и
+**GO-2026-5932 UNKNOWN** (x/crypto 0.58.0). Они видимы, не исключены; source
+reachability govulncheck ещё не завершён. Online DB freshness не заявляется.
+
+Full collector завершился **error 2** на Docker Unix socket permission denied;
+отдельный --check-gate test также **error 2** из-за отсутствия completed summary.
+Повторных Docker попыток/обхода sandbox не было. Diagnostic 0 HIGH **не является
+test security gate PASS**. Scanner, source fingerprint validation, policy и
+exceptions:[] не менялись; 13 scanner regressions PASS.
+
+### Локальные проверки
+
+| Проверка | PASS / FAIL / SKIP / INCOMPLETE |
+|---|---|
+| Unit parser/state/key/catalog/cancel | **PASS**, initial package 0.003s |
+| internal/database с -race после изменений | **PASS**, финальный package execution 1.011s после cleanup correction |
+| Targeted existing CLI process tests | **PASS**, 0.021s; полный socket lifecycle локально не повторялся |
+| Tagged integration binaries с -race | **PASS compile only**, финальные integration 2.869s / app 1.216s; TestMain/SQL не выполнялись |
+| Tagged vet затронутых packages / runtime build | **PASS**, 0.364s / 1.016s, финальные binaries проверены заново |
+| go mod tidy / go mod tidy -diff | **PASS**, diff пуст |
+| go mod verify | **PASS**, all modules verified в available cache; не доказательство загрузки всех graph-only sources |
+| Lint baseline | **PASS**, 403 оставшихся из 406 known /0 new; три прежних staticcheck findings ушли с wrapper-ом, baseline не расширен |
+| Full go mod graph / source & binary absence legacy | **PASS** |
+| Нормальный go list -m all | **INCOMPLETE**, missing four metadata / sandbox DNS |
+| Full-graph-pair diagnostic SBOM/offline Trivy | **0 HIGH/CRITICAL**, с указанными completeness/freshness ограничениями |
+| Completed test security gate / image + govulncheck | **INCOMPLETE**, error 2; не PASS |
+| PostgreSQL 16 execution | **SKIP**, Docker denied |
+| PostgreSQL 17 execution | **SKIP**, Docker denied |
+| Production/dev/backup restore smoke и old/new oracle comparison | **SKIP**, нужен host Docker; существующий CI #15 проверял старый commit |
+| git diff --check, 24 SQL byte comparisons, required test names | **PASS** |
+
+Одна целевая self-review проверила dirty targets, exact lock arithmetic,
+graceful context handling, CAS state updates и session teardown. Исправлены
+проверка signed→uint conversion, client setup deadline и owned pgx async
+cleanup fence; baseline/source gates не ослаблялись. Неразрешённый mismatch
+валидных dirty/lock semantics не известен; **реальные SQL results пока не
+подтверждены**. Это причина host validation, не повод выставить SQL PASS.
+
+### Host validation, rollout и rollback
+
+На хосте с сетью и Docker из checkout этих файлов запускать **последовательно**:
+
+```bash
+export GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2'
+unset GOCLOUD_RECOVERY_CHILD B6_SQL_BASELINE
+go mod tidy -diff
+go mod verify
+go list -mod=readonly -m -json all > /tmp/gce-b76-modules-host.json
+python3 scripts/ci/docker_guard.py
+for major in 16 17; do
+  export GOCLOUD_TEST_POSTGRES_IMAGE="$(python3 -c 'import json,sys; print(json.load(open("scripts/ci/images.lock.json"))["postgres"+sys.argv[1]])' "$major")"
+  go test -mod=readonly -p 2 -race -tags=integration -count=1 -timeout=8m \
+    -run '^(TestMigration.*|TestB6IndexMigrationPreservesExistingRows|TestUploadMigration.*|TestB4MigrationPreservesFactorAndInvalidatesLegacySessions)$' ./test/integration
+  go test -mod=readonly -p 2 -race -tags=integration -count=1 -timeout=5m \
+    -run '^(TestMigrationCLIStateCompatibility|TestProductionServeRolloutAndWorkerLifecycle)$' ./cmd/app
+done
+go test -mod=readonly -p 2 ./...
+go test -mod=readonly -p 2 -race ./...
+go vet -mod=readonly -p 2 ./...
+docker build --build-arg VERSION=b76 -t gocloudengine:b76 .
+python3 scripts/ci/scan.py --image gocloudengine:b76 --output artifacts/b76/host-security --collect-only
+python3 scripts/ci/scan.py --output artifacts/b76/host-security --check-gate runtime
+python3 scripts/ci/scan.py --output artifacts/b76/host-security --check-gate test
+```
+
+При ошибке не продолжать rollout; оба scope gates должны быть реально проверены,
+collection exit 0 не заменяет их. Затем нужны полный PG suite, repeated critical
+migration concurrency/wire tests, existing production/dev/paired restore smoke,
+one-time old/new comparison и новый CI run. Никакие production volumes не нужны:
+suite использует testcontainers, synthetic accounts и temporary schemas.
+
+Rollout — только после этих checks, с остановленными writers/workers и paired
+backup по B2/A02. На clean 12 candidate Up — no-op. При clean state вернуть
+previous image без Down/Reset и без изменения schema_migrations. При dirty или
+unknown остановить deployment; проверить реальный исход либо восстановить paired
+backup на отдельной пустой цели. Auto-force/replay запрещены. Будущие SQL,
+требующие nontransactional execution, не входят в данный runner contract и
+потребуют отдельного решения; текущие 1–12 этого не требуют.
+
+Изменённые файлы B7.6: `go.mod`, `go.sum`, `internal/database/migrate.go`,
+`migration_catalog.go`, `migration_session.go`, `migrate_test.go`, `doc.go`,
+`test/integration/migrate_lifecycle_test.go`, `migration_runner_test.go`,
+`cmd/app/migrate_integration_test.go`, `scripts/ci/test.py`, `docs/DESIGN.md`
+и этот документ. Предшествующий B7.4/B7.5 diff тоже остаётся в working tree.
+Commit/push/merge не выполнялись. **READY FOR HOST VALIDATION; B7 BLOCKED.**
+
+## B7.5 — feasibility замены golang-migrate
+
+**Рекомендация: GO к отдельной реализации минимального PostgreSQL runner;
+NO-GO для немедленного production rollout.** Существующие SQL, таблица состояния,
+CLI и lock namespace могут быть сохранены без новой SQL migration. Этот раздел
+описывает план, не реализацию. В рабочем дереве не изменены Go sources,
+go.mod/go.sum, SQL, CI/security gates, данные и secrets. Три HIGH текущего
+приложения по-прежнему открыты. Evidence анализа — ignored `artifacts/b75/`.
+
+### Инвентаризация всех мест зависимости
+
+Прямые Go imports найдены ровно в двух файлах:
+
+| Файл / build constraint | Использование |
+|---|---|
+| `internal/database/migrate.go`, без tag | migrate core / database.Driver / database/pgx/v5 / source/iofs; NewWithInstance, Up, Steps(-1), Down, Version, Close, GracefulStop, ErrNoChange, ErrNilVersion; wrapper Lock и owned pool |
+| `test/integration/migrate_lifecycle_test.go`, `integration` | GenerateAdvisoryLockId и errors.As для migrate.ErrDirty |
+
+В собственном коде нет других imports migrate/dktest/legacy pgx под иными tags.
+Явные project constraints — `integration` и `!linux`, также действуют OS filename
+suffixes; migrate.go не platform-specific. Нет отдельного tools module, который
+можно удалить вместо runtime зависимости. Четыре imports в migration helper
+принадлежат одному module migrate/v4, а не независимым driver modules.
+
+Через API `database.Up/Down/Reset/Version` зависят `cmd/app/migrate.go`,
+`cmd/app/serve_integration_test.go` и integration files: `harness_test.go`,
+`migrate_lifecycle_test.go`, `upload_operations_test.go`, `upload_reconciler_test.go`,
+`upload_restore_test.go`, `b4_security_test.go`, `b6_maintenance_test.go`,
+`b6_sql_profile_test.go`. Остальные integration tests используют общий harness.
+CLI вызывают Makefile, dev/prod Compose, browser E2E и deployment/smoke scripts.
+Дополнительно `internal/upload/readiness.go`, B2 grants, `scripts/backup.py`
+и `test/acceptance/b7_e2e.py` читают саму таблицу: её формат менять нельзя.
+
+### Существующий contract, восстановленный из кода
+
+- Embed содержит **24 файла**, версии **1–12**, по `.up.sql` и `.down.sql`,
+  всего **14 233 bytes**. История включает dollar-quoted PL/pgSQL functions
+  и triggers в 8/11. Нельзя делить SQL по `;`. В просмотренных файлах нет
+  transaction-control commands верхнего уровня, VACUUM или CONCURRENTLY;
+  каталог с SHA-256 каждого файла сохранён в evidence, production SQL не менялся.
+- `schema_migrations(version bigint NOT NULL PRIMARY KEY, dirty boolean NOT NULL)`
+  создаётся driver-ом в `current_schema()` под advisory lock. Состояние обычно
+  **одна строка**, не история; пустая таблица означает nil version. PK не
+  запрещает несколько разных versions: это invalid state, не штатная история.
+  Публичный `database.Version` отображает nil version как `(0,false,nil)`;
+  строка `(0,false)` не равнозначна пустой таблице для текущего Up.
+- Up применяет оставшийся префикс до 12; повторный Up на 12 — успешный no-op.
+  Down откатывает **один** файл; Reset вызывает полный Down, не Drop всей БД.
+  Reset пустой базы — no-op, Down пустой базы возвращает ошибку. Version
+  существующей таблицы работает без CREATE privileges; при её отсутствии
+  текущий driver пытается создать её даже для команды version.
+- Каждая migration проходит три независимые фазы: **commit dirty(target)** →
+  **выполнение файла** → **commit clean(target)**. SetVersion делает отдельную
+  transaction с TRUNCATE/INSERT; это обычная внутренняя запись состояния, не
+  разрешение сбросить таблицу при переходе на другой runner. Dirty-target для
+  Up v→v+1 равен v+1, для Down v→v-1 равен v-1; Down 1 использует sentinel **-1**.
+- `MultiStatementEnabled=false`: файл передаётся целиком в один pgx Exec без
+  parameters, использующий simple query protocol. По
+  [PostgreSQL 17 protocol contract](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-MULTI-STATEMENT)
+  такой multi-statement Query выполняется в одной implicit transaction, если
+  SQL сам не меняет transaction boundaries. Поэтому текущие файлы атомарны
+  относительно обычной SQL ошибки, но dirty bookkeeping **не входит** в эту
+  transaction. Crash после SQL commit и до clean commit оставляет dirty при
+  уже выполненном DDL/DML. Неопределённый COMMIT нельзя трактовать как rollback.
+- Lock — **session-level pg_advisory_lock(bigint)** на pinned connection,
+  удерживаемый через все три фазы и весь вызов Up/Down/Reset. Key: CRC32 IEEE
+  строки `schema + NUL + table + NUL + database`, умноженный на **1486364155**
+  с **uint32 overflow**, затем расширенный как положительный bigint.
+  Изменение порядка/соли или замена на transaction lock сломает сериализацию
+  со старым бинарником. Driver также кратко берёт этот lock при ensure-table.
+- `cloneMigrationDB` заимствует pgx config caller pool, включая search_path/TLS,
+  создаёт отдельный owned pool; общий `*sql.DB` никогда не закрывается helper-ом.
+  Lock wait ограничен server statement_timeout **min(15s, deadline remaining)**;
+  после lock установлен SQL budget **30s**, плюс driver client timeout на файл.
+  Обход старого non-joining LockTimeout goroutine — MaxInt64 timer. Cancel
+  запрашивает graceful stop между файлами; активный SQL использует отдельный
+  bounded context и не обещает немедленного прерывания по caller cancellation.
+  CLI имеет context 5 минут; migrate CLI отдельно не подключает SIGTERM к нему.
+
+### Startup, deployment и уже развёрнутые schemas
+
+`app serve` **не применяет миграции**. Dev Compose: healthy DB → migrate up → app.
+Production: healthy DB → db-bootstrap roles → migrate под migration DSN →
+db-grants → app с runtime DSN. Runtime роль без DDL сохраняется; новой роли,
+extension или внешнего CLI для собственного runner не нужно. При UploadEnabled
+startup проверяет clean schema 12/primary до создания pipeline/reconciler.
+Production readiness проверяет тот же state даже при выключенном upload gate;
+в dev с выключенным gate отдельная schema readiness не включается.
+Backup допускается только при `12:false`, после остановки writers/workers;
+изменение runner не должно обходить этот или A02 rollback guard.
+
+| Уже сохранённое состояние | Необходимое поведение нового runner |
+|---|---|
+| Таблица отсутствует / пуста | Под старым lock безопасно создать/использовать её, Up с 1; не записывать artificial version 0 и не трогать чужие schemas |
+| Clean 1–4 | Применить только v+1…12, сохранив users/files/folders/shares; это не разрешение запускать современный app до завершения upgrade |
+| Clean 5–6 | Сохранить активные TOTP secrets при split v6; v11 по-прежнему сбрасывает pending ceremonies и отзывает legacy sessions ровно один раз |
+| Clean 7–9 | Сохранить legacy files и A02 journal; v10 должен консервативно заполнить reservations, не удаляя blobs/pending operations |
+| Clean 10–11 | Сохранить reservations/auth invariants; выполнить оставшиеся неизменённые SQL, включая v12 indexes |
+| Clean 12 | Up без DDL/DML прикладных данных; замена только бинарника, backfill/state conversion не нужны |
+| Dirty любой версии, включая -1 | Up/Down/Reset отказывают до SQL, без auto-force, auto-clean, повторного выполнения или удаления journal |
+| Частичный/неизвестный результат DDL/COMMIT | Сохранить dirty/unknown, остановить deployment; operator проверяет фактическую схему и данные либо восстанавливает согласованный backup |
+| Несколько строк, неизвестная/недопустимая version, missing catalog entry | Fail closed; не выбирать произвольную строку и не «исправлять» её автоматически |
+
+Особый compatibility edge: upstream SetVersion сохраняет `(-1,true)` при
+failed Down 1, а migrate.Version проверяет NilVersion раньше dirty и возвращает
+ErrNilVersion. Наш wrapper затем сообщает `(0,false,nil)`. Up/Down при этом
+проверяют raw dirty и отказывают. Это подтверждено **чтением кода**, не новым SQL
+repro. Новый runner должен сохранять raw signed state и не маскировать dirty:
+рекомендуется явная typed error для Version этого sentinel, чтобы CLI не печатал
+«no migrations applied». Это документированное ужесточение edge case, требующее
+отдельного regression; обычный Version(1…12) и его сигнатура остаются прежними.
+
+Clean marker сам по себе не доказывает, что схему не меняли вручную: checksums
+в таблице сейчас нет. Не вводить при замене автоматический schema repair.
+Для dirty target нельзя вывести по номеру, была ли SQL phase выполнена полностью:
+обычный rollback файла, crash и потеря COMMIT reply могут выглядеть одинаково.
+Нельзя повторять миграции с данными/TOTP/session revocation на основании догадки.
+
+### Сравнение вариантов
+
+Исследованы официальные tagged sources, а не предполагаемые версии:
+[Goose v3.29.0 go.mod](https://github.com/pressly/goose/blob/v3.29.0/go.mod) и
+[Tern v2.4.3 go.mod](https://github.com/jackc/tern/blob/v2.4.3/go.mod).
+Go 1.26 / 1.25 совместимы с нашим toolchain 1.27.3; pgx остаётся major v5.
+Их прямые manifests не требуют трёх affected modules. **Полный resolved graph
+и vulnerability gate этих кандидатов не выполнены**: отсутствие прямой строки
+не доказывает отсутствие транзитивной зависимости или других HIGH.
+
+| Подход | Совместимость и стоимость | Вывод |
+|---|---|---|
+| Goose library, custom store | [Store extension](https://pressly.github.io/goose/documentation/custom-store/) позволяет адаптацию, но default history table/SQL annotations не совпадают. Нужны сохранение one-row dirty contract, старого lock, загрузка paired SQL как Go migrations без редактирования истории. go.mod включает SQL/cloud/SQLite drivers и новые Moby/telemetry versions: заметно расширяет scope обновлений. | Поддерживаемый вариант, но не drop-in; **NO-GO для минимальной B7 замены сейчас**, ориентировочно 8–12 engineer-days с проверками |
+| Tern library | [Migration API](https://github.com/jackc/tern/blob/v2.4.3/migrate/migrate.go) позволяет программно задать UpSQL/DownSQL. Default state — version int4 с начальной 0, без dirty; lock constant 9628173550095224 не совпадает со старым. Нужен внешний compatibility protocol; просто назвать таблицу schema_migrations нельзя. | Graph уже, чем Goose, но state/locking adapter сложен; ориентир 7–10 engineer-days, **не рекомендуется** при нынешних ограничениях |
+| Минимальный собственный PostgreSQL runner | Только текущий pgx/v5 + stdlib, один dialect, четыре существующих helper API, прежние SQL и one-row table. Не нужен SQL parser или универсальный plugin framework. Responsibility за crash/dirty/lock semantics переходит проекту. | **Рекомендуется GO к реализации**, 3–5 дней реализации/узких тестов + 2–3 дня SQL fault/regression/review, суммарно **5–8 engineer-days** |
+
+Оценки предполагают разработчика, знакомого с B1/A02, доступные PG16/17/Docker
+и отсутствие новых protocol requirements. Это оценка работ, не обещание срока.
+Собственный runner предпочтительнее именно для PostgreSQL-only scope и frozen
+state contract; расширять его до универсальной migration library не нужно.
+
+### Удалит ли это три HIGH: проведённый эксперимент
+
+Во **временном `/tmp/gce-b75-graph-*`**, с копиями только go.mod/go.sum,
+удалён один require migrate. Никакой replacement runner/stub не написан;
+реальные integration tests и dependency graph рабочего дерева не менялись.
+`go mod graph` завершился **exit 0**, **405 edges**, без migrate, dktest,
+legacy Docker, pgx/v4, pgconn и pgproto3/v2. Таким образом, в текущем графе
+другого сохраняющего их dependency path не найдено: удаление всех imports
+и require migrate действительно устраняет источники **всех трёх исходных HIGH**.
+
+Ограничения доказательства существенны:
+
+- Это **metadata projection**, не собираемое приложение: настоящий код пока
+  импортирует migrate. Финальное удаление требует runner и обновления двух
+  import sites, затем tidy с сохранением всех integration tests.
+- Диагностический `go list -m -e -json all` показывает уменьшение **251 → 94**
+  dependencies (157 removed), но обычный `go list -m all` завершается exit 1:
+  offline cache не содержит release metadata пяти пониженных versions:
+  go-spew 1.1.1, go-difflib 1.0.0, genproto/googleapis/rpc
+  `v0.0.0-20240903143218-8af14fe29dc1`, grpc 1.67.0, protobuf 1.34.2.
+  Не подделывались cache metadata и не подавлялись Error fields ради SBOM PASS.
+- Особо важен gRPC: требование `containerd/errdefs/pkg@0.3.0` остаётся и
+  выбирает **1.67.0** вместо selected 1.82.0 / resolved **1.83.2**.
+  Version-specific replace B7.3 для 1.82.0 перестаёт совпадать. Нельзя принять
+  такое downgrade без нового audit. В реализации нужно пересмотреть только
+  реально остающиеся graph-only pins: при необходимости same-path official
+  unversioned replace на проверенную patched version, с checksum verification;
+  unused overrides удалить после проверки. Не делать cross-path replace.
+- Ни 94, ни отсутствие старых CVE не означают нулевые HIGH в будущем полном
+  графе. Candidate libraries могут добавить новые paths. Требуются успешные
+  обычные go list/tidy/verify, actual binaries, полный SBOM и оба security gates.
+
+В **настоящем** go.mod/go.sum всё ещё 251 dependency и три HIGH B7.4; security
+gate не менялся. Предварительный GO относится к выполнимости решения, не к
+уже выполненной remediation или release acceptance.
+
+### Конкретный план реализации собственного runner
+
+1. Зафиксировать contract tests и one-time comparison с app из commit 35fa315
+   на isolated PG16/17, с синтетическими данными в clean 1…12/dirty states.
+   Сохранить ожидаемые state/catalog/data fingerprints, не production dumps.
+   Старый бинарник — временный oracle этого сравнения, **не новая постоянная
+   test dependency/embedded fixture**, возвращающая migrate в проект.
+2. В `internal/database/migrate.go` сохранить Up/Down/Reset/Version signatures.
+   Заменить migrate/driver wrappers внутренним synchronous runner. Catalog
+   helper (`migration_catalog.go`, если нужен) читает embed, сортирует numeric
+   versions, проверяет duplicate/missing pairs и диапазон до DB mutation.
+   История SQL и schema version 12 остаются без изменений.
+3. Использовать один **owned, pinned pgx connection**, с config исходного
+   caller pool; сохранить search_path/TLS, не закрывать общий pool. Определить
+   current database/schema, quote identifiers через pgx, взять **точно старый
+   session lock** до ensure-table, чтения и изменения состояния. Lock query
+   synchronous, ctx/server budgets, без оставленной acquire goroutine.
+   Unlock/close — bounded, после завершения всех запросов; uncertain session
+   закрывать, не возвращать в pool и не считать lock освобождённым мгновенно.
+4. Сохранить три фазы dirty → file transaction → clean. Для нынешних файлов
+   допустима явная per-file transaction с целым SQL body: она сохраняет
+   атомарность и позволяет wire COMMIT fault tests. Не включать dirty marker
+   в ту же transaction: при rollback он обязан остаться. Не оборачивать весь
+   upgrade в одну transaction. State updates под lock могут использовать
+   проверенный UPDATE/INSERT/DELETE вместо TRUNCATE; пустое состояние после
+   успешного Down 1 остаётся пустым, без сброса/пересоздания existing table.
+5. Сохранить graceful cancellation между файлами и bounded active-file SQL;
+   не добавлять обещание instant cancellation. После cancel не запускать
+   следующий файл, завершение текущего/clean bookkeeping ограничить timeout,
+   возвратить context error. На SQL/IO/COMMIT error — stop, dirty/unknown,
+   без automatic retry или force. Новую policy немедленного interrupt+dirty
+   в этот переход не включать без отдельного согласования semantics.
+6. Ввести `database.DirtyMigrationError` с signed Version, сохранив errors.As,
+   context errors, полезные pgconn errors и CLI nonzero exits. Не логировать
+   DSN/secrets/параметры. В `cmd/app/migrate.go` учесть dirty sentinel для version;
+   GuardUploadRollback и четыре CLI команды сохранить. Новый force API не нужен.
+7. В `test/integration/migrate_lifecycle_test.go` убрать оба external imports:
+   ErrDirty заменить новым database type, lock helper — независимыми golden
+   vectors. Новый `migration_runner_test.go` добавляет cases ниже, без удаления
+   существующих tests. При необходимости вынести тестовые pgwire fault helpers,
+   сохранив настоящие transactions; не возвращать upstream module ради oracle.
+8. Только затем убрать migrate require, выполнить tidy/verify, проверить
+   ограниченный dependency diff и gRPC pin issue. Обновить `go.mod/go.sum`,
+   `internal/database/doc.go`, migration раздел `docs/DESIGN.md` и этот отчёт.
+   В `scripts/ci/test.py` включить новые обязательные migration test names;
+   существующая PG16/17 matrix достаточна, security gates без изменений.
+
+### Обязательная acceptance matrix PostgreSQL 16 и 17
+
+В обоих major, последовательно, isolated containers/schemas, GOMAXPROCS=2,
+Go -p 2; никакой пользовательской БД или volumes. Порядок concurrency задают
+advisory/table barriers и pg_stat_activity, не произвольный sleep.
+
+| Набор | Проверки / существующее покрытие |
+|---|---|
+| Catalog/unit | 24 SQL hashes неизменны; numeric order, missing/duplicate pair, names/version overflow; dollar quotes/embedded semicolons не делятся |
+| Legacy clean 1…12 | Upgrade с каждой версии, populated fixtures; нет повторных 6/10/11 data transformations; schema/data сравнить с frozen oracle; повторный Up на 12 без side effects |
+| Dirty/invalid | Каждая dirty 1…12, -1 dirty, row 0, multi-row, unknown version; никакой SQL mutation при отказе; Version/CLI не скрывают dirty; partial schema без auto-repair |
+| Directions | Down ровно один, Reset только disposable DB, empty-state distinctions; Down/Up 12↔11 и dirty target при failed Down; CLI guard отказывает при непустом journal |
+| Real SQL/rollback | Сбой после первого DDL в файле откатывает **весь файл**, dirty остаётся; trigger/function 8/11, duplicate/index 12 failures; reuse TestMigrationSQLFailureDirtyAndResources |
+| Crash/unknown COMMIT | Kill до/после dirty commit, внутри file transaction, после SQL commit перед clean, после clean commit; настоящий pgwire lost reply на commits, как commitReplyDropConn; отсутствие автоматического SQL replay |
+| Concurrency | Два runner одновременно; legacy/new lock compatibility в one-time comparison; разные search_path schemas; initialization race; нет позднего захвата lock после timeout |
+| Lifetimes/timeouts | Сохранить TestMigrationLockDeadlineCannotAcquireLater, TestMigrationSQLCanOutlastAdvisoryLockBudget, TestMigrationHelpersPreserveCallerDB; cancellation до lock/при ожидании/между файлами, SQL timeout, backend termination, caller pool жив, connection/goroutine leaks отсутствуют |
+| Permissions/startup | Реальная B2 migration role без superuser выполняет DDL, runtime не может; Version existing table не требует CREATE; serve/readiness не мигрируют и отвергают dirty/not-12/replica |
+| Cross-package data | Сохранить TestUploadMigrationPreservesLegacyFiles, TestB4MigrationPreservesFactorAndInvalidatesLegacySessions, TestB6IndexMigrationPreservesExistingRows, TestUploadMigrationDownUpOnDisposableSchema; upload/journal/reservations/blobs не теряются |
+| Deploy/backup | Dev smoke, production TLS/readiness/grants, paired backup/restore на clean 12 с metadata+journal+blob SHA-256; normal migration job failure не запускает app |
+| Full gates | Unit/race/vet, lint baseline 0 new (known debt может уменьшиться), PG suite обоих major и repeated critical cases; verify/tidy, full graph/SBOM/runtime+test security gates и CI confirmation |
+
+Golden lock vectors получены запуском **нынешней upstream функции**, не только
+переписанной формулы: `(app_test,public,schema_migrations) → 3950740837`,
+`(gocloud_integration,public,schema_migrations) → 2901289567`,
+`(gocloud_integration,recovery_fixture,schema_migrations) → 3289079241`.
+SQL integration должен подтвердить, что new session действительно блокируется
+на том же bigint lock, а не только совпадение локальной арифметики.
+
+### Rollout, rollback и GO/NO-GO conditions
+
+До rollout: full candidate gates PASS, backup drill и one-time legacy comparison,
+app image pinned, writers/workers остановлены по A02/B2. Начать с чистой schema 12:
+меняется только runner binary, Up должен быть no-op. Затем отдельно принять
+upgrade путей 1…11 с неизменённой историей. Совместимость lock не отменяет
+stop-the-world требования для старых writers при переходе через 8/10/11.
+
+Rollback при clean state — вернуть предыдущий app image, оставить таблицу и SQL
+как есть. App 35fa315 понимает schema 12; его возврат не требует Down/Reset.
+При dirty/unknown — **не запускать Down/Reset/force и не обнулять таблицу**;
+остановить rollout, проверить исход file/state phases либо восстановить paired
+DB/storage backup на отдельную пустую цель. Номер dirty-target сам по себе
+не подсказывает безопасное исправление. Старые бинарники до schema 12 не являются
+допустимым rollback target после необратимых auth/reservation upgrades.
+
+GO к реализации ограниченного runner обоснован двумя import sites, малым
+PostgreSQL-only каталогом и удалением единственного carrier из graph projection.
+Остаются высокие риски неверной обработки dirty/COMMIT/locks; их снижают frozen
+comparison и настоящая PG matrix. **NO-GO для deployment**, пока не закрыты
+отрицательный sentinel, gRPC downgrade/pins, clean/dirty matrix, full security
+gates и CI. Никаких CVE exceptions или обещаний production readiness не добавлено.
+
+### Что проверено именно в B7.5
+
+| Проверка | Результат |
+|---|---|
+| Source/tag/caller inventory, current driver/core code review | **PASS**, два import sites, contract выше |
+| Embed catalog и SHA inventory | **PASS**, 24 файла / 14 233 bytes; история не менялась |
+| Legacy advisory key probe | **PASS**, три golden vectors, без PostgreSQL/network |
+| Temporary require-removal graph | **PASS structural experiment**, go mod graph exit 0; все три affected paths отсутствуют |
+| Обычный go list -m all projection | **INCOMPLETE / exit 1**, пять metadata отсутствуют offline; это не готовый candidate graph/SBOM gate |
+| Goose/Tern tagged manifests и API | **PASS research**, **SKIP complete graph/security/compatibility execution** |
+| Новая реализация, PG16/17 candidate tests, runtime/security gates | **SKIP**, runner намеренно не реализован; Docker/network ограничения B7.4 не обходились и повторные прогоны не запускались |
+| Actual Go source/module/SQL changes | **Нет**; сохранён B7.4, добавлен только этот analysis |
+| git diff --check | **PASS** |
+
+Финальное решение feasibility: **GO к реализации собственного runner в указанном
+scope; NO-GO к релизу сейчас. B7 остаётся BLOCKED**, три HIGH реального графа
+ещё не устранены. B7.4 ниже — предыдущий результат, его вывод о неготовой
+замене теперь дополнен конкретным планом, а не заменён ложным security PASS.
+
+## B7.4 — три оставшихся Go HIGH: результат исследования
+
+**Устранено 0 из 3.** Обновлён полный MVS/import/binary inventory и повторён
+offline audit, без фильтров, allowlist и изменений security gate. Исходное
+дерево было чистым. Единственный tracked change B7.4 — этот документ;
+результаты команд и SBOM сохранены в ignored `artifacts/b74/`.
+
+### Точные dependency paths и реально используемый код
+
+`go mod graph` и `go list -mod=readonly -m -json all` показывают **251 dependency
+module**. Есть короткие прямые пути через требования самого migrate:
+
+```text
+GoCloudEngine → migrate/v4@v4.20.1 → docker/docker@v28.5.2+incompatible
+GoCloudEngine → migrate/v4@v4.20.1 → pgproto3/v2@v2.3.3
+```
+
+Это не только побочный эффект dktest/pgx: в
+[официальном go.mod migrate v4.20.1](https://github.com/golang-migrate/migrate/blob/v4.20.1/go.mod)
+Docker и pgproto3/v2 явно перечислены как indirect requirements.
+Исходный tag соответствует cached origin commit
+`504568a3cbd23b8754760f55a3d89aec1b0c4963`.
+Причины этих требований видны в исходниках/манифестах upstream:
+
+- Docker: migrate → `dktest@v0.4.6` → `docker/docker@v28.3.3+incompatible`;
+  MVS выбирает более высокий **v28.5.2** из migrate. Dktest реально импортирует
+  legacy SDK `client`, `api/types/*`, `pkg/jsonmessage`; его используют upstream
+  driver tests. [Dktest go.mod](https://github.com/dhui/dktest/blob/v0.4.6/go.mod).
+- PostgreSQL: migrate → `pgx/v4@v4.18.2` → `pgproto3/v2@v2.3.3`;
+  также migrate → `pgconn@v1.14.3` → тот же pgproto3/v2.
+  Это optional legacy migration driver, а не используемый GoCloudEngine pgx/v5.
+  [Pgx v4.18.2](https://github.com/jackc/pgx/blob/v4.18.2/go.mod),
+  [pgconn v1.14.3](https://github.com/jackc/pgconn/blob/v1.14.3/go.mod).
+
+Длинные цепочки выше подтверждены upstream manifests; pruned `go mod graph`
+текущего main module содержит прямые migrate → affected module edges, не обязан
+раскрывать go.mod каждого graph-only leaf. Scanner по-прежнему использует весь
+выбранный `go list -m all`, а не только imports или вручную сокращённый список.
+
+В проекте импортируются migrate core, database, **database/pgx/v5** и source/iofs;
+integration lifecycle tests также используют migrate types и advisory lock ID.
+GoCloudEngine уже использует pgx/v5: повторная замена driver import здесь ничего
+не исправит. Подпакеты pgx/v5/iofs принадлежат модулю migrate/v4, поэтому их
+импорт сохраняет upstream requirements. Imports dktest, legacy Docker SDK,
+pgx/v4 и pgproto3/v2 в собственных Go sources, в том числе integration tags,
+отсутствуют. Fresh `go list -deps -test -tags=integration ./...` это подтверждает.
+
+Построены новые binaries, затем выполнен `go version -m`: runtime содержит
+**17** linked dependencies, integration test binary — **56**, cmd/app integration
+binary — **57**. Ни один из четырёх legacy modules в них не присутствует.
+Это доказательство отсутствия compiled reachability в этих сборках, **не
+разрешение игнорировать full-graph findings**. Риски upstream tests/tools,
+добавления legacy driver и отдельного Docker daemon остаются самостоятельными.
+
+### Доступность исправлений и почему go.mod не изменён
+
+Проверены [официальные releases migrate](https://github.com/golang-migrate/migrate/releases),
+[его master go.mod](https://github.com/golang-migrate/migrate/blob/master/go.mod),
+[releases dktest](https://github.com/dhui/dktest/releases) и его master go.mod.
+Последние подтверждённые releases — уже выбранные **4.20.1 / 0.4.6**;
+master по-прежнему содержит legacy requirements. Более нового официального
+совместимого release с нужным удалением не обнаружено. CLI-запросы к Go proxy
+из sandbox дополнительно блокируются DNS; новые release bytes не получены и
+не объявляются проверенными.
+
+| CVE | До B7.4 | После B7.4 / официальный fix |
+|---|---|---|
+| [CVE-2026-41567](https://github.com/moby/moby/security/advisories/GHSA-x86f-5xw2-fm2r) | Docker v28.5.2, HIGH | **HIGH остаётся**. Legacy daemon path: patched version отсутствует; исправленный другой module path — moby/moby/v2 >=2.0.0-beta.14. Engine fix >=29.5.1 не меняет Go module graph. |
+| [CVE-2026-42306](https://github.com/moby/moby/security/advisories/GHSA-rg2x-37c3-w2rh) | Docker v28.5.2, HIGH | **HIGH остаётся**. Те же несовместимые paths; container-controlled bind-mount race при Docker copy остаётся отдельным host risk. |
+| [CVE-2026-32286 / GO-2026-4518](https://pkg.go.dev/vuln/GO-2026-4518) | pgproto3/v2 v2.3.3, HIGH | **HIGH остаётся**. Advisory: все v2 versions, known fix отсутствует; malicious PostgreSQL DataRow может вызвать panic. Репозиторий pgproto3 архивирован. |
+
+Обновление одного dktest/pgx не уберёт явные requirements migrate. Удаление
+строк из root go.sum не удаляет модули из MVS; root tidy уже не предлагает
+изменений. Cross-path replace на moby/v2 либо pgx/v5/pgproto3 не является
+совместимым security fix. Исключения, подмена версии, vendor/fork с вырезанным
+go.mod или перенос зависимости в отдельный неаудируемый module не применялись.
+
+Проверена возможность замены migration library: готового drop-in решения с
+нынешним контрактом не найдено. Например, [Goose SQL format](https://pressly.github.io/goose/documentation/annotations/)
+использует другой формат up/down; замена требует адаптера и проверки сохранения
+`schema_migrations(version,dirty)`, advisory lock namespace, dirty failure,
+timeouts/cancellation, Up/Down/Reset/Version и владения pool. Эти гарантии уже
+покрыты настоящими migration lifecycle tests; менять engine, не выполнив их
+на PostgreSQL, нельзя считать доказанно безопасной remediation.
+
+Предпочтительный следующий шаг: официальный migrate release с выделением
+optional legacy drivers и upstream test harness в отдельные модули либо иным
+полным удалением этих requirements. Если ждать нельзя — отдельная ограниченная
+замена migration adapter с прежним public API и schema 12, сравнительным
+PG16/17 прогоном clean install, existing/dirty schemas, up/down, lock deadlines,
+shutdown и backup/restore. Её собственный полный graph также должен пройти audit;
+никаких обещаний заранее безопасного нового graph или автоматической
+совместимости другой migration library нет.
+
+### Фактические проверки B7.4
+
+Команды выполнялись последовательно с `GOMAXPROCS=2`, Go `-p 2` и writable
+GOCACHE. `go.mod`, `go.sum` и все Go sources **побайтно не изменены**.
+Повторный `go mod graph` совпал побайтно с исходным; исчезновение findings
+из графа не заявляется. Целевая самопроверка сверила coverage, непустые binary
+inventories и разграничение offline FAIL с незавершённым full gate.
+
+| Проверка | Результат |
+|---|---|
+| `go mod verify` | **PASS**, all modules verified |
+| `GOPROXY=off go mod tidy -diff` | **PASS**, diff пуст |
+| Fresh MVS/import inventory, full CycloneDX SBOM | **PASS**, 251 modules; scope labels не исключают graph-only dependencies |
+| Fresh runtime/integration binary inventories | **PASS**, legacy modules отсутствуют; runtime build 14.189s, integration compile 1.016s / 0.966s |
+| Targeted CLI tests (`internal/database`, `cmd/app`) | **PASS**, cmd/app 0.029s; internal/database — no test files |
+| `go vet -mod=readonly -p 2 -tags=integration ./internal/database ./cmd/app ./test/integration` | **PASS** |
+| Scanner regressions | **PASS**, 13 tests, 0.018s; graph-only HIGH по-прежнему блокирует |
+| Lint baseline | **PASS**, 406 known / 0 new; full lint exit 1 видим, baseline не изменён |
+| Offline Trivy full-module audit + existing policy classification | **FAIL**, ровно 3 HIGH; все 251 modules проверены coverage validation |
+| Full scan collection / `--check-gate test` | **SKIP завершения / error 2**: Docker socket permission denied; затем отсутствует completed summary. Это не security PASS и не findings exit 10 |
+| Actual local PostgreSQL migration/integration execution | **SKIP**, тот же недоступный Docker; binaries compile не назван SQL PASS |
+| Online vulnerability DB refresh / Go proxy release downloads | **SKIP**, sandbox DNS/network; проверка official upstream pages выполнена через web tool |
+| Remote обычный CI #15 | **SUCCESS по сообщению пользователя**, не новый security.yml run и не security acceptance |
+| `git diff --check` | **PASS** |
+
+Offline audit использует существующую Trivy DB с `UpdatedAt=2026-11-07T12:52:01.765289267Z`;
+свежесть online базы не заявляется. SBOM пересоздан по текущему MVS, включая
+effective replacements B7.3. Coverage checker подтвердил каждую module/version
+pair; scanner запущен без ignorefile, без ignore-unfixed и severity exclusions.
+`offline-module-summary.json` явно содержит `completed_full_scan:false`;
+его нельзя подать вместо полного security evidence. Единственная попытка
+полного collection остановилась на guard, повторов Docker не было.
+
+После появления совместимого dependency fix на хосте/runner нужны обычные
+проверки миграций и полный scan, например:
+
+```bash
+export GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2'
+docker build --build-arg VERSION=b74 -t gocloudengine:b74 .
+python3 scripts/ci/scan.py --image gocloudengine:b74 --output artifacts/b74/security --collect-only
+python3 scripts/ci/scan.py --output artifacts/b74/security --check-gate test
+```
+
+Collection exit 0 не означает gate PASS. При текущем graph test gate должен
+оставаться FAIL, даже если Docker и runtime gate исправны. Для принятия B7
+нужны исчезновение трёх HIGH из полного graph, успешные полные security gates
+и CI confirmation; **B7 BLOCKED** сохранён.
 
 ## CI repair — четыре сбоя run 42496292882
 

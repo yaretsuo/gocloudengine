@@ -234,7 +234,7 @@ gocloudengine/
 │   └── database/
 │       ├── db.go            # sql.Open("pgx"), pool tuning, Ping
 │       ├── tx.go            # Querier/Transactor
-│       ├── migrate.go       # go:embed + golang-migrate
+│       ├── migrate.go       # embedded PostgreSQL migration runner
 │       └── migrations/
 │           ├── 000001_users.up.sql / .down.sql
 │           ├── 000002_refresh_tokens.up.sql / .down.sql
@@ -262,8 +262,11 @@ gocloudengine/
 
 ## 4. Database schema
 
-Migrations are embedded with `//go:embed` and applied by `app migrate` (golang-migrate,
-`database/postgres` driver on top of `database/sql` + pgx stdlib).
+Migrations are embedded with `//go:embed` and applied by `app migrate` using the
+PostgreSQL runner in `internal/database`. It owns a dedicated pgx session, preserves
+the historical advisory-lock key and `schema_migrations(version, dirty)` table,
+and commits dirty state before executing each whole SQL file. The caller's
+`database/sql` pool remains open. See B7.6 for compatibility and validation status.
 
 ### 000001_users
 

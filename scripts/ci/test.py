@@ -20,7 +20,11 @@ CRITICAL = [
 ]
 REQUIRED = CRITICAL + ["TestPostgresVersion", "TestUploadMigrationPreservesLegacyFiles",
                        "TestB6IndexMigrationPreservesExistingRows", "TestProductionServeRolloutAndWorkerLifecycle",
-    "TestB71ArchiveExtractionStaysInsideRoot"]
+    "TestB71ArchiveExtractionStaysInsideRoot",
+    "TestMigrationRunnerLegacyVersions", "TestMigrationRunnerFreshAndReset",
+    "TestMigrationRunnerDirtyAndInvalidStates", "TestMigrationRunnerFailedDownSentinel",
+    "TestMigrationRunnerFileRollback", "TestMigrationRunnerConcurrentSerialization",
+    "TestMigrationRunnerGracefulCancellation", "TestMigrationRunnerWireCommitUnknown", "TestMigrationCLIStateCompatibility"]
 
 
 def run(group, major):

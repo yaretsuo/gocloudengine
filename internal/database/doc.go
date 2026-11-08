@@ -1,6 +1,9 @@
 // Package database owns PostgreSQL pool construction, callback transactions and
 // embedded migrations. Open returns a pool owned/closed by its caller. Migration
-// helpers use a separate pool and must not close the caller's pool (B1 contract).
+// helpers clone the caller's pgx configuration into one owned session, preserve
+// the historical advisory lock and version/dirty protocol, and never close the
+// caller's pool. Cancellation stops between bounded SQL files; it does not prove
+// rollback of the active file. Dirty or unresolved outcomes require inspection.
 //
 // WithTx owns transaction lifetime; callbacks must not retain its Querier. A nil
 // callback is not a successful COMMIT. A COMMIT error can have an unknown outcome,

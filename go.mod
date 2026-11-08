@@ -5,7 +5,6 @@ go 1.27.3
 require (
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/joho/godotenv v1.5.1
@@ -39,7 +38,6 @@ require (
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
-	github.com/jackc/pgerrcode v0.0.0-20220416144525-469b46aa5efa // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
@@ -74,9 +72,9 @@ require (
 
 // Patch graph-only upstream requirements without unused imports: tidy removes
 // standalone require pins for these modules. Use official, same-path releases.
-// Remove overrides when upstream selects patched versions; see B7.3 in docs.
-replace (
-	github.com/go-jose/go-jose/v4 v4.1.4 => github.com/go-jose/go-jose/v4 v4.1.6
-	golang.org/x/net v0.60.0 => golang.org/x/net v0.62.0
-	google.golang.org/grpc v1.82.0 => google.golang.org/grpc v1.83.2
-)
+// Remove overrides when upstream selects patched versions; see B7.3/B7.6.
+replace golang.org/x/net v0.60.0 => golang.org/x/net v0.62.0
+
+// Carrier removal changes the selected grpc version; pin resolved source for
+// every selector, preventing fallback to the old containerd graph requirement.
+replace google.golang.org/grpc => google.golang.org/grpc v1.83.2
