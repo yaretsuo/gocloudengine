@@ -1,19 +1,180 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
 История B7 начата 2026-11-07 на `main` / `f91a709` (B6), с чистого дерева.
-Текущее исправление CI — **2026-11-08**, ветка **b7-ci-security**, HEAD **fb13ba5**,
+Текущее исправление CI — **2026-11-08**, ветка **b7-ci-security**, исходный HEAD **8bd38fc**,
 draft PR **#1**. Рабочее дерево перед этим исправлением чистое. В рамках текущей
 работы commit, push, merge, GitHub Release и registry publication не выполнялись.
-Код приложения и PostgreSQL schema **12** не менялись.
+Schema **12**, Docker pins/guard и security policy не менялись. Ниже описано
+узкое исправление lifecycle heartbeat и acceptance fixtures.
 
-**B7 остаётся BLOCKED.** Первый удалённый Actions run **42490915229** состоялся:
-Go job **PASS**, PostgreSQL 16/17 и container jobs остановились на Docker guard
-из-за runner Docker Client **28.0.4 <29.7.0**. Ниже подготовлено исправление
-provisioning; **повторный удалённый run с ним ещё не подтверждён**.
-Сохраняются три module HIGH из B7.3 и незавершённые security/acceptance checks.
+**B7 остаётся BLOCKED.** Второй удалённый Actions run **42496292882** подтвердил
+установку Docker **29.9.3**, Docker guard и Go unit/race/vet/lint job — **PASS**.
+Остались четыре acceptance failures; изменения ниже ещё не запускались на runner.
+Кроме них сохраняются три module HIGH из B7.3: **CVE-2026-41567**,
+**CVE-2026-42306** (Docker module), **CVE-2026-32286** (pgproto3/v2).
+Их graph-only статус не снимает блокировку test dependency audit.
 PDF Chromium E2E ранее подтверждён на хосте: 1 test PASS, 6.261s, Chromium
-156.0.8078.79; host Docker Client/Server 29.9.3 guard PASS. Эти результаты не
-подтверждают состав software GitHub runner и не заменяют его реальные jobs.
+156.0.8078.79. Это отдельный результат, не PASS текущего two-tab fixture.
+
+## CI repair — четыре сбоя run 42496292882
+
+Изучены предоставленные `sql-pg16`, `sql-pg17`, `chromium-evidence` и
+`container-evidence`. Выбранные исходные logs и локальные результаты сохранены
+в ignored `artifacts/b7-run42496292882/`. Полный B7/security audit не повторялся.
+Ниже отделены подтверждённые дефекты от гипотез, требующих реального rerun.
+
+### PostgreSQL 17: отмена heartbeat при штатном завершении прохода
+
+В `RunOnce` heartbeat выполняет SQL на pinned connection, владеющем session
+advisory lock. Прежний teardown сначала отменял общий context и только затем
+ждал goroutine. Если `leader.check` находился в SQL, штатное завершение прохода
+прерывало запрос. Default pgx `DeadlineContextWatcherHandler` устанавливает
+deadline соединения при отмене; прерванное чтение может закрыть session.
+Следующий `pg_advisory_unlock` возвращает `driver: bad connection`, превращая
+нормальное завершение в `ErrUploadLeadership`.
+
+В удалённом PG17 failure последний успешный sample — `15:45:40.084734567Z`,
+ошибка — `15:45:40.086300872Z`, при `Passes=5`, `Attempts=0`,
+`LeadershipLosses=0`. Это соответствует ошибке unlock после последней успешной
+выборки, а не обнаруженной heartbeat потере leadership во время обработки.
+При ошибке без выполненных jobs существующий infrastructure backoff составляет
+минуту; abandoned upload, созданный позже, не успевает обработаться за пять секунд
+assertion. Увеличение test timeout не исправляет отмену здоровой session.
+
+Исправление: отдельный stop channel прекращает дальнейшие heartbeat ticks;
+текущий SQL завершается до отмены pass context и unlock. SQL timeout, parent
+cancellation, обработка настоящих leadership failures и backoff сохранены.
+Ошибка heartbeat/parent cancellation во время join возвращается из `RunOnce`,
+даже если последний запрос статистики уже завершился. Unit regression удерживает
+callback барьером и проверяет stop → завершение запроса → join без отмены context;
+второй проверяет отмену родителем. Это проверка scheduler, не замена SQL теста.
+
+Добавлен реальный PostgreSQL/pgx `TestUploadHeartbeatQueryContextLifetime`:
+отдельная session удерживает advisory gate, `pg_stat_activity` доказывает, что
+запрос pinned session заблокирован в сервере. Negative control отменяет запрос
+и проверяет непригодность connection; positive control освобождает gate,
+дожидается запроса, отменяет его уже завершённый context и проверяет unlock
+и сохранение backend PID. Произвольный sleep для порядка транзакций не нужен.
+Этот тест локально **скомпилирован, но не выполнен**. Дефект teardown подтверждён
+кодом; соответствие исправления удалённому PG17 сбою требует rerun.
+
+### PostgreSQL 16: persisted retry и возможная общая причина
+
+`expected 6 / actual 1` относится к шести здоровым uploads, не к числу retry
+ошибочного upload. После первой injected EOF его `reconcile_failures=1`,
+`reconcile_next_at` отложен минимум на минуту, `cleanup_next_at` отсутствует.
+`DueUploads` использует DB clock, `GREATEST(expires_at,reconcile_next_at)` и
+keyset cursor; restart читает persisted state. В тесте ожидание expiry также
+проверяется PostgreSQL, не сравнением Go/DB часов. Оснований менять backoff,
+expected=6 или добавлять sleep не обнаружено.
+
+Возможная общая причина с PG17: первоначальный `ErrorIs(EOF)` принимал joined
+EOF + leadership teardown error. После discard закрытие физической session и
+освобождение server advisory lock не обязаны завершаться синхронно; следующие
+короткие `RunOnce` могли вернуть nil как skipped follower. Это объясняет один
+выполненный cleanup, но исходный PG16 log не содержит нужных metrics/locks,
+поэтому гипотеза **не подтверждена** и отдельный PG16 fix не заявляется.
+
+Добавлена отдельная проверка отсутствия `ErrUploadLeadership` в injected EOF;
+expected=6 и число проходов сохранены. При failure выводятся counters, `Skipped`,
+pool stats и ограниченная SQL-агрегация pending/due/retries/rechecks. Lifecycle
+test выводит policy, число coordinator holders и агрегаты journal до остановки
+приложения. DSN, полная config, пароли и auth responses не выводятся. Для
+окончательного вывода нужны PG16/17 повторы после исправления heartbeat.
+
+### Chromium: синхронизация fixture и диагностика без изменения auth
+
+Исходный log показывает успешный ответ первой вкладке и `signin_required`
+во второй; он не содержит межвкладочной трассы и не доказывает причину.
+В success fixture обнаружен artificial timeout **700 ms** для всех операций,
+хотя test допускает ожидание HTTP entry до трёх секунд, а production budget —
+**15 s**. Ответ первой вкладке отпускался сразу после запуска второй без
+доказательства её ожидания на Web Lock.
+
+Success fixtures теперь используют неизменённый production budget; отдельные
+network/lock timeout tests явно сохраняют 700 ms и fail-closed assertions.
+Two-tab test перед ответом требует один held и один pending native Web Lock;
+оба результата, один HTTP refresh и совпадение состояния по-прежнему обязательны.
+При failure сохраняется ограниченная трасса read/write: status, относительное
+время, сравнения epoch/access, без значений токенов. `session.js`, reuse detection,
+поведение при неизвестном refresh и durable intent marker не изменены.
+
+Это устранение несогласованного fixture budget и диагностическое исправление,
+**не доказательство**, что исходный `signin_required` вызван только timeout.
+Если повтор покажет stale `refreshing` после передачи native lock, трасса поможет
+отделить storage propagation от HTTP timeout. Локальный запуск остановлен до
+теста: Chromium sandbox `setsockopt: Operation not permitted`, SIGTRAP.
+Повторные неработающие запуски и обход sandbox не выполнялись.
+
+### Docker Compose: воспроизведён отсутствующий service env_file
+
+До исправления получен и сохранён stderr Compose **5.7.0**:
+`env file /tmp/gce-compose-contract-repro-.../.env not found`.
+`--env-file empty.env` управляет interpolation, но не заменяет обязательный
+`env_file: .env` сервисов app/migrate. Игнорируемый `.env` отсутствует в чистом
+runner checkout; пользовательский `.env` на developer host маскировал дефект
+contract fixture. Это не дефект dev Compose и не доказанная Compose regression.
+
+Тест создаёт fixture `.env`, использует isolated `--project-directory` и тестовые
+credentials. При CLI failure сохраняются exit code и stderr, `CalledProcessError`
+не подавляется, rendered config не логируется. Добавлен negative regression:
+отсутствие fixture `.env` по-прежнему должно приводить к отказу. Dev ports 8080
+и loopback DB, production isolation/secrets contracts и обязательность service
+env_file сохранены. Реальные `.env`, data/ и volumes не использовались;
+Docker daemon для `compose config` не требуется.
+
+### Результаты и оставшаяся проверка
+
+| Проверка | PASS / FAIL / SKIP |
+|---|---|
+| Remote 42496292882 Docker install/guard; Go unit/race/vet/lint | **PASS**, по артефактам/сообщению пользователя; remote lint 406 known / 0 new |
+| Remote PG16 | **FAIL**, integration 100 PASS + 1 FAIL (172.202s), cmd/app 6 PASS (15.534s) |
+| Remote PG17 | **FAIL**, integration 101 PASS (163.910s), cmd/app 5 PASS + 1 FAIL (24.423s) |
+| Remote B4/B5 fixtures / Compose contracts | **FAIL**, соответственно 14/15 и 10/11; до текущих изменений |
+| Remote production/restore, dev smoke, image equality/nonroot | **PASS**, сохранённый результат; здесь не повторялся |
+| Heartbeat unit regression, 20 повторов | **PASS**, package execution 0.047s |
+| Все unit tests `internal/maintenance` с `-race` | **PASS**, package execution 1.856s |
+| Compose/backup Python contracts после исправления | **PASS**, 12 tests, 0.236s, настоящий Compose CLI, включая missing-env negative control |
+| Integration binaries (`test/integration`, `cmd/app`) | **PASS compile only**, TestMain/SQL не выполнялись |
+| `go vet -mod=readonly -p 2 -tags=integration ./internal/maintenance ./test/integration ./cmd/app` | **PASS** |
+| Lint baseline после Go изменений | **PASS**, 406 known / 0 new; full lint exit 1 остаётся видимым, baseline не расширен |
+| Python AST fixtures; `node --check` двух новых inline scripts; gofmt; `git diff --check` | **PASS**, browser execution этим не заменён |
+| Реальные PG16/17 targeted regression / lifecycle после исправления | **SKIP локально**, Docker Unix socket permission denied; один preflight, без повторов и обхода |
+| Two-tab Chromium после исправления | **SKIP локально**, запрещён запуск Chromium, тест не достигнут; это не functional FAIL/PASS |
+| Новый удалённый run текущего patch | **SKIP**, commit/push/merge не выполнялись |
+
+Вне sandbox запускать последовательно, из checkout этих изменений, с рабочим
+Docker и свежим Chromium profile (fixtures создают его сами):
+
+```bash
+set -e
+export GOMAXPROCS=2
+export GOFLAGS='-mod=readonly -p=2'
+unset GOCLOUD_RECOVERY_CHILD B6_SQL_BASELINE
+python3 scripts/ci/docker_guard.py
+for major in 16 17; do
+  export GOCLOUD_TEST_POSTGRES_IMAGE="$(python3 -c 'import json,sys; print(json.load(open("scripts/ci/images.lock.json"))["postgres"+sys.argv[1]])' "$major")"
+  go test -mod=readonly -p 2 -race -tags=integration -count=5 -timeout=5m \
+    -run '^TestUpload(HeartbeatQueryContextLifetime|Reconciler(PendingErrorBackoffSurvivesRestart|LeadershipAndLimits|OldIOCanFinishAfterLeadershipLoss|CancelRateWaitRetriesUntouchedJobs))$' ./test/integration
+  go test -mod=readonly -p 2 -race -tags=integration -count=3 -timeout=5m \
+    -run '^TestProductionServeRolloutAndWorkerLifecycle$' ./cmd/app
+done
+.venv/bin/python test/acceptance/b4_browser.py B4Browser.test_two_tabs_refresh_once
+.venv/bin/python test/acceptance/b5_browser.py
+python3 -m unittest discover -s test/acceptance -p '*_test.py' -v
+```
+
+Это pending validation, не уже полученные PASS. Используются существующие
+isolated testcontainers, тестовые credentials и временные каталоги; production
+volumes не нужны. Нужен новый Actions run с полными PG16/17, fixtures и container
+jobs; три HIGH остаются отдельными блокерами, готовность release не заявляется.
+Одна целевая self-review выполнена: проверены defer/join/unlock ordering,
+сохранение parent/SQL deadlines, bounded diagnostics и отсутствие секретов
+в новых logs. На локальном lint инструмент не смог записать analysis cache
+в read-only `$HOME/.cache/golangci-lint`; это warnings, full report и baseline
+gate завершены (406/0), не scanner error или пропущенная проверка.
+Следующие разделы — исторические срезы до run 42496292882; их remote/Docker SKIP
+заменены только подтверждёнными результатами текущей таблицы.
 
 ## CI repair — первый GitHub Actions run 42490915229
 

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 
@@ -50,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/app.js":
             self.send((ROOT / "internal/web/static/js/app.js").read_bytes(), "application/javascript")
         else:
-            self.send(b'<script src="/session.js"></script><script>window.s=CloudSession.create({timeout:700});window.events=[];addEventListener("storage",e=>events.push(e.key));</script>', "text/html")
+            self.send(b'<script src="/session.js"></script><script>window.s=CloudSession.create();window.events=[];addEventListener("storage",e=>events.push(e.key));</script>', "text/html")
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -119,16 +120,54 @@ class B4Browser(unittest.TestCase):
         return page.evaluate("result")
 
     def test_two_tabs_refresh_once(self):
+        # Success exercises the shipped 15s budget. The 700ms timeout is only
+        # for explicit timeout tests below, not host/browser synchronization.
+        for page in (self.a, self.b):
+            page.evaluate("""window.refreshTrace=[];
+                const note=(event,value)=>{
+                    let state=null;
+                    try { state=JSON.parse(value); } catch {}
+                    refreshTrace.push({event,ms:performance.now(),status:state?.status??null,
+                        epochMatches:!!state && state.epoch===localStorage.getItem('gce.session.epoch'),
+                        accessChanged:!!state && state.access!==old.access});
+                };
+                window.s=CloudSession.create({storage:{
+                    getItem(k){const v=localStorage.getItem(k);if(k==='gce.session.v2')note('read',v);return v;},
+                    setItem(k,v){localStorage.setItem(k,v);if(k==='gce.session.v2')note('write',v);},
+                    removeItem(k){localStorage.removeItem(k);}
+                }});""")
         self.backend.mode = "hold"
-        self.start(self.a)
-        self.assertTrue(self.backend.entered.wait(3))
-        self.start(self.b)
-        self.backend.release.set()
-        one, two = self.result(self.a), self.result(self.b)
-        self.assertTrue(one["ok"])
-        self.assertEqual(one, two)
-        self.assertEqual(len(self.backend.refreshes), 1)
-        self.assertEqual(self.a.evaluate("s.read()"), self.b.evaluate("s.read()"))
+        try:
+            self.start(self.a)
+            self.assertTrue(self.backend.entered.wait(3))
+            self.start(self.b)
+            # Prove two real contenders before releasing the first HTTP reply.
+            self.b.wait_for_function("""async () => {
+                const state=await navigator.locks.query();
+                return state.held.filter(l=>l.name==='gce.session.v2').length===1 &&
+                    state.pending.filter(l=>l.name==='gce.session.v2').length===1;
+            }""", timeout=5000)
+            self.backend.release.set()
+            one, two = self.result(self.a), self.result(self.b)
+            self.assertTrue(one.get("ok"))
+            self.assertEqual(one, two)
+            self.assertEqual(len(self.backend.refreshes), 1)
+            self.assertEqual(self.a.evaluate("s.read()"), self.b.evaluate("s.read()"))
+        except Exception:
+            # Only status/relative timing/identity comparisons, never tokens.
+            tabs=[]
+            for page in (self.a,self.b):
+                try:
+                    tabs.append(page.evaluate("refreshTrace.slice(-24)"))
+                except Exception:
+                    tabs.append({"trace":"unavailable"})
+            print("refresh fixture diagnostics: "+json.dumps({
+                "requests":len(self.backend.refreshes),
+                "tabs":tabs,
+            }), file=sys.stderr)
+            raise
+        finally:
+            self.backend.release.set()
 
     def test_two_expired_access_requests_through_shipped_app(self):
         self.backend.expired_access = self.a.evaluate("s.read().access")
@@ -164,6 +203,7 @@ class B4Browser(unittest.TestCase):
         self.assertIsNone(self.b.evaluate("s.read()"))
 
     def test_timeout_and_network_failure_require_new_login(self):
+        self.a.evaluate("window.s=CloudSession.create({timeout:700})")
         for mode in ("timeout", "drop"):
             with self.subTest(mode=mode):
                 self.a.evaluate("s.login({email:'alice',password:'test'})")
@@ -185,6 +225,7 @@ class B4Browser(unittest.TestCase):
                 self.backend.release.clear()
 
     def test_lock_timeout_can_retry_without_using_token(self):
+        self.b.evaluate("window.s=CloudSession.create({timeout:700})")
         self.a.evaluate("window.releaseLock=null; void navigator.locks.request('gce.session.v2',()=>new Promise(r=>releaseLock=r));")
         self.a.wait_for_function("releaseLock!==null")
         self.start(self.b)

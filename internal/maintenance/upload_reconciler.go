@@ -213,31 +213,28 @@ func (r *UploadReconciler) RunOnce(parent context.Context) (err error) {
 	}
 	// Check the pinned session while SQL/storage tasks execute. Its loss cancels
 	// dispatch and cooperative tasks; already-started Delete remains idempotent.
-	heartbeatDone := make(chan struct{})
-	go func() {
-		defer close(heartbeatDone)
-		ticker := time.NewTicker(r.policy.Heartbeat)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
+	heartbeat := startUploadHeartbeat(ctx, r.policy.Heartbeat, func() {
+		if e := r.sql(ctx, func(ctx context.Context) error { _, e := leader.check(ctx); return e }); e != nil {
+			if ctx.Err() != nil {
 				return
-			case <-ticker.C:
-				if e := r.sql(ctx, func(ctx context.Context) error { _, e := leader.check(ctx); return e }); e != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					r.mu.Lock()
-					r.metrics.LeadershipLosses++
-					r.metrics.Leading = false
-					r.mu.Unlock()
-					stop(e)
-					return
-				}
 			}
+			r.mu.Lock()
+			r.metrics.LeadershipLosses++
+			r.metrics.Leading = false
+			r.mu.Unlock()
+			stop(e)
+		}
+	})
+	// Join before the deferred stop(nil) and leader.close: do not poison a
+	// healthy pinned connection merely because this pass completed.
+	defer func() {
+		heartbeat.finish()
+		// A real heartbeat failure (or parent deadline) during the join still
+		// fails this pass, even if its last journal query already succeeded.
+		if cause := context.Cause(ctx); cause != nil {
+			err = errors.Join(err, cause)
 		}
 	}()
-	defer func() { stop(nil); <-heartbeatDone }()
 	r.mu.Lock()
 	r.metrics.Passes++
 	r.mu.Unlock()
