@@ -1,22 +1,125 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
 История B7 начата 2026-11-07 на `main` / `f91a709` (B6), с чистого дерева.
-Текущий этап **B7.6** — migration runner candidate, **2026-11-08**, ветка
-**b7-ci-security**, HEAD **35fa315**, draft PR **#1**. Незакоммиченные отчёты
-B7.4/B7.5 сохранены. В рамках текущей
-работы commit, push, merge, GitHub Release и registry publication не выполнялись.
-В B7.6 заменён migration helper и удалён migrate dependency carrier. Все 24 SQL,
-schema **12**, deployment, Docker pins/guard и security policy не менялись.
+Текущее исправление — Chromium fixture completion, ветка **b7-ci-security**,
+исходный HEAD **78b24d2**, draft PR **#1**. Дерево перед исправлением чистое.
+Пользователь подтвердил B7.6 PostgreSQL 16/17, security gates, production/restore
+и Compose **PASS локально и в соответствующих CI jobs**. Исторические SKIP
+этих проверок ниже не описывают текущую приёмку B7.6.
 
-**B7 остаётся BLOCKED.** Пользователь подтвердил **GitHub Actions CI #15 — SUCCESS**
-на текущем этапе; прежние четыре CI failures ниже — исторический срез, не текущие
-блокеры. Обычный CI не заменяет отдельный scheduled/manual `security.yml`.
-В базовом 35fa315 оставались **CVE-2026-41567**, **CVE-2026-42306** и
-**CVE-2026-32286**. Candidate B7.6 удаляет их module paths; diagnostic offline
-audit даёт 0 HIGH/CRITICAL. Полные metadata/security/PG checks ещё не завершены,
-поэтому итог candidate — **READY FOR HOST VALIDATION**, не release acceptance.
-PDF Chromium E2E ранее подтверждён на хосте: 1 test PASS, 6.261s, Chromium
-156.0.8078.79. Это отдельный результат, не PASS текущего two-tab fixture.
+**B7 остаётся BLOCKED:** новый CI имеет единственный failure в Chromium fixtures
+(14/15 PASS, two-tabs refresh PASS, expired-access-through-app ERROR). Текущий
+patch — **READY FOR CI**, browser execution локально SKIP; B7 completion не
+заявляется. Auth/session JS, migration runner, modules, security gates, Docker
+pinning и production assets в этом исправлении не менялись. Commit/push/merge
+и публикация не выполнялись.
+
+## Chromium fixture completion repair после 78b24d2
+
+### Подтверждённая причина ReferenceError и пределы диагноза
+
+В исходном `test_two_expired_access_requests_through_shipped_app` каждая вкладка
+создавала `window.result=null` через evaluate, затем только `.then` записывал
+`result={status:r.status}`. При rejection completion не фиксировался. Общий
+helper ждал `window.result !== null`, затем отдельной командой читал голый
+identifier `result`. Но **undefined !== null равно true**: отсутствие переменной
+считалось завершением, после чего bare lookup выдавал указанный ReferenceError.
+Это воспроизведено детерминированным JavaScript regression, без HTTP mocks,
+которые могли бы подменить настоящий browser acceptance.
+
+Два отдельных protocol calls также оставляли окно между успешным ожиданием и
+чтением результата. Навигация/reload удаляет globals старого документа; Playwright
+wait_for_function способен продолжить ожидание в новом document, где ошибочный
+predicate уже true. Fixture HTML на `/login` заново создаёт s/events, **не result**.
+В shipped app навигацию вызывают fail-closed refresh failure и epoch/logout
+listener. Сам app.js глобальный result не создаёт и не удаляет.
+
+Следовательно, **дефект observation/synchronization fixture подтверждён**.
+Однако исходный traceback **не доказывает конкретный navigation event и не
+объясняет, почему мог не завершиться refresh**: старый log не содержит этой
+трассы, а локальный Chromium не запустился. App/auth дефект по нему не объявлен
+и не «исправлялся» предположительно. Если действительно происходит redirect
+или возвращается 401, новый test продолжит падать с полезной диагностикой.
+
+### Изменения
+
+- Test-only `browser_fixture.js` устанавливается init script-ом в каждом новом
+  fixture document. Он запускает task ровно один раз, сохраняет fulfilled/rejected
+  outcome и предоставляет Promise завершения. Python result helper получает
+  значение **одним evaluate**, без polling глобального nullable result и
+  повторного чтения из потенциально другого document.
+- Promise wait ограничен **35s** (прежние 15s lock +15s HTTP budgets с запасом),
+  не меняет session timeout. Missing operation, rejection, timeout и потеря
+  execution context не превращаются в HTTP success. Новая страница начинает
+  с idle; перенос результата старого документа не выполняется.
+- App scripts теперь сначала установлены **в обеих вкладках**, обе session
+  ready проверены до запросов. Раньше первый запрос запускался до загрузки
+  app.js во второй вкладке. Перед release refresh response требуется реальный
+  native Web Lock barrier: один held и один pending. Это сохраняет настоящую
+  конкуренцию, устраняя зависимость от скорости script injection/runner.
+- По-прежнему обязательны **200 в обеих вкладках и ровно один refresh**.
+  Дополнительно проверяются два исходных 401, два retry 200, ready state,
+  отсутствие неожиданного redirect/JS exception. Hold gate имеет bounded
+  timeout и при его истечении возвращает 503, а не самопроизвольный успех.
+- Обработчики ошибок и finally освобождают HTTP gate. Playwright останавливается
+  и при startup failure. Двухвкладочные, close-tab, account switch, logout,
+  timeout/network и fail-closed assertions сохранены; B5 наследует изменения
+  автоматически и остаётся набором **15 browser tests**.
+- Diagnostics ограничены operation state/id, разрешёнными exception names и
+  session codes, HTTP statuses, ready/refreshing/missing state и main-frame
+  navigation/close history. URL выводится только как разрешённый fixture host
+  и статический route; userinfo, query, fragment и dynamic paths исключены.
+  Exception messages, stack/body, access/refresh tokens и localStorage values
+  не выводятся. Диагностическое чтение session state выполняется только при
+  failure, чтобы не менять нормальный refresh scheduling.
+
+### Реальные проверки
+
+| Проверка | Результат |
+|---|---|
+| Existing virtualenv | **PASS**, Playwright 1.64.1, greenlet 3.5.6, pyee 14.0.0, typing_extensions 4.16.0 соответствуют requirements.lock; ничего не устанавливалось |
+| Node helper regressions | **PASS**, 6 cases ×20 последовательных запусков =120, 1.022s wall суммарно; это unit/VM tests, **не Chromium** |
+| Pending promise / absent document / sync & async exception / controlled timeout / secret redaction | **PASS**, timer управляется тестом, произвольных sleep нет |
+| Python AST, JS syntax, URL redaction checks | **PASS** |
+| B5 suite discovery | **PASS**, ровно 15 tests, без их выполнения |
+| Targeted Chromium reproduction | **SKIP функционального исполнения**: setUpClass failed, `setsockopt: Operation not permitted`, SIGTRAP, **Ran 0 tests** (0.695s). Это не functional PASS или воспроизведение app regression |
+| Targeted browser ×20, затем полный browser suite | **SKIP локально**, тот же startup blocker; заведомо неработающие запуски не повторялись, sandbox не обходился |
+| PostgreSQL/Docker/Go/security повтор | Не запускался: эти компоненты не менялись; подтверждённые пользователем PASS B7.6 сохранены |
+| git diff --check | **PASS** |
+
+Evidence — ignored `artifacts/b7-chromium-result/`: исходный launch failure,
+helper-tests.log и helper-repeat.json. Изменены только `b4_browser.py`, новые
+test-only `browser_fixture.js`/`browser_fixture_test.cjs` и этот документ;
+`b5_browser.py`, shipped app.js/session.js и pinned dependencies неизменны.
+
+### Точные host-side команды
+
+Из корня checkout, без глобальной установки packages, последовательно:
+
+```bash
+set -e
+export GOMAXPROCS=2
+node test/acceptance/browser_fixture_test.cjs
+.venv/bin/python - <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+spec = importlib.util.spec_from_file_location('b5_repeat', Path('test/acceptance/b5_browser.py'))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+suite = unittest.TestSuite(module.B5Browser('test_two_expired_access_requests_through_shipped_app') for _ in range(20))
+result = unittest.TextTestRunner(verbosity=2, failfast=True).run(suite)
+sys.exit(not result.wasSuccessful())
+PY
+.venv/bin/python test/acceptance/b5_browser.py
+```
+
+Используется `/usr/bin/chromium`, либо существующий `CHROMIUM_PATH`; launch
+flags не менялись ради обхода среды. На хосте нужны **20/20 targeted и 15/15 full
+PASS**, затем новый CI. До этого функциональный успех patch не подтверждён.
+Вердикт изменения — **READY FOR CI**; при повторном redirect/rejection считать
+test FAIL и разбирать сохранённую трассу, не ослаблять expected 200 или auth.
 
 ## B7.6 — PostgreSQL migration runner candidate
 

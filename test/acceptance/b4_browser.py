@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real two-page Chromium tests of shipped session.js against controlled HTTP.
-Run: python -m pip install playwright; python test/acceptance/b4_browser.py
+Run: .venv/bin/python test/acceptance/b4_browser.py
+Requires the hash-pinned Playwright from test/acceptance/requirements.lock.
 Uses system Chromium (CHROMIUM_PATH override), a fresh context and localhost only.
 No production services, secrets, profiles, databases or volumes are accessed.
 """
@@ -11,10 +12,21 @@ import threading
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def safe_location(value):
+    """Diagnostic URL shape only: omit credentials, query, fragment and dynamic paths."""
+    try:
+        url = urlsplit(value)
+        return {"host": url.hostname if url.hostname in {"127.0.0.1", "localhost", "b4.test"} else "<other>",
+                "path": url.path if url.path in {"/", "/login", "/protected"} else "<other>"}
+    except ValueError:
+        return {"host": "<invalid>", "path": "<invalid>"}
 
 
 class Backend:
@@ -26,6 +38,8 @@ class Backend:
         self.serial = 0
         self.logouts = []
         self.expired_access = ""
+        self.protected_statuses = []
+        self.hold_timed_out = False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,6 +59,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/protected":
             authorized = self.headers.get("Authorization", "")
             status = 401 if not authorized or authorized == "Bearer " + self.server.backend.expired_access else 200
+            self.server.backend.protected_statuses.append(status)
             self.send(b"{}", status=status)
         elif self.path == "/session.js":
             self.send((ROOT / "internal/web/static/js/session.js").read_bytes(), "application/javascript")
@@ -64,7 +79,10 @@ class Handler(BaseHTTPRequestHandler):
             backend.refreshes.append(body["refresh_token"])
             backend.entered.set()
             if backend.mode in ("hold", "timeout"):
-                backend.release.wait(10)
+                if not backend.release.wait(10):
+                    backend.hold_timed_out = True
+                    self.send(b'{"error":"fixture_gate_timeout"}', status=503)
+                    return
             if backend.mode == "drop":
                 self.close_connection = True
                 return
@@ -84,12 +102,10 @@ class B4Browser(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
+        # unittest runs class cleanups even when browser startup fails.
+        cls.addClassCleanup(cls.playwright.stop)
         cls.browser = cls.playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH", "/usr/bin/chromium"), headless=True, args=["--host-resolver-rules=MAP b4.test 127.0.0.1", "--no-proxy-server"])
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.playwright.stop()
+        cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
         self.backend = Backend()
@@ -99,8 +115,16 @@ class B4Browser(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.context = self.browser.new_context()
+        self.context.add_init_script(path=str(Path(__file__).with_name("browser_fixture.js")))
         self.a, self.b = self.context.new_page(), self.context.new_page()
+        self.page_events = {self.a: [], self.b: []}
         for page in (self.a, self.b):
+            page.on("framenavigated", lambda frame, p=page: self.note(p, "navigation", safe_location(frame.url)) if frame == p.main_frame else None)
+            page.on("pageerror", lambda error, p=page: self.note(p, "js_exception", {
+                "name": error.name if error.name in {"Error", "TypeError", "ReferenceError", "SyntaxError", "AbortError", "SecurityError"} else "OtherError",
+                "kind": "result_reference" if error.message in {"result is not defined", "ReferenceError: result is not defined"} else "redacted",
+            }))
+            page.on("close", lambda p=page: self.note(p, "closed", {}))
             page.goto(f"http://127.0.0.1:{self.server.server_port}/")
         self.a.evaluate("s.login({email:'alice',password:'test'})")
         for page in (self.a, self.b):
@@ -113,11 +137,47 @@ class B4Browser(unittest.TestCase):
         self.server.server_close()
 
     def start(self, page):
-        page.evaluate("window.result=null; s.refresh(old).then(v=>result={ok:true,access:v.access}).catch(e=>result={error:e.code}); void 0;")
+        state = page.evaluate("__gceBrowserFixture.start(() => s.refresh(old).then(v=>({ok:true,access:v.access})).catch(e=>({error:e.code})))")
+        self.note(page, "started", state)
 
     def result(self, page):
-        page.wait_for_function("window.result!==null")
-        return page.evaluate("result")
+        try:
+            # One captured promise, including its value; no poll/evaluate gap.
+            # 35s bounds the existing 15s lock + 15s HTTP budgets without
+            # changing session timeouts. Navigation must fail this observation.
+            return page.evaluate("__gceBrowserFixture.wait(35000)")
+        except Exception:
+            self.diagnostics()
+            raise
+
+    def note(self, page, event, data):
+        events = self.page_events.get(page)
+        if events is not None:
+            events.append({"event": event, **data})
+            del events[:-16]
+
+    def diagnostics(self):
+        tabs = []
+        for page in (self.a, self.b):
+            try:
+                state = page.evaluate("""() => {
+                    const state=__gceBrowserFixture.snapshot();
+                    const status=window.s?.read()?.status;
+                    return {...state,sessionStatus:['ready','refreshing'].includes(status)?status:'missing_or_other'};
+                }""")
+            except Exception:
+                state = {"state": "unavailable"}
+            tabs.append({"location": safe_location(page.url), "events": self.page_events[page], "execution": state})
+        print("browser fixture diagnostics: " + json.dumps({"tabs": tabs,
+            "refresh_requests": len(self.backend.refreshes), "protected_statuses": self.backend.protected_statuses,
+            "hold_timed_out": self.backend.hold_timed_out}), file=sys.stderr)
+
+    def wait_for_refresh_contenders(self):
+        self.b.wait_for_function("""async () => {
+            const state=await navigator.locks.query();
+            return state.held.filter(l=>l.name==='gce.session.v2').length===1 &&
+                state.pending.filter(l=>l.name==='gce.session.v2').length===1;
+        }""", timeout=5000)
 
     def test_two_tabs_refresh_once(self):
         # Success exercises the shipped 15s budget. The 700ms timeout is only
@@ -142,11 +202,7 @@ class B4Browser(unittest.TestCase):
             self.assertTrue(self.backend.entered.wait(3))
             self.start(self.b)
             # Prove two real contenders before releasing the first HTTP reply.
-            self.b.wait_for_function("""async () => {
-                const state=await navigator.locks.query();
-                return state.held.filter(l=>l.name==='gce.session.v2').length===1 &&
-                    state.pending.filter(l=>l.name==='gce.session.v2').length===1;
-            }""", timeout=5000)
+            self.wait_for_refresh_contenders()
             self.backend.release.set()
             one, two = self.result(self.a), self.result(self.b)
             self.assertTrue(one.get("ok"))
@@ -172,14 +228,30 @@ class B4Browser(unittest.TestCase):
     def test_two_expired_access_requests_through_shipped_app(self):
         self.backend.expired_access = self.a.evaluate("s.read().access")
         self.backend.mode = "hold"
-        for page in (self.a, self.b):
-            page.add_script_tag(url=f"http://127.0.0.1:{self.server.server_port}/app.js")
-            page.evaluate("window.result=null; void fetchWithAuth('/protected').then(r=>result={status:r.status});")
-        self.assertTrue(self.backend.entered.wait(3))
-        self.backend.release.set()
-        self.assertEqual(self.result(self.a), {"status": 200})
-        self.assertEqual(self.result(self.b), {"status": 200})
-        self.assertEqual(len(self.backend.refreshes), 1)
+        try:
+            # Both app instances must exist before either starts a request.
+            for page in (self.a, self.b):
+                page.add_script_tag(url=f"http://127.0.0.1:{self.server.server_port}/app.js")
+                self.assertEqual(page.evaluate("session.read()?.status"), "ready")
+            for page in (self.a, self.b):
+                state = page.evaluate("__gceBrowserFixture.start(() => fetchWithAuth('/protected').then(r=>({status:r.status})))")
+                self.note(page, "started", state)
+            self.assertTrue(self.backend.entered.wait(3))
+            self.wait_for_refresh_contenders()
+            self.backend.release.set()
+            self.assertEqual(self.result(self.a), {"status": 200})
+            self.assertEqual(self.result(self.b), {"status": 200})
+            self.assertEqual(len(self.backend.refreshes), 1)
+            self.assertCountEqual(self.backend.protected_statuses, [401, 401, 200, 200])
+            for page in (self.a, self.b):
+                self.assertEqual(safe_location(page.url)["path"], "/")
+                self.assertEqual(page.evaluate("session.read()?.status"), "ready")
+                self.assertFalse(any(e["event"] == "js_exception" for e in self.page_events[page]))
+        except Exception:
+            self.diagnostics()
+            raise
+        finally:
+            self.backend.release.set()
 
     def test_logout_during_refresh_cannot_resurrect(self):
         self.backend.mode = "hold"
