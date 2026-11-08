@@ -1,17 +1,132 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
-Дата проверки: 2026-11-07. Исходная ветка `main`, HEAD `f91a709`
-(`feat: improve storage durability and maintenance scalability`), дерево перед
-работой чистое. Коммит, push, GitHub Release и registry publication не выполнялись.
-Схема PostgreSQL остаётся **12**, SQL migrations не изменены.
+История B7 начата 2026-11-07 на `main` / `f91a709` (B6), с чистого дерева.
+Текущее исправление CI — **2026-11-08**, ветка **b7-ci-security**, HEAD **fb13ba5**,
+draft PR **#1**. Рабочее дерево перед этим исправлением чистое. В рамках текущей
+работы commit, push, merge, GitHub Release и registry publication не выполнялись.
+Код приложения и PostgreSQL schema **12** не менялись.
 
-**Текущий статус после B7.3: B7 BLOCKED. Устранены 5 из 8 Go HIGH**
-через official source version overrides; **3 HIGH остаются blocking** в полном
-module audit (legacy Docker ×2, pgproto3/v2). PDF.js HIGH уже устранён; настоящий
-PDF Chromium E2E **PASS на хосте**, 1 test, **6.261s**, Chromium **156.0.8078.79**.
-Docker guard на хосте **PASS**, Client/Server **29.9.3**. Эти два хостовых результата
-подтверждены пользователем; они не являются запуском из sandbox и не заменяют
-незавершённые full image/reachability, SQL и remote GitHub Actions проверки.
+**B7 остаётся BLOCKED.** Первый удалённый Actions run **42490915229** состоялся:
+Go job **PASS**, PostgreSQL 16/17 и container jobs остановились на Docker guard
+из-за runner Docker Client **28.0.4 <29.7.0**. Ниже подготовлено исправление
+provisioning; **повторный удалённый run с ним ещё не подтверждён**.
+Сохраняются три module HIGH из B7.3 и незавершённые security/acceptance checks.
+PDF Chromium E2E ранее подтверждён на хосте: 1 test PASS, 6.261s, Chromium
+156.0.8078.79; host Docker Client/Server 29.9.3 guard PASS. Эти результаты не
+подтверждают состав software GitHub runner и не заменяют его реальные jobs.
+
+## CI repair — первый GitHub Actions run 42490915229
+
+### Причина и область исправления
+
+По результатам первого удалённого run (предоставлены пользователем), Go job
+прошёл, а Docker jobs получили `Docker Client 28.0.4 needs >=29.7.0 for archive
+security fixes`. Label `ubuntu-24.04` фиксирует OS, но не версии её предустановленных
+Docker Engine/CLI. Предыдущий CI вызывал guard без provisioning. Guard правильно
+отказал; локальный Arch/Docker 29.9.3 не был доказательством CI compatibility.
+При раннем отказе часть output directories отсутствовала, и upload-artifact
+с `if-no-files-found: error` добавлял вторичную ошибку поверх исходной.
+
+Добавлен общий **local composite action** `.github/actions/setup-docker`:
+установка, затем **неизменённый** `scripts/ci/docker_guard.py`. Его используют
+PostgreSQL matrix 16/17, browser, container в `ci.yml`, audit в `security.yml`
+и candidate в `release.yml`. Reusable release verify вызывает исправленный CI.
+Go job Docker не устанавливает. Каждый setup step ограничен **8 минутами**;
+исходные job timeouts, read-only permissions, SHA-pinned external actions и
+separate runtime/test vulnerability gates сохранены. `continue-on-error`,
+security exceptions, `pull_request_target`, credentials/publication не добавлены.
+
+### Официальные pinned packages
+
+`setup_docker.py` читает `scripts/ci/docker.lock.json`. Пять устанавливаемых
+Docker packages имеют **полные версии**, без latest, apt-cache latest selection,
+convenience scripts или `curl | bash`:
+
+| Package | Версия Ubuntu Noble amd64 |
+|---|---|
+| docker-ce | **5:29.9.3-1~ubuntu.24.04~noble** |
+| docker-ce-cli | **5:29.9.3-1~ubuntu.24.04~noble** |
+| containerd.io (включая bundled runc) | **2.4.2-3~ubuntu.24.04~noble** |
+| docker-buildx-plugin | **0.38.1-1~ubuntu.24.04~noble** |
+| docker-compose-plugin | **5.7.0-1~ubuntu.24.04~noble** |
+
+Наличие releases проверено по [официальному Noble package index](https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64/).
+Engine/CLI package version согласована с [Docker Ubuntu installation guide](https://docs.docker.com/engine/install/ubuntu/).
+Ключ получается по HTTPS из `https://download.docker.com/linux/ubuntu/gpg`,
+преобразуется локальным gpg; apt source использует **Signed-By** с этим keyring.
+APT проверяет подпись Release/index и checksums packages. Непроверенные scripts
+не исполняются, allow-unauthenticated/trusted=yes не используются. Новый key
+fingerprint не выдумывался/не объявляется независимо pinned: trust bootstrap —
+official Docker HTTPS key, как в vendor repository instructions.
+
+APT refresh/install ограничены этим official source; Ubuntu/Microsoft сторонние
+repo не используются для выбора Docker packages. Отсутствующий pinned version
+приводит к ошибке, не к fallback на latest/старый Docker. Изначальные runner
+prerequisites (curl, gpg, apt и т. п.) проверяются, а не устанавливаются плавающими
+версиями. Package lock обновлять отдельно: сверить official index/подписанные
+APT metadata, изменить полные pins, проверить actual versions и оба guard sides,
+затем реальные PostgreSQL/browser/container/security/release jobs.
+
+### Повторяемость и postconditions
+
+Installer допускает **только GitHub-hosted Ubuntu 24.04 noble Linux/X64**, с
+`RUNNER_ENVIRONMENT=github-hosted`. Local/self-hosted/Arch/ARM отвергаются до
+privileged commands. Это CI provisioning, не пользовательская deployment команда.
+
+Повторная установка использует exact pins + `--reinstall`/explicit held-package
+handling: заменяет и вручную перезаписанные packaged plugin files. Удаляются
+только установленные конфликтующие Docker/containerd/runc packages; нет purge,
+volume removal, `down -v` или удаления `/var/lib/docker`. Старые известные Docker
+APT source files заменяются единым Signed-By source, чтобы избежать keyring
+conflict. Установленные package versions сверяются через dpkg, затем containerd
+и docker **явно перезапускаются**: обновление одного CLI не принимается за fix
+старого daemon. Pins удерживаются apt-mark hold в пределах disposable job.
+
+Проверяются **Client и Server >=29.7.0**, и оба должны быть ровно **29.9.3**;
+активные Compose/Buildx должны совпадать с lock. Отдельный unchanged guard после
+installer ещё раз проверяет Client/Server. Все последующие команды направляются
+на local Unix socket/default context. Изолированный Docker config приоритетно
+использует packaged plugins; добавленный в PATH shim содержит **только Docker**,
+так что setup-python/setup-go не затеняются системными Python/Go.
+Пользовательские Docker credentials/daemon config/данные не перезаписываются и не удаляются.
+
+### Artifacts и видимость исходной ошибки
+
+Composite создаёт `artifacts/docker/setup.log` **до** запуска installer, затем
+`guard.log`. `set -euo pipefail` сохраняет ошибку Python/apt/guard через `tee`.
+В workflows upload выполняется с `always()` **и проверкой наличия files через
+hashFiles**. Для пустого output нет отдельной upload error; исходный failed step
+и failed job остаются. `if-no-files-found: error` сохранён для настоящего upload.
+Security evidence включает `artifacts/` с setup diagnostics; release upload —
+`dist/` плюс `artifacts/docker/`, чтобы ранний failure тоже сохранил причину.
+Диагностические logs вне dist не объявляются checksummed release payload; upload
+partial evidence не является release success и ничего не публикует.
+
+### Локальные проверки 2026-11-08
+
+| Проверка | Результат |
+|---|---|
+| Python regression suite (`GOMAXPROCS=2`) | **PASS**, 26 tests, 0.018s, в том числе 8 новых installer/wiring/error-visibility tests |
+| Wrong host, floating/mismatched pins, repeated install, old client/daemon, package/plugin mismatch и apt failure | **PASS**, unit tests с mocked subprocess; реальная установка не подразумевается |
+| YAML parse: 3 workflows + composite metadata, setup/artifact wiring | **PASS**, PyYAML доступен локально |
+| Bash syntax composite steps / Python AST | **PASS**, без выполнения installation commands |
+| `.tools/actionlint` для всех трёх workflows | **PASS** |
+| `docker_guard.py` неизменён относительно fb13ba5 | **PASS** |
+| `git diff --check` | **PASS** |
+| Shellcheck | **SKIP**, инструмент отсутствует |
+| Actual signed apt install + service restart на Ubuntu 24.04 runner | **SKIP локально**, Arch/sandbox, installer намеренно запрещает такой запуск |
+| Новый GitHub Actions run после исправления | **SKIP — исправление не commit/push, remote rerun не выполнен** |
+| Go/Docker/integration/race полный повтор | Не запускался: код приложения/Go modules не менялся, задача ограничена CI provisioning |
+
+Evidence — ignored `artifacts/b7-ci-docker/` (Python/actionlint results и полный
+patch/stat). После разрешённого пользователем commit/push проверить на настоящем
+runner: signed apt setup, dpkg pins, Client/Server 29.9.3, plugins, success guard,
+затем все PG16/17/browser/container jobs. Security/release должны использовать тот
+же setup; известные три module HIGH продолжают блокировать test audit независимо
+от успешной установки Docker. Недоступность pinned packages, будущие изменения
+runner package/service layout или public repo network — реальные failure modes;
+они не превращаются в PASS и не обходят guard. Обновление конфигурации подготовлено,
+**B7 не объявляется завершённым**.
 
 ## B7.3 — оставшиеся Go findings (2026-11-07)
 

@@ -45,7 +45,7 @@ jobs:
       - run: python3 scripts/ci/tools.py actionlint
       - run: .tools/actionlint
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:
           name: go-evidence
           path: artifacts/
@@ -68,14 +68,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: python3 scripts/ci/docker_guard.py
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
       - run: go vet -mod=readonly -tags=integration ./...
       - run: python3 scripts/ci/test.py integration --postgres "${{ matrix.major }}"
       - name: Repeat barrier-based critical SQL regressions three times
         if: matrix.major == '17'
         run: python3 scripts/ci/test.py critical --postgres 17
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:
           name: sql-pg${{ matrix.major }}
           path: artifacts/
@@ -97,7 +99,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python3 scripts/ci/docker_guard.py
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
       - run: mkdir -p artifacts/browser
       - run: |
           python -m pip install --require-hashes --only-binary=:all: -r test/acceptance/requirements.lock
@@ -110,7 +114,7 @@ jobs:
       - name: Real backend, genuine JWT expiry, two tabs, TOTP, files and pagination
         run: python test/acceptance/b7_e2e.py > artifacts/browser/e2e.log 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:
           name: chromium-evidence
           path: artifacts/
@@ -129,7 +133,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: python3 scripts/ci/docker_guard.py
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
       - run: make build VERSION=ci
       - run: mkdir -p artifacts/container
       - run: python3 scripts/ci/assets.py --rebuild --sbom artifacts/browser.cdx.json
@@ -139,7 +145,7 @@ jobs:
       - run: python3 test/acceptance/compose_smoke.py --image gocloudengine:ci > artifacts/container/dev.log 2>&1
       - run: python3 -m unittest discover -s test/acceptance -p '*_test.py' -v > artifacts/container/contracts.log 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:
           name: container-evidence
           path: artifacts/
