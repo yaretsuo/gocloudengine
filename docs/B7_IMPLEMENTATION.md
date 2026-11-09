@@ -1,18 +1,242 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
 История B7 начата 2026-11-07 на `main` / `f91a709` (B6), с чистого дерева.
-Текущее исправление — Chromium fixture completion, ветка **b7-ci-security**,
-исходный HEAD **78b24d2**, draft PR **#1**. Дерево перед исправлением чистое.
+Текущее исправление — **B7.8**, ветка **b7-ci-security**,
+исходный HEAD **0f89750**, draft PR **#1**. Дерево перед исправлением чистое.
 Пользователь подтвердил B7.6 PostgreSQL 16/17, security gates, production/restore
 и Compose **PASS локально и в соответствующих CI jobs**. Исторические SKIP
 этих проверок ниже не описывают текущую приёмку B7.6.
 
-**B7 остаётся BLOCKED:** новый CI имеет единственный failure в Chromium fixtures
-(14/15 PASS, two-tabs refresh PASS, expired-access-through-app ERROR). Текущий
-patch — **READY FOR CI**, browser execution локально SKIP; B7 completion не
-заявляется. Auth/session JS, migration runner, modules, security gates, Docker
-pinning и production assets в этом исправлении не менялись. Commit/push/merge
-и публикация не выполнялись.
+**B7 остаётся BLOCKED:** CI #17 / run **42526319457** имеет единственный failure
+в Chromium fixtures (14/15 PASS, two-tabs refresh FAIL, expired-access-through-app
+PASS). Текущий patch — **READY FOR HOST VALIDATION**, browser execution локально
+SKIP; B7 completion не заявляется. Меняется только session JS и его regression
+покрытие. Migration runner, modules, security gates и Docker pinning не менялись.
+Commit/push/merge и публикация не выполнялись.
+
+## B7.8 — refreshing → ready при передаче Web Lock
+
+### Коррекция regression после хостового прогона 15 PASS / 1 ERROR
+
+Хост подтвердил PASS всех 15 существующих Chromium fixtures. Новый regression
+не воспроизвёл требуемую гонку: B читала ready, а test ждал отсутствующий
+`staleRead`. **Это подтверждённый дефект fixture**, а не новый отказ приложения.
+
+Причина точная: строковый setup `page.evaluate` заканчивался присваиванием
+`window.releaseVisibility=()=>{...}`. Completion value всего eval — функция,
+даже с завершающей точкой с запятой. Playwright `UtilityScript.evaluate` при
+автоопределении вызывает function-valued result. Поэтому release выполнялся
+**в самом setup**, снимал hold до начала refresh, и B проходила обычным путём.
+Это проверено на коде **фактически установленного pinned Playwright 1.64.1**
+в Node VM; браузер для доказательства этого поведения eval не требуется.
+Лог: `artifacts/b78-fixture/playwright-evaluate.txt`. Это не browser execution.
+
+Исправление ограничено test fixtures и документацией. Production `session.js`
+в этом уточнении **не менялся**: сохранено незакоммиченное исправление B7.8,
+описанное ниже. Test-only hooks в production не добавлены.
+
+- Setup теперь явная функция, возвращающая безопасные данные. Gate хранится
+  в замыкании `browser_fixture.js`, без window flag, который мог случайно
+  сброситься при setup. Начальное состояние явно проверяется до запросов.
+- Под настоящим Web Lock adapter возвращает refreshing для session key до
+  explicit release. Epoch читается из настоящего storage; shared storage не
+  изменяется adapter-ом. До получения lock stale data не внедряется.
+- Для release обязательны **held lock и минимум два stale reads**: первое в
+  refresh callback, второе при subscribed re-read helper-а `published`.
+  Дополнительные storage events могут дать больше чтений; точное число 2
+  не требуется. Одновременно обязательны pending outcome, отсутствие logout
+  и один refresh. Нельзя заменить это обычным успешным ready-путём.
+- Wait ограничен 5s и прекращается также при раннем завершении операции.
+  Старая реализация завершается с signin_required после одного stale read,
+  поэтому assertion падает без бессмысленного ожидания полного timeout.
+  Release раньше этого состояния запрещён самим gate. После release нужны
+  оба одинаковых успешных результата, один refresh, одинаковые сохранённые
+  sessions и **HTTP 200 при авторизованном запросе каждой вкладки**. Исходный
+  access token помечается истёкшим у HTTP fixture и дал бы 401.
+- Bounded diagnostics различают `not_reproduced`, `reproduced_waiting`,
+  `reproduced_handled`, `reproduced_error`. Выводятся только gate flags/counts,
+  разрешённые operation/status/error codes и boolean success, без credentials.
+  Успешный regression тоже печатает классификацию handled.
+- Native locks, HTTP, logout/account switch/fail-closed tests сохранены.
+  Устранение gate не меняет security decisions. Набор остаётся **16 tests**.
+
+Проверки уточнения (предыдущая таблица ниже описывает первый вариант B7.8):
+
+| Проверка | Результат |
+|---|---|
+| Настоящий pinned Playwright UtilityScript в VM: старый/новый setup | **PASS**, ранний release воспроизведён, исправленный gate остаётся armed |
+| Fixture JS regressions | **PASS**, 8 cases ×30 =240, включая авто-вызов setup и guards gate |
+| Shipped session.js + тот же gate, что в Chromium fixture | **PASS**, 9 cases ×30 =270; current runner ждёт публикации, negative control со старым HEAD session.js **ожидаемо FAIL** с signin_required |
+| Bounded deadline, orphan, logout/account switch/clear, listener/timer cleanup | **PASS**, входят в 9 session JS regressions |
+| JS/Python и inline syntax | **PASS** |
+| Discovery полного Chromium suite | **PASS**, 16; это не execution |
+| Настоящий Chromium: новый regression | **SKIP**, единственная попытка: setsockopt Operation not permitted, SIGTRAP, **Ran 0 tests**, 0.743s |
+| Chromium ×30 + ×30 + полный suite после исправления | **SKIP — sandbox запрещает запуск**; прежние хостовые 15 PASS не выдаются за проверку нового gate |
+| PostgreSQL / Docker / security / Go reruns | Не запускались: production Go и зависимости в этом уточнении не менялись |
+| git diff --check | **PASS** |
+
+Оба Node suite запускались последовательно: **510 cases PASS, 3.756s wall**.
+Это не 60 Chromium прогонов.
+
+Verdict уточнения: **READY FOR HOST VALIDATION**. Нужен настоящий Chromium
+прогон нового gate; negative control в VM не объявляется Chromium PASS.
+**B7 остаётся BLOCKED**, commit/push/merge не выполнялись.
+
+Точные команды для Arch Linux, последовательно, без новых установок:
+
+```sh
+cd /home/yaretsuo/gocloudengine
+set -e
+export GOMAXPROCS=2
+export CHROMIUM_PATH=/usr/bin/chromium
+node test/acceptance/browser_fixture_test.cjs
+node test/acceptance/session_test.cjs
+.venv/bin/python - <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+spec = importlib.util.spec_from_file_location('b78_gate_repeat', Path('test/acceptance/b5_browser.py'))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+for name in ('test_waiting_tab_refreshing_to_ready_after_lock', 'test_two_tabs_refresh_once'):
+    suite = unittest.TestSuite(module.B5Browser(name) for _ in range(30))
+    result = unittest.TextTestRunner(verbosity=2, failfast=True).run(suite)
+    if not result.wasSuccessful():
+        sys.exit(1)
+PY
+.venv/bin/python test/acceptance/b5_browser.py
+git diff --check
+```
+
+Сначала новый regression ×30, затем прежний two-tabs ×30, затем весь suite 16.
+До успеха каждого этапа следующий не выполняется. Весь backend — временный
+localhost fixture, реальные профили, БД и пользовательские данные не затрагиваются.
+
+### Причина и границы доказательств
+
+CI зафиксировал ровно один HTTP refresh: первая вкладка записала `refreshing`,
+затем `ready`; вторая прочитала `refreshing` и вернула `signin_required`.
+В shipped `session.js` такое чтение в `refresh(expected)` выполняется **внутри
+callback уже полученного Web Lock**. Ветка `status !== "ready"` немедленно
+меняла epoch, отправляла family logout и завершалась отказом. Промежуточный
+marker считался окончательным доказательством orphan/неопределённого результата.
+
+**Дефект приложения подтверждён для этой последовательности**. Исходный shipped
+код падает с `signin_required` на новом детерминированном regression;
+исправленный код проходит. Fixture удерживает native Web Lock до завершения
+возвращённого Promise, явного раннего release в нём нет. `app.js` сам marker
+не пишет: он вызывает session refresh и при отказе переходит на login.
+Это не прежняя ошибка наблюдения глобального `result` и не доказательство
+недостаточного timeout.
+
+Граница доказательств: прежняя CI-трасса не содержала lock events и не позволяет
+измерить точный порядок IPC Chromium/cache notifications. Задержка видимости
+localStorage после lock handoff согласуется с кодом и трассой, но её конкретный
+browser-internal механизм локально не воспроизведён. `performance.now()` разных
+вкладок не сравнивался. Web Locks обеспечивают исключительное выполнение
+callback; приложение не должно приравнивать это к общей транзакции с отдельной
+системой уведомлений localStorage. Первичные контракты:
+[Web Locks](https://w3c.github.io/web-locks/) и
+[Web Storage](https://html.spec.whatwg.org/multipage/webstorage.html).
+
+### Исправление и инварианты
+
+- Повторное чтение после получения `gce.session.v2` Web Lock сохранено.
+  Только если оно вернуло `refreshing`, helper ждёт публикации результата,
+  сохраняя lock. Подписка на storage events устанавливается **до повторного
+  чтения**: опубликованный до подписки ready не теряется. Event payload не
+  используется как credentials; каждое событие вызывает проверку storage/epoch.
+- Принимается только ready с исходным epoch и изменившимся access token.
+  **Нового HTTP refresh нет**, старый refresh token повторно не отправляется.
+  Если ready виден сразу при получении lock, прежний быстрый путь остаётся.
+  Не добавлены автоматические retries, BroadcastChannel или lock steal.
+- Ожидание ограничено существующим `timeout` (**15s по умолчанию**). В deadline
+  выполняется последнее чтение: актуальный ready можно принять и при потерянном
+  уведомлении. Если исход неизвестен, остаётся fail-closed с invalidation/family
+  logout; повторять неопределённую rotation запрещено. После закрытия writer
+  tab отказ теперь может наступить после bounded ожидания вместо немедленного.
+- Logout/смена epoch/clear во время ожидания завершают его отказом, не возвращая
+  credentials другого аккаунта и не перезаписывая его epoch. Logout сам lock не
+  ждёт. Listener и timer удаляются при любом завершении.
+- Backend auth/reuse detection, `app.js`, migration runner, SQL, security gates,
+  Docker pinning и dependencies не менялись.
+
+### Regression и безопасная диагностика
+
+`test/acceptance/session_test.cjs` исполняет **shipped session.js** в Node VM:
+FIFO lock queue удерживает callback Promise; HTTP response, видимость storage,
+notifications и deadlines управляются barriers. Это unit-модель,
+**не замена настоящим Chromium проверкам**. Девять cases проверяют передачу lock
+со stale marker, публикацию до подписки, уже видимый ready, потерянное событие,
+orphan deadline, logout/account switch/clear и отказ при неизменившихся credentials.
+Deadline запускается тестом явно, произвольных sleep нет. Проверяются один
+refresh, отсутствие повторной отправки старого token, cleanup listeners/timers.
+
+В `b4_browser.py` добавлен `test_waiting_tab_refreshing_to_ready_after_lock`:
+настоящие две вкладки, native locks и localhost HTTP сохранены. Только видимость
+marker у второй вкладки удерживается storage adapter до explicit release event.
+До release обязателен pending outcome и отсутствие logout; после — оба успешных
+одинаковых результата и один refresh. Исходные 15 tests, включая expired-access
+HTTP 200, logout, account switch и fail-closed, сохранены; унаследованный B5 suite
+теперь содержит **16 fixtures**.
+
+Диагностика содержит bounded per-tab sequence numbers, `lock_requested`,
+`lock_acquired`, `lock_callback_done`, `lock_settled`, storage notifications,
+allowlisted ready/refreshing, boolean epoch/access comparisons и operation state.
+`lock_callback_done` не называется фактическим release: Promise ещё должен быть
+обработан lock manager. Нет сравнения часов вкладок, token values, epoch IDs,
+personal data, exception bodies или URL query. Assertions о равенстве credentials
+не печатают их значения при failure. Production debug logging не добавлено.
+
+### Фактические проверки B7.8
+
+| Проверка | Результат |
+|---|---|
+| Regression против исходного HEAD session.js | **PASS как negative control**: старый код FAIL с `signin_required`, exit 1; `artifacts/b78/before-regression.log` |
+| Shipped session.js deterministic tests | **PASS**, 9 cases ×30 последовательных запусков =270, 1.877s wall; это не 30 Chromium прогонов |
+| Fixture completion helper | **PASS**, 6 Node cases |
+| Go auth/web tests | **PASS**, `GOMAXPROCS=2 go test -mod=readonly -p 2 ./internal/auth ./internal/web`, package times 1.515s / 0.010s |
+| Python AST / JS syntax, включая inline scripts | **PASS** |
+| Browser suite discovery | **PASS**, 16 fixtures; discovery не является execution |
+| Настоящий Chromium: targeted ×30 + full suite | **SKIP**, targeted startup failed: `setsockopt: Operation not permitted`, SIGTRAP, **Ran 0 tests**, 0.425s. При ошибке записи документа вложенный heredoc ошибочно запустил full suite: тот же startup failure, **0 tests**, 0.439s. Ограничения sandbox не обходились; дальнейших попыток не было |
+| PostgreSQL / Docker / security reruns | **SKIP — вне затронутого кода**, прежние подтверждённые PASS не переобъявляются новым запуском |
+| git diff --check | **PASS** |
+
+Одна целевая самопроверка: subscribe/re-read, bounded failure, lock lifetime,
+epoch guard, отсутствие повторной rotation, удаление listener/timer и redaction.
+Главное ограничение — поведение настоящего Chromium на GitHub runner пока не
+подтверждено. Нужны host validation и повторный CI; B7 остаётся BLOCKED.
+
+### Точные host-side команды (Arch Linux)
+
+Пакеты глобально не устанавливать; использовать имеющийся pinned virtualenv:
+
+```sh
+set -e
+export GOMAXPROCS=2
+export CHROMIUM_PATH=/usr/bin/chromium
+node test/acceptance/session_test.cjs
+node test/acceptance/browser_fixture_test.cjs
+.venv/bin/python - <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+spec = importlib.util.spec_from_file_location('b78_repeat', Path('test/acceptance/b5_browser.py'))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+names = ('test_two_tabs_refresh_once', 'test_waiting_tab_refreshing_to_ready_after_lock')
+suite = unittest.TestSuite(module.B5Browser(name) for _ in range(30) for name in names)
+result = unittest.TextTestRunner(verbosity=2, failfast=True).run(suite)
+sys.exit(not result.wasSuccessful())
+PY
+.venv/bin/python test/acceptance/b5_browser.py
+git diff --check
+```
+
+Это 30 повторов каждого из двух race tests (60 executions), затем полный suite
+16 tests. PostgreSQL/Docker/services и production данные для них не требуются.
 
 ## Chromium fixture completion repair после 78b24d2
 

@@ -179,23 +179,82 @@ class B4Browser(unittest.TestCase):
                 state.pending.filter(l=>l.name==='gce.session.v2').length===1;
         }""", timeout=5000)
 
+    def trace_refresh(self, page, controlled_visibility=False):
+        return page.evaluate("""controlled => {
+            window.refreshTrace=[];let refreshSequence=0;
+            const gate=controlled?__gceBrowserFixture.refreshVisibility(localStorage,old):null;
+            window.visibilityGate=gate;
+            const note=(event,value)=>{
+                let state=null;
+                try { state=JSON.parse(value); } catch {}
+                refreshTrace.push({seq:++refreshSequence,event,
+                    status:['ready','refreshing'].includes(state?.status)?state.status:null,
+                    epochMatches:!!state && state.epoch===localStorage.getItem('gce.session.epoch'),
+                    accessChanged:!!state && state.access!==old.access});
+                if(refreshTrace.length>48)refreshTrace.shift();
+            };
+            window.s=CloudSession.create({
+                locks:{request(name,options,fn){
+                    note('lock_requested',null);
+                    return navigator.locks.request(name,options,async lock=>{
+                        gate?.enter();
+                        note('lock_acquired',null);
+                        try { return await fn(lock); }
+                        finally { gate?.leave();note('lock_callback_done',null); }
+                    }).finally(()=>note('lock_settled',null));
+                }},
+                storage:{
+                    getItem(k){
+                        const v=gate?gate.getItem(k):localStorage.getItem(k);
+                        if(k==='gce.session.v2')note('read',v);
+                        return v;
+                    },
+                    setItem(k,v){localStorage.setItem(k,v);if(k==='gce.session.v2')note('write',v);},
+                    removeItem(k){localStorage.removeItem(k);}
+                }
+            });
+            addEventListener('storage',e=>{
+                if(e.key==='gce.session.v2')note('storage_session',e.newValue);
+                else if(e.key==='gce.session.epoch'||e.key===null)note('storage_invalidation',null);
+            });
+            // Return data, never the last assigned function: evaluate would
+            // automatically invoke a function-valued expression result.
+            return gate?.snapshot()??null;
+        }""", controlled_visibility)
+
+    def visibility_diagnostics(self):
+        return self.b.evaluate("""() => {
+            const gate=window.visibilityGate?.snapshot();
+            const operation=__gceBrowserFixture.snapshot();
+            const completed=operation.state==='fulfilled'||operation.state==='rejected';
+            const handled=gate?.released && operation.state==='fulfilled' &&
+                operation.ok && operation.sessionCode===null && operation.errorType===null;
+            return {gate,operation,race:!gate?.staleReads?'not_reproduced':
+                handled?'reproduced_handled':completed?'reproduced_error':'reproduced_waiting'};
+        }""")
+
+    def refresh_diagnostics(self):
+        tabs = []
+        for page in (self.a, self.b):
+            try:
+                tabs.append(page.evaluate("refreshTrace.slice(-48)"))
+            except Exception:
+                tabs.append({"trace": "unavailable"})
+        # Sequence numbers order only one tab. No cross-tab clock comparison.
+        print("refresh fixture diagnostics: " + json.dumps({
+            "requests": len(self.backend.refreshes), "tabs": tabs,
+        }), file=sys.stderr)
+        try:
+            print("visibility fixture diagnostics: " + json.dumps(self.visibility_diagnostics()), file=sys.stderr)
+        except Exception:
+            print('visibility fixture diagnostics: {"race":"unavailable"}', file=sys.stderr)
+        self.diagnostics()
+
     def test_two_tabs_refresh_once(self):
         # Success exercises the shipped 15s budget. The 700ms timeout is only
         # for explicit timeout tests below, not host/browser synchronization.
         for page in (self.a, self.b):
-            page.evaluate("""window.refreshTrace=[];
-                const note=(event,value)=>{
-                    let state=null;
-                    try { state=JSON.parse(value); } catch {}
-                    refreshTrace.push({event,ms:performance.now(),status:state?.status??null,
-                        epochMatches:!!state && state.epoch===localStorage.getItem('gce.session.epoch'),
-                        accessChanged:!!state && state.access!==old.access});
-                };
-                window.s=CloudSession.create({storage:{
-                    getItem(k){const v=localStorage.getItem(k);if(k==='gce.session.v2')note('read',v);return v;},
-                    setItem(k,v){localStorage.setItem(k,v);if(k==='gce.session.v2')note('write',v);},
-                    removeItem(k){localStorage.removeItem(k);}
-                }});""")
+            self.trace_refresh(page)
         self.backend.mode = "hold"
         try:
             self.start(self.a)
@@ -206,21 +265,63 @@ class B4Browser(unittest.TestCase):
             self.backend.release.set()
             one, two = self.result(self.a), self.result(self.b)
             self.assertTrue(one.get("ok"))
-            self.assertEqual(one, two)
+            self.assertTrue(two.get("ok"), "second refresh failed")
+            self.assertTrue(one == two, "refresh results differ")
             self.assertEqual(len(self.backend.refreshes), 1)
-            self.assertEqual(self.a.evaluate("s.read()"), self.b.evaluate("s.read()"))
+            self.assertTrue(self.a.evaluate("s.read()") == self.b.evaluate("s.read()"), "stored sessions differ")
         except Exception:
-            # Only status/relative timing/identity comparisons, never tokens.
-            tabs=[]
-            for page in (self.a,self.b):
-                try:
-                    tabs.append(page.evaluate("refreshTrace.slice(-24)"))
-                except Exception:
-                    tabs.append({"trace":"unavailable"})
-            print("refresh fixture diagnostics: "+json.dumps({
-                "requests":len(self.backend.refreshes),
-                "tabs":tabs,
-            }), file=sys.stderr)
+            self.refresh_diagnostics()
+            raise
+        finally:
+            self.backend.release.set()
+
+    def test_waiting_tab_refreshing_to_ready_after_lock(self):
+        self.backend.expired_access = self.a.evaluate("old.access")
+        self.trace_refresh(self.a)
+        self.assertEqual(self.trace_refresh(self.b, controlled_visibility=True),
+                         {"lockHeld": False, "released": False, "staleReads": 0})
+        # Native locks + HTTP remain real. Only B's visibility of the intent
+        # marker is held back, making the observed CI ordering deterministic.
+        self.backend.mode = "hold"
+        try:
+            self.start(self.a)
+            self.assertTrue(self.backend.entered.wait(3))
+            self.start(self.b)
+            self.wait_for_refresh_contenders()
+            self.backend.release.set()
+            one = self.result(self.a)
+            self.assertTrue(one.get("ok"))
+            # Stop on either the required waiting branch OR early completion.
+            # Old session.js completes with signin_required after one stale
+            # read; it must fail promptly instead of waiting out a false gate.
+            self.b.wait_for_function("""() => visibilityGate.snapshot().staleReads>=2 ||
+                __gceBrowserFixture.snapshot().state!=='pending'""", timeout=5000)
+            gate = self.b.evaluate("visibilityGate.snapshot()")
+            self.assertGreaterEqual(gate["staleReads"], 2)
+            self.assertTrue(gate["lockHeld"])
+            self.assertFalse(gate["released"])
+            self.assertEqual(self.b.evaluate("__gceBrowserFixture.snapshot().state"), "pending")
+            self.assertEqual(self.a.evaluate("s.read()?.status"), "ready")
+            self.assertEqual(len(self.backend.refreshes), 1)
+            self.assertEqual(len(self.backend.logouts), 0)
+            self.b.evaluate("() => { visibilityGate.release(); }")
+            two = self.result(self.b)
+            self.assertTrue(two.get("ok"), "waiting refresh failed")
+            self.assertTrue(two == one, "refresh results differ")
+            self.assertEqual(len(self.backend.refreshes), 1)
+            self.assertEqual(len(self.backend.logouts), 0)
+            self.assertTrue(self.a.evaluate("s.read()") == self.b.evaluate("s.read()"), "stored sessions differ")
+            self.assertEqual(self.visibility_diagnostics()["race"], "reproduced_handled")
+            for page in (self.a, self.b):
+                status = page.evaluate("""async () => (await fetch('/protected',{
+                    headers:{Authorization:'Bearer '+s.read().access}
+                })).status""")
+                self.assertEqual(status, 200)
+            self.assertEqual(len(self.backend.refreshes), 1)
+            self.assertEqual(len(self.backend.logouts), 0)
+            print("visibility fixture diagnostics: " + json.dumps(self.visibility_diagnostics()), file=sys.stderr)
+        except Exception:
+            self.refresh_diagnostics()
             raise
         finally:
             self.backend.release.set()

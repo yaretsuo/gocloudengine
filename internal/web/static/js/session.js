@@ -60,11 +60,51 @@
 				void post("logout", { refresh_token: value.refresh }).catch(() => {});
 			}
 		}
+		function published(expected) {
+			// Lock ownership and another renderer's localStorage cache updates are
+			// separate notifications. A released lock may still be followed by a
+			// read of the old intent marker. Wait for visibility, never resend it.
+			return new Promise((resolve, reject) => {
+				let settled = false;
+				const finish = (error, value) => {
+					if (settled) { return; }
+					settled = true;
+					clearTimeout(timer);
+					root.removeEventListener("storage", changed);
+					if (error) { reject(error); } else { resolve(value); }
+				};
+				const inspect = () => {
+					try {
+						const value = read();
+						if (!value || value.epoch !== expected.epoch) { finish(failure("session_changed")); }
+						else if (value.status === "ready" && value.access !== expected.access) { finish(null, value); }
+						else if (value.status !== "refreshing") { finish(failure("signin_required")); }
+					} catch { finish(failure("signin_required")); }
+				};
+				const changed = event => {
+					if (event.key === key || event.key === epochKey || event.key === null) { inspect(); }
+				};
+				const timer = setTimeout(() => {
+					inspect(); // A queued/missed notification is not the state itself.
+					finish(failure("signin_required"));
+				}, timeout);
+				root.addEventListener("storage", changed);
+				// Subscribe BEFORE re-reading: ready may already have been published
+				// and its notification delivered before we started waiting.
+				inspect();
+			});
+		}
 		async function refresh(expected) {
 			return exclusive(async () => {
 				const current = read(); // MUST read again after acquiring the lock.
 				if (!expected || !current || current.epoch !== expected.epoch) { throw failure("session_changed"); }
 				if (current.status !== "ready") {
+					if (current.status === "refreshing") {
+						try { return await published(expected); } catch (error) {
+							invalidate(current.epoch); retire(current);
+							throw error;
+						}
+					}
 					invalidate(current.epoch); retire(current);
 					throw failure("signin_required");
 				}

@@ -22,6 +22,7 @@
             errorType: operation?.errorType ?? null,
             waitTimedOut: operation?.waitTimedOut ?? false,
             httpStatus: Number.isInteger(value?.status) ? value.status : null,
+            ok: value?.ok === true,
             sessionCode: sessionCodes.has(value?.error) ? value.error : null,
             exceptions: [...exceptions],
         };
@@ -60,7 +61,33 @@
             });
         });
     }
+    function refreshVisibility(storage, expected) {
+        // Test-only renderer-cache model. All state lives in this closure;
+        // setup must never return a release function to Playwright.evaluate.
+        const key = "gce.session.v2";
+        const stale = JSON.stringify({ ...expected, status: "refreshing" });
+        let lockHeld = false, released = false, staleReads = 0;
+        return Object.freeze({
+            enter() { lockHeld = true; },
+            leave() { lockHeld = false; },
+            getItem(k) {
+                if (k === key && lockHeld && !released) {
+                    staleReads++;
+                    return stale;
+                }
+                return storage.getItem(k);
+            },
+            release() {
+                // Two reads prove the initial lock callback AND the subscribed
+                // re-read. An early/mistaken call cannot silently disarm this.
+                if (!lockHeld || staleReads < 2 || released) { throw new Error("fixture_visibility_not_waiting"); }
+                released = true;
+                root.dispatchEvent(new root.StorageEvent("storage", { key }));
+            },
+            snapshot() { return { lockHeld, released, staleReads }; },
+        });
+    }
     // A new document starts idle. Missing/reloaded state can never count as
     // completion; a navigation during wait destroys its execution context.
-    root.__gceBrowserFixture = Object.freeze({ start, wait, snapshot });
+    root.__gceBrowserFixture = Object.freeze({ start, wait, snapshot, refreshVisibility });
 })(window);
