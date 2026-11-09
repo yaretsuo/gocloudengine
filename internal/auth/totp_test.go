@@ -30,23 +30,17 @@ func TestTOTPValidateAcceptsCodeFromGeneratedKey(t *testing.T) {
 }
 
 func TestTOTPValidateRejectsWrongCode(t *testing.T) {
-	key, err := GenerateTOTPKey("alice@example.com")
-	require.NoError(t, err)
-
-	v := NewTOTP(key.Secret())
-	code, err := v.GenerateCode()
-	require.NoError(t, err)
+	v := NewTOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	v.now = func() time.Time { return time.Unix(1234567890, 0) }
 
 	require.ErrorIs(t, v.Validate("000000"), ErrInvalidTOTP)
-	require.NoError(t, v.Validate(code))
+	require.NoError(t, v.Validate("005924"))
 }
 
 func TestTOTPValidateUsesInjectedClock(t *testing.T) {
-	key, err := GenerateTOTPKey("alice@example.com")
-	require.NoError(t, err)
 	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-	v := NewTOTP(key.Secret())
+	v := NewTOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
 	v.now = func() time.Time { return t0 }
 
 	code, err := v.GenerateCode()
@@ -66,6 +60,7 @@ func TestTOTPGenerateCodeMatchesLibrary(t *testing.T) {
 	require.NoError(t, err)
 
 	v := NewTOTP(key.Secret())
+	v.now = func() time.Time { return time.Unix(1234567890, 0) }
 	code, err := v.GenerateCode()
 	require.NoError(t, err)
 
@@ -114,4 +109,101 @@ func TestTOTPFixedPeriodDigitsAndCounter(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 30, key.Period())
 	require.Equal(t, otp.DigitsSix, key.Digits())
+}
+
+func TestTOTPRFC6238SHA1Vectors(t *testing.T) {
+	// RFC 6238 Appendix B uses eight digits. The account profile keeps the
+	// same SHA1 counter and truncates to its supported six decimal digits.
+	for _, tc := range []struct {
+		unix int64
+		code string
+	}{
+		{59, "287082"}, {1111111109, "081804"}, {1111111111, "050471"},
+		{1234567890, "005924"}, {2000000000, "279037"}, {20000000000, "353130"},
+	} {
+		t.Run(fmt.Sprint(tc.unix), func(t *testing.T) {
+			v := NewTOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+			v.now = func() time.Time { return time.Unix(tc.unix, 0) }
+			code, err := v.GenerateCode()
+			require.NoError(t, err)
+			require.Equal(t, tc.code, code)
+			step, err := v.MatchedStep(tc.code)
+			require.NoError(t, err)
+			require.Equal(t, tc.unix/30, step)
+		})
+	}
+}
+
+func TestTOTPClockWindowBoundaries(t *testing.T) {
+	const step int64 = 1234567890 / 30
+	start := time.Unix(step*30, 0)
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		ok     bool
+	}{
+		{"before_future_window", -30*time.Second - time.Nanosecond, false},
+		{"future_window_start", -30 * time.Second, true},
+		{"before_current_step", -time.Nanosecond, true},
+		{"current_step_start", 0, true},
+		{"current_step_end", 30*time.Second - time.Nanosecond, true},
+		{"previous_window_start", 30 * time.Second, true},
+		{"previous_window_end", 60*time.Second - time.Nanosecond, true},
+		{"after_previous_window", 60 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := NewTOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+			v.now = func() time.Time { return start.Add(tc.offset) }
+			matched, err := v.MatchedStep("005924")
+			if !tc.ok {
+				require.ErrorIs(t, err, ErrInvalidTOTP)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, step, matched, "persist the code's step, not the verifier's clock step")
+			require.NoError(t, v.Validate("005924"))
+		})
+	}
+}
+
+func TestTOTPFixedProfileAgainstOtherGenerators(t *testing.T) {
+	const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	now := time.Unix(1234567890, 0)
+	for _, tc := range []struct {
+		period uint
+		digits otp.Digits
+		ok     bool
+	}{
+		{30, otp.DigitsSix, true}, {15, otp.DigitsSix, false},
+		{60, otp.DigitsSix, false}, {30, otp.DigitsEight, false},
+	} {
+		t.Run(fmt.Sprintf("period_%d_digits_%d", tc.period, tc.digits), func(t *testing.T) {
+			code, err := totp.GenerateCodeCustom(secret, now, totp.ValidateOpts{
+				Period: tc.period, Digits: tc.digits, Algorithm: otp.AlgorithmSHA1,
+			})
+			require.NoError(t, err)
+			v := NewTOTP(secret)
+			v.now = func() time.Time { return now }
+			if tc.ok {
+				require.NoError(t, v.Validate(code))
+			} else {
+				require.ErrorIs(t, v.Validate(code), ErrInvalidTOTP)
+			}
+		})
+	}
+	// This timestamp puts nonstandard counters outside the accepted window.
+	// It does not claim that a short decimal code encodes its period: codes
+	// from other periods can coincide with a valid standard-window code.
+}
+
+func TestTOTPRejectsMalformedCodes(t *testing.T) {
+	v := NewTOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	v.now = func() time.Time { return time.Unix(1234567890, 0) }
+	for _, code := range []string{"", "00592", "0005924", "89005924", " 005924", "005924 ", "abcdef", "００５９２４", "000000"} {
+		t.Run(code, func(t *testing.T) {
+			_, err := v.MatchedStep(code)
+			require.ErrorIs(t, err, ErrInvalidTOTP)
+			require.ErrorIs(t, v.Validate(code), ErrInvalidTOTP)
+		})
+	}
 }

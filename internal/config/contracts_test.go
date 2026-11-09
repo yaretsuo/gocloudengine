@@ -1,11 +1,13 @@
 package config
 
 import (
-	"github.com/stretchr/testify/require"
-	"github.com/yaretsuo/gocloudengine/internal/upload"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/yaretsuo/gocloudengine/internal/upload"
 )
 
 func TestPublicURLContract(t *testing.T) {
@@ -82,6 +84,82 @@ func TestAuthTTLBoundaries(t *testing.T) {
 			} else {
 				require.Error(t, err)
 			}
+		})
+	}
+}
+
+func TestConfigRejectsNumericParseEdges(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://unused/test")
+	t.Setenv("DATABASE_URL_FILE", "")
+	t.Setenv("JWT_SECRET_FILE", "")
+	t.Setenv("UPLOAD_ROLLOUT_ENABLED", "false")
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("PUBLIC_BASE_URL", "http://localhost:8080")
+	_, err := Load()
+	require.NoError(t, err, "control configuration must be valid")
+	for _, tc := range []struct {
+		name, key, value string
+	}{
+		{"upload_int64_overflow", "MAX_UPLOAD_BYTES", "9223372036854775808"},
+		{"upload_int64_underflow", "MAX_UPLOAD_BYTES", "-9223372036854775809"},
+		{"upload_not_an_integer", "MAX_UPLOAD_BYTES", "1.5"},
+		{"quota_int64_overflow", "DEFAULT_QUOTA_BYTES", "9223372036854775808"},
+		{"access_max_duration", "ACCESS_TOKEN_TTL", "9223372036854775807ns"},
+		{"refresh_max_duration", "REFRESH_TOKEN_TTL", "9223372036854775807ns"},
+		{"family_max_duration", "REFRESH_FAMILY_MAX_AGE", "9223372036854775807ns"},
+		{"access_duration_overflow", "ACCESS_TOKEN_TTL", "9223372036854775808ns"},
+		{"refresh_duration_overflow", "REFRESH_TOKEN_TTL", "9223372036854775808ns"},
+		{"family_duration_overflow", "REFRESH_FAMILY_MAX_AGE", "9223372036854775808ns"},
+		{"retention_duration_overflow", "TRASH_RETENTION", "9223372036854775808ns"},
+		{"janitor_duration_overflow", "JANITOR_INTERVAL", "9223372036854775808ns"},
+		{"shutdown_duration_overflow", "SHUTDOWN_TIMEOUT", "9223372036854775808ns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			_, err := Load()
+			require.ErrorContains(t, err, tc.key)
+		})
+	}
+}
+
+func TestPublicURLHostLengthBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, host string
+		ok         bool
+	}{
+		{"label_max", strings.Repeat("a", 63) + ".example", true},
+		{"label_too_long", strings.Repeat("a", 64) + ".example", false},
+		{"host_max", strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61), true},
+		{"host_too_long", strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 62), false},
+		{"fqdn_trailing_dot", "cloud.example.com.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validatePublicURL("https://"+tc.host, true)
+			if tc.ok {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestPublicURLLoadPreservesDeploymentPrefix(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://unused/test")
+	t.Setenv("DATABASE_URL_FILE", "")
+	t.Setenv("JWT_SECRET_FILE", "")
+	t.Setenv("UPLOAD_ROLLOUT_ENABLED", "false")
+	t.Setenv("APP_ENV", "development")
+	for _, tc := range []struct{ value, want string }{
+		{"http://localhost:8080/", "http://localhost:8080"},
+		{"https://cloud.example.com/base///", "https://cloud.example.com/base"},
+		{"https://cloud.example.com/space%20ok/", "https://cloud.example.com/space%20ok"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("PUBLIC_BASE_URL", tc.value)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.PublicURL)
 		})
 	}
 }
