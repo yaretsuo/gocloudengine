@@ -266,7 +266,15 @@ Migrations are embedded with `//go:embed` and applied by `app migrate` using the
 PostgreSQL runner in `internal/database`. It owns a dedicated pgx session, preserves
 the historical advisory-lock key and `schema_migrations(version, dirty)` table,
 and commits dirty state before executing each whole SQL file. The caller's
-`database/sql` pool remains open. See B7.6 for compatibility and validation status.
+`database/sql` pool remains open. Current schema is 12 (24 unchanged SQL files).
+Clean schemas 1–11 upgrade normally; clean 12 is a no-op. Dirty targets, including
+`(-1,true)` after failed Down 1, are preserved and block further mutations.
+Unknown COMMIT never authorizes automatic replay or clearing dirty: inspect the
+primary state and schema or use paired recovery. Each file has separate committed
+dirty, SQL transaction and clean-state boundaries; cancellation is not rollback proof.
+The CLI has no Force operation. Application rollback on a compatible clean schema
+uses the prior image without Down/Reset. See [B7.9 acceptance and recovery](B7_IMPLEMENTATION.md#b79--final-acceptance-audit);
+B7.6 below it records the implementation and historical validation results.
 
 ### 000001_users
 

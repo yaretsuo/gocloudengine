@@ -257,14 +257,18 @@ python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 `release.yml` runs on version tags or explicit dispatch, repeats CI, builds/checks the
 binary twice, verifies it equals the container binary, generates SBOM/checksums and runs
 a production TLS/readiness/restore smoke. It saves candidates as Actions artifacts and
-**does not publish a release or registry image**. No publishing secrets are configured.
+**does not publish a release or registry image**. These workflows reference no publishing secrets.
 For a local uncommitted dry-run use `release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
+Both modes require the exact official Go toolchain; `--allow-dirty` does not bypass
+that check. A successful PR CI is separate from execution of the security and release
+workflows. See [B7.10 acceptance](docs/B7_IMPLEMENTATION.md#b710--release-acceptance-a20)
+for the verified revision, remaining release validation and safe dispatch prerequisites.
 
 `security.yml` runs weekly/on demand. Go reachability, all Go modules, final image and
 browser SBOMs/raw findings are retained. Exit 2 means scanner/tool/network failure;
 exit 10 means blocking findings; neither is PASS. See [B7](docs/B7_IMPLEMENTATION.md) for
-current blockers (including test-dependency findings), the PDF.js 6.5.438 remediation,
+current acceptance evidence, the removal of legacy test dependencies, PDF.js 6.5.438 remediation,
 the lint baseline and exact verified versions/digests. Mitigations do not waive HIGH
 findings in either gate. SBOMs are inventories,
 not proof of absence of vulnerabilities. Tool/action/image locks and browser provenance
@@ -285,6 +289,16 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 # Restore only into explicitly selected fresh recovery volumes/environment:
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
+
+Migration rollout requires stopped writers/workers and that paired backup. Clean
+schemas 1–11 advance to 12 with `app migrate up`; clean 12 is a no-op. The existing
+24 SQL files and `schema_migrations` format are preserved. Dirty state, including
+`(-1,true)` after a failed first Down, or an unknown COMMIT requires stopping and
+checking the primary database and actual schema. Do not automatically retry SQL,
+clear dirty, or use Down/Reset as production rollback. There is no Force CLI.
+For an application-only rollback on clean schema 12, return to the previous compatible
+image without changing migration state. Unresolved outcomes require an inspected repair
+plan or paired restore into a fresh recovery target; see [B7.9](docs/B7_IMPLEMENTATION.md#b79--final-acceptance-audit).
 
 Backup stops writers/maintenance and pairs PostgreSQL metadata/upload journal with blob
 bytes and SHA-256. Target RPO is 24h and initial RTO 4h for <=100 GiB, subject to measured,

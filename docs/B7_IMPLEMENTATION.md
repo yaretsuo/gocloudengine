@@ -1,5 +1,524 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
+## B7.10 — Release Acceptance A20
+
+2026-11-09, исходный опубликованный HEAD **db1f3df7219920675341897c1b8036b850dedd12**,
+`b7-ci-security`, PR #1. B7.9 documentation changes уже присутствовали в рабочем
+дереве и сохранены. Текущая матрица — эта секция; B7.9 и ниже являются историей.
+
+**B7.10 local release acceptance / локальная A20 acceptance: PASS.** Пользователь
+подтвердил полный host dry-run точного SHA db1f3df. Evidence:
+`/tmp/gce-b710.ags7aBqR/candidate`. **B7 остаётся BLOCKED только до подтверждения
+standalone GitHub Security**, статус которого — **INCOMPLETE**. Выполнение
+удалённого release workflow не подтверждено и не заявляется; local PASS не
+подменяет GitHub Actions execution или разрешение на production deployment.
+Application/SQL/browser tests не повторялись: пользователь подтвердил CI 5/5 PASS.
+
+### Подтверждённые результаты
+
+| Проверка | Статус | Что реально подтверждено |
+|---|---|---|
+| Существующий CI db1f3df, PG16/17, browser/E2E, Go race/vet/lint, smoke | **PASS ранее**, без повторов | Подтверждение пользователя; не повторный запуск B7.10 |
+| Официальное происхождение Go 1.27.3 и published archive SHA-256 | **PASS metadata** | Получен официальный go.dev download JSON; имя, platform, размер и hash ниже |
+| Целостность скачанного Go archive / фактический official go version | **PASS host** | Подтверждены официальный Go 1.27.3 и целостность архива; build-info содержит go1.27.3 |
+| Изолированный checkout exact SHA | **PASS host** | db1f3df7219920675341897c1b8036b850dedd12, dirty=false |
+| Pinned Docker builder route / candidate image | **PASS configuration / host build** | Host candidate успешно собран и проверен; первоначальный sandbox denial не является результатом host validation |
+| Воспроизводимость binary и release archive | **PASS host** | Две сборки бинарника и архива идентичны; repeated_build_equal=true |
+| Image/binary equality / production smoke и paired restore | **PASS host** | runtime.json: binary_equal=true, UID 65532:65532; smoke/restore подтверждены пользователем |
+| Четыре CycloneDX SBOM / acceptance-manifest / SHA256SUMS | **PASS host** | Все четыре SBOM и acceptance-manifest.json присутствуют, полная SHA256SUMS verification подтверждена |
+| Local runtime/test security gates | **PASS host** | Текущий candidate: completed=true, runtime=PASS, test=PASS. Это не standalone GitHub workflow PASS |
+| Standalone security GitHub execution | **INCOMPLETE** | Остаётся до реального запуска и проверки run/job/step evidence; local gates не засчитываются как GitHub execution |
+| Удалённый release workflow | **INCOMPLETE / execution не подтверждён** | Host dry-run подтверждает локальную A20 acceptance, а не факт запуска release.yml в GitHub |
+| Opt-in PR security workflow | **PASS static** | actionlint exit 0; точный checkout/audited revision, read-only token, same-repo condition. GitHub behavior ещё не исполнялся |
+| Новые application/security test failures | **FAIL нет подтверждённых** | Docker/DNS denial — ограничения среды, не успешные проверки |
+| git diff --check / shell syntax host instructions | **PASS** | Проверены локально; фактический dry-run не подменён syntax check |
+
+### Подтверждённый host validation
+
+Итог пользователя: **PASS: B7.10 local release acceptance** на точном опубликованном
+SHA **db1f3df7219920675341897c1b8036b850dedd12**, без публикации. Evidence directory:
+`/tmp/gce-b710.ags7aBqR/candidate`.
+
+При обновлении документа прочитаны build-info.json, runtime.json,
+acceptance-manifest.json и security/summary.json; их SHA/version/state согласованы:
+
+- Version: `dry-run-db1f3df-ags7aBqR`, официальный `go1.27.3`, clean checkout
+  (`dirty=false`), `repeated_build_equal=true`.
+- Binary SHA-256:
+  `92b782add4df27390d3c663ea04e755ddc22d30777d58bd0c8df8b090db14a1a`.
+- Image ID:
+  `sha256:2371a341a2b1760f1c83163311c0e4d7c16f7b86007148dcf691dcb76f5dcc81`;
+  image revision label совпадает с db1f3df, `binary_equal=true`.
+- SBOM: `go.cdx.json`, `browser.cdx.json`, `image.cdx.json`,
+  `security/modules.cdx.json` — все четыре CycloneDX inventories присутствуют.
+- `acceptance-manifest.json`: runtime_gate=PASS, test_gate=PASS,
+  publication=false; security summary: completed=true, оба gates PASS.
+- Две идентичные binary/archive сборки, production smoke/restore и полная
+  SHA256SUMS verification подтверждены host validation пользователя.
+
+Тяжёлые проверки и hashing всего image archive при documentation update не
+повторялись. Локальный A20 release blocker закрыт. Standalone GitHub Security
+остаётся INCOMPLETE; удалённый release workflow не объявлен выполненным.
+В этом обновлении изменён только данный документ; подготовленные security.yml,
+README.md и DESIGN.md сохранены без изменений, что проверено их SHA-256.
+Код/scripts не менялись, git diff --check PASS; commit/push/merge не выполнялись.
+
+### Официальный toolchain без изменения Arch Linux
+
+1. **Рекомендуется официальный Linux/amd64 archive в отдельном каталоге.**
+   Источник [Go download API](https://go.dev/dl/?mode=json&include=all):
+   `go1.27.3.linux-amd64.tar.gz`, **70588678 bytes**, SHA-256
+   `65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40`.
+   Сначала сравнить эти pinned metadata и bytes, затем extract в пустую private
+   директорию и проверить настоящий `go version`, GOVERSION и GOROOT. PATH
+   меняется только в текущем shell; /usr/bin/go и pacman не затрагиваются.
+2. **Альтернатива — существующий Docker Official Image**, уже зафиксированный:
+   `golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18`.
+   [Provenance](https://hub.docker.com/_/golang), lock — images.lock.json.
+   Docker pull проверяет content digest; затем проверяются RepoDigests и actual
+   go env внутри image. Сам по себе builder не содержит всего host release
+   окружения Python/git; он не заменяет release.py запуском одного go build.
+   Копирование Alpine toolchain в Arch без проверки совместимости не предлагается.
+
+**Первоначальные sandbox ограничения (не host validation):** `docker version` дал
+`permission denied ... /var/run/docker.sock`; дальнейших Docker calls не было.
+Прямой urllib запрос к go.dev дал `Temporary failure in name resolution`.
+Официальные metadata доступны через web tool, но это не загрузка/проверка 70MB
+archive. Версия Go не подменялась, guard release.py и checksum validation не
+отключались. Эти ограничения относились к запуску агента и впоследствии закрыты
+успешным host dry-run для local acceptance. Старые dirty dist artifacts не засчитаны.
+
+### Точный последовательный host dry-run на db1f3df
+
+Ниже команды воспроизведения для Arch Linux amd64, подготовленные агентом.
+Host validation теперь подтверждена выше; повторно команды не запускались. Они используют
+существующие release.py/image.py/scan.py/b2_smoke.py, не создают второй runner
+и не повторяют Go/SQL/browser suites. Исходный checkout с незакоммиченными docs
+не изменяется: создаётся отдельный local clone, затем detached checkout ровно
+db1f3df. Нет stash, commit, push, Git tag или registry publication. Требуются
+Docker 29.9.3+, curl, git, Python 3, tar, gzip, openssl и доступ к official sources.
+Сохранять одну shell session между блоками. Не запускать другие тяжёлые jobs
+параллельно. При любой ошибке остановиться; evidence оставить для разбора.
+
+```sh
+set -euo pipefail
+gce_b710_repo=/home/yaretsuo/gocloudengine
+export GCE_B710_SHA=db1f3df7219920675341897c1b8036b850dedd12
+export GCE_B710_ROOT="$(mktemp -d /tmp/gce-b710.XXXXXXXX)"
+mkdir -p "$GCE_B710_ROOT/toolchain" "$GCE_B710_ROOT/evidence"
+curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
+  --connect-timeout 15 --max-time 300 'https://go.dev/dl/?mode=json&include=all' \
+  --output "$GCE_B710_ROOT/go-downloads.json"
+curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
+  --connect-timeout 15 --max-time 300 https://go.dev/dl/go1.27.3.linux-amd64.tar.gz \
+  --output "$GCE_B710_ROOT/go.tar.gz"
+python3 - <<'PY_GO_VERIFY'
+import hashlib, json, os
+from pathlib import Path
+root = Path(os.environ['GCE_B710_ROOT'])
+pin = '65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40'
+releases = json.loads((root/'go-downloads.json').read_text())
+files = [f for r in releases if r['version']=='go1.27.3' for f in r['files']
+         if f['filename']=='go1.27.3.linux-amd64.tar.gz']
+assert len(files)==1
+info = files[0]
+assert (info['sha256'], info['size'], info['os'], info['arch']) == (pin, 70588678, 'linux', 'amd64')
+with (root/'go.tar.gz').open('rb') as stream:
+    assert hashlib.file_digest(stream, 'sha256').hexdigest()==pin
+assert (root/'go.tar.gz').stat().st_size==info['size']
+(root/'evidence/toolchain-manifest.json').write_text(json.dumps(info, indent=2)+'\n')
+print('PASS: official metadata and toolchain archive integrity')
+PY_GO_VERIFY
+tar --extract --gzip --no-same-owner --file "$GCE_B710_ROOT/go.tar.gz" \
+  --directory "$GCE_B710_ROOT/toolchain"
+unset GOROOT
+export PATH="$GCE_B710_ROOT/toolchain/go/bin:$PATH"
+export GOMAXPROCS=2 GOTOOLCHAIN=local GOENV=off GOWORK=off GOEXPERIMENT=''
+export GOFLAGS='-mod=readonly -p=2' GOSUMDB=sum.golang.org
+hash -r
+test "$(command -v go)" = "$GCE_B710_ROOT/toolchain/go/bin/go"
+test "$(go env GOVERSION)" = go1.27.3
+test "$(go env GOROOT)" = "$GCE_B710_ROOT/toolchain/go"
+go version | tee "$GCE_B710_ROOT/evidence/go-version.txt"
+git clone --no-hardlinks --no-checkout "$gce_b710_repo" "$GCE_B710_ROOT/source"
+git -C "$GCE_B710_ROOT/source" checkout --detach "$GCE_B710_SHA"
+cd "$GCE_B710_ROOT/source"
+test "$(git rev-parse HEAD)" = "$GCE_B710_SHA"
+test -z "$(git status --porcelain)"
+python3 scripts/ci/docker_guard.py
+go mod verify > "$GCE_B710_ROOT/evidence/modules-verify.log"
+```
+
+Toolchain/image provenance и воспроизводимость (все output dirs новые):
+
+```sh
+gce_b710_builder="$(python3 -c 'import json; print(json.load(open("scripts/ci/images.lock.json"))["builder"])')"
+docker pull --platform linux/amd64 "$gce_b710_builder" > "$GCE_B710_ROOT/evidence/builder-pull.log" 2>&1
+docker image inspect "$gce_b710_builder" > "$GCE_B710_ROOT/evidence/builder-image.json"
+docker run --rm --network=none --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges --cpus=2 --memory=1g --pids-limit=128 \
+  --env GOTOOLCHAIN=local "$gce_b710_builder" go env GOVERSION \
+  > "$GCE_B710_ROOT/evidence/builder-go.txt"
+test "$(cat "$GCE_B710_ROOT/evidence/builder-go.txt")" = go1.27.3
+python3 - <<'PY_BUILDER_VERIFY'
+import json, os
+from pathlib import Path
+root = Path(os.environ['GCE_B710_ROOT'])
+pin = json.loads(Path('scripts/ci/images.lock.json').read_text())['builder'].split('@')[1]
+image = json.loads((root/'evidence/builder-image.json').read_text())[0]
+assert any(ref.split('@')[-1]==pin for ref in image['RepoDigests'])
+PY_BUILDER_VERIFY
+export GCE_B710_VERSION="dry-run-db1f3df-${GCE_B710_ROOT##*.}"
+export GCE_B710_CANDIDATE="$GCE_B710_ROOT/candidate"
+gce_b710_image="gocloudengine:$GCE_B710_VERSION"
+python3 scripts/ci/release.py --version "$GCE_B710_VERSION" --output "$GCE_B710_CANDIDATE" \
+  > "$GCE_B710_ROOT/evidence/release-build.log" 2>&1
+# release.py itself compares two builds. A second invocation preserves two
+# separate binary hashes and also checks archive reproducibility for this SHA.
+python3 scripts/ci/release.py --version "$GCE_B710_VERSION" --output "$GCE_B710_ROOT/repro" \
+  > "$GCE_B710_ROOT/evidence/repro-build.log" 2>&1
+sha256sum "$GCE_B710_CANDIDATE/app-linux-amd64" "$GCE_B710_ROOT/repro/app-linux-amd64" \
+  | tee "$GCE_B710_ROOT/evidence/binary-sha256.txt"
+cmp "$GCE_B710_CANDIDATE/app-linux-amd64" "$GCE_B710_ROOT/repro/app-linux-amd64"
+cmp "$GCE_B710_CANDIDATE/gocloudengine-$GCE_B710_VERSION-linux-amd64.tar.gz" \
+  "$GCE_B710_ROOT/repro/gocloudengine-$GCE_B710_VERSION-linux-amd64.tar.gz"
+docker build --platform linux/amd64 --build-arg VERSION="$GCE_B710_VERSION" \
+  --build-arg REVISION="$GCE_B710_SHA" --tag "$gce_b710_image" . \
+  > "$GCE_B710_ROOT/evidence/image-build.log" 2>&1
+python3 scripts/ci/image.py --image "$gce_b710_image" --version "$GCE_B710_VERSION" \
+  --binary "$GCE_B710_CANDIDATE/app-linux-amd64" --output "$GCE_B710_CANDIDATE"
+python3 test/acceptance/b2_smoke.py --version "$GCE_B710_VERSION" \
+  > "$GCE_B710_ROOT/evidence/production-restore.log" 2>&1
+```
+
+Smoke использует только новые `gce-b2-test-*` projects, synthetic secrets и
+fresh volumes. TLS/readiness/grants, paired metadata/journal/blob restore и
+download SHA-256 проверяет существующий b2_smoke.py. Нет production deploy.
+
+Security collection, **оба независимых blocking gates**, manifest и checksums:
+
+```sh
+python3 scripts/ci/scan.py --image "$gce_b710_image" --output "$GCE_B710_CANDIDATE/security" --collect-only
+gce_b710_runtime_exit=0
+python3 scripts/ci/scan.py --output "$GCE_B710_CANDIDATE/security" --check-gate runtime \
+  > "$GCE_B710_ROOT/evidence/runtime-gate.log" 2>&1 || gce_b710_runtime_exit=$?
+gce_b710_test_exit=0
+python3 scripts/ci/scan.py --output "$GCE_B710_CANDIDATE/security" --check-gate test \
+  > "$GCE_B710_ROOT/evidence/test-gate.log" 2>&1 || gce_b710_test_exit=$?
+printf 'runtime=%s test=%s\n' "$gce_b710_runtime_exit" "$gce_b710_test_exit"
+test "$gce_b710_runtime_exit" -eq 0
+test "$gce_b710_test_exit" -eq 0
+python3 - <<'PY_CANDIDATE_VERIFY'
+import hashlib, json, os
+from pathlib import Path
+out = Path(os.environ['GCE_B710_CANDIDATE'])
+build = json.loads((out/'build-info.json').read_text())
+runtime = json.loads((out/'runtime.json').read_text())
+security = json.loads((out/'security/summary.json').read_text())
+assert build['revision']==os.environ['GCE_B710_SHA'] and build['dirty'] is False
+assert build['go']=='go1.27.3' and build['repeated_build_equal'] is True
+assert build['version']==runtime['version']==os.environ['GCE_B710_VERSION']
+assert runtime['binary_equal'] is True and runtime['uid']=='65532:65532'
+assert runtime['labels']['org.opencontainers.image.revision']==build['revision']
+assert security['completed'] is True
+assert all(security['gates'][scope]['status']=='PASS' for scope in ('runtime','test'))
+for name in ('go.cdx.json','browser.cdx.json','image.cdx.json','security/modules.cdx.json'):
+    bom = json.loads((out/name).read_text())
+    assert bom['bomFormat']=='CycloneDX' and bom['components']
+# Full module/browser/image coverage was already enforced by scan.py.
+manifest = {'revision':build['revision'], 'version':build['version'],
+            'binary_sha256':hashlib.sha256((out/'app-linux-amd64').read_bytes()).hexdigest(),
+            'image_id':runtime['image_id'], 'runtime_gate':'PASS', 'test_gate':'PASS',
+            'publication':False}
+(out/'acceptance-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+PY_CANDIDATE_VERIFY
+docker save --output "$GCE_B710_CANDIDATE/image.tar" "$gce_b710_image"
+gzip -n "$GCE_B710_CANDIDATE/image.tar"
+cp -a "$GCE_B710_ROOT/evidence" "$GCE_B710_CANDIDATE/evidence"
+PYTHONPATH=scripts/ci python3 - <<'PY_CHECKSUMS'
+import os
+from pathlib import Path
+from release import checksums
+checksums(Path(os.environ['GCE_B710_CANDIDATE']))
+PY_CHECKSUMS
+(cd "$GCE_B710_CANDIDATE" && sha256sum -c SHA256SUMS) \
+  > "$GCE_B710_ROOT/checksum-verification.log"
+test -z "$(git status --porcelain)"
+printf 'Candidate evidence: %s\n' "$GCE_B710_CANDIDATE"
+```
+
+Exit 2 scanner failure или exit 10 findings останавливают acceptance; collection
+exit 0 не считается PASS. Логи сохраняются, HIGH/CRITICAL не исключаются.
+Уникальный local image tag не публикуется, системный Go и пользовательские
+volumes не меняются. Temp directory и image оставлены для inspection, без prune.
+Полный GitHub release workflow всё ещё не будет проверен этим local run:
+это честное подтверждение его build/smoke/security шагов на exact SHA, не remote CI.
+
+### Standalone security до merge
+
+Исходный db1f3df: только weekly schedule (default branch) / workflow_dispatch
+(workflow должен присутствовать в default). Проверка remote runs вновь
+недоступна по DNS. **Локальный PASS не выдаётся за GitHub security run**.
+
+Подготовлен небольшой fix `.github/workflows/security.yml`:
+
+- `pull_request: types: [labeled]`, job только для label **security-audit** и
+  same-repository PR. Forks и остальные labels не запускают audit.
+- `contents:read`, persist-credentials=false, без secrets/write permissions и
+  без pull_request_target. Schedule/manual behavior и оба gates сохранены.
+- Checkout именно `pull_request.head.sha`, а не synthetic merge; SHA сверяется
+  с git HEAD и сохраняется как `artifacts/security/revision.txt`, используется
+  в image revision label. Нельзя засчитать skipped job как security PASS.
+- Это позволяет pre-merge validation workflow с feature branch, если PR
+  mergeable и repository policies разрешают запуск. [GitHub event contract](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+
+Patch **не закоммичен/не отправлен**. Он не существует на опубликованном db1f3df;
+после отдельного review/commit/push пользователя будет проверяться **новый head
+SHA**, не ретроактивный run db1f3df. Не менять main, не создавать tag ради trigger.
+На новом reviewed head maintainer может добавить label через UI или GitHub CLI;
+если label уже есть, снять/добавить для нового labeled event. Новый push сам по
+себе audit не запускает. Нужен human-authenticated CLI, не GITHUB_TOKEN другого
+workflow (его labeled event не создаёт новый run).
+
+```sh
+set -e
+gce_b710_gh_repo=yaretsuo/gocloudengine
+gce_b710_reviewed_sha=REPLACE_WITH_NEW_REVIEWED_HEAD_SHA
+test "$(gh api "repos/$gce_b710_gh_repo/pulls/1" --jq .head.sha)" = "$gce_b710_reviewed_sha"
+# Maintainer: create security-audit label in the repository UI first if absent.
+if [ "$(gh api "repos/$gce_b710_gh_repo/issues/1/labels" --jq 'any(.[]; .name=="security-audit")')" = true ]; then
+  gh pr edit 1 --repo "$gce_b710_gh_repo" --remove-label security-audit
+fi
+gh pr edit 1 --repo "$gce_b710_gh_repo" --add-label security-audit
+gh api --method GET "repos/$gce_b710_gh_repo/actions/runs" \
+  -f head_sha="$gce_b710_reviewed_sha" -f per_page=100 \
+  --jq '.workflow_runs[] | select(.path==".github/workflows/security.yml") | {id,event,head_sha,conclusion,html_url}'
+# Choose the NEW pull_request run ID for that SHA, then:
+gh run watch RUN_ID --repo "$gce_b710_gh_repo" --exit-status
+gh run view RUN_ID --repo "$gce_b710_gh_repo" --json headSha,event,conclusion,jobs
+gh run download RUN_ID --repo "$gce_b710_gh_repo" --name security-evidence --dir /tmp/NEW_EMPTY_SECURITY_EVIDENCE
+```
+
+Требуются SUCCESS audit job, collection и **оба** gate steps; проверить revision.txt
+и raw report hashes/SBOM, а не только общий workflow conclusion. До этого
+standalone security execution — INCOMPLETE. Agent labels/runs не создавал.
+
+### Rollout, rollback и текущий Git state
+
+B7.9 recovery policy сохранена: writers/workers остановить, paired backup до
+rollout. Clean 1–11 →12, clean12 no-op; SQL history не менялась. Для rollback
+совместимого приложения на clean12 — previous image без Down/Reset. Dirty,
+(-1,true) и неизвестный COMMIT требуют inspection primary/schema или paired
+restore в новую recovery цель; auto-force/replay/удаление committed blobs запрещены.
+Успешный release dry-run не является production deployment approval.
+
+В B7.10 изменены security workflow, эта секция и ссылка на актуальную acceptance
+в README. Прежние B7.9 README/DESIGN edits сохранены. git status ожидает четыре
+modified files; diff --check PASS. Git diff --stat записан в итоговом отчёте.
+Нет commit/push/merge/tag/release/registry push/deployment. Общий verdict остаётся
+**BLOCKED только до standalone GitHub Security audit**. Host candidate results
+на db1f3df подтверждены, **локальная A20 acceptance PASS**; opt-in configuration
+сохранена для review/final CI. Удалённый release workflow execution не заявлен.
+
+## B7.9 — Final Acceptance Audit
+
+Аудит 2026-11-09: `b7-ci-security`, PR #1, HEAD
+**db1f3df7219920675341897c1b8036b850dedd12**. Рабочее дерево исходно чистое.
+Локальный `main` и merge-base — `f91a709992a26341af9e12eaf03f8b21da64eb9b`.
+Актуальность remote main / branch protection здесь независимо не подтверждена.
+Ниже B7.8 и более ранние отчёты — **история**, их BLOCKED/SKIP не заменяют
+эту матрицу. Пользователь подтвердил SUCCESS всех пяти jobs текущего CI, включая
+PG16/17, Chromium fixtures + real backend E2E, Go race/vet/lint, container,
+production/paired restore и dev Compose. Эти тяжёлые проверки не повторялись.
+
+**Вердикт: BLOCKED по незакрытой A20 release acceptance.** Не найден новый
+application/security дефект, требующий изменения кода. Не подтверждён полный
+release-candidate dry-run текущего SHA; локальный запуск остановлен строгим
+toolchain guard. Отдельный security workflow тоже не удалось независимо найти
+на GitHub, но локальные gates имеют подтверждённый PASS — это отдельная
+неопределённость remote evidence, а не объявленный security FAIL.
+
+### Acceptance matrix
+
+| Критерий | Статус | Основание / предел |
+|---|---|---|
+| A14: Go unit/race/vet/lint/dependencies/format/fuzz в CI | **PASS** | Пользователь подтвердил CI db1f3df; команды fail on error, bounded jobs. Baseline 406, 0 новых; сохранённый локальный отчёт — 403 известных, 0 новых |
+| A14: реальные SQL, PG16/17, schema 12 | **PASS** | Подтверждён CI; integration build tag, required-test inventory, отказ при SQL skip, real transactions |
+| A14: детерминированная конкуренция | **PASS** | Existing move/delete, quota/reservations, lost COMMIT, rotation/reuse, TOTP, janitor/FK/outage tests; critical PG17 suite повторяется 3 раза |
+| A14: HTTP/CLI/config/lifecycle regressions | **PASS** | Подтверждённые Go/SQL jobs; HEAD/Range/slow client, reader lifetime, multipart/cancel, readiness, CLI subprocess exit codes; повторов нет |
+| A14: Chromium fixtures и настоящий backend E2E | **PASS** | Пользователь подтвердил CI; fixture и Go+PG E2E — отдельные steps; прежний B7.8 SKIP закрыт этим запуском |
+| A20: package contracts / reader ownership / context | **PASS** | storage/files/httpx/database/maintenance docs соответствуют коду; seek/range и network backend ограничения явные; unused web auth dependency удалена |
+| Workflow syntax, privileges, pins | **PASS** | actionlint exit 0; Python CI tests: 29 PASS; read-only permissions, pinned actions/tools/images, no secrets/publish/PR-target |
+| Runtime + test/full-module-graph security gates | **PASS по сохранённому scan и подтверждённому запуску** | Формат 2, completed=true, current source fingerprints, все report hashes; пересчитаны оба verdict: 0 HIGH/CRITICAL, 0 reachable |
+| Три прежних HIGH / legacy module paths | **PASS** | Полный сохранённый MVS inventory: 93 components; migrate, legacy Docker, pgproto3/v2 и pgx/v4 отсутствуют; scope/report coverage проверены |
+| SBOM generation/verification и no exceptions | **PASS** | Новый browser SBOM с проверкой всех vendor SHA-256 и Go full-graph SBOM; coverage совпадает с raw report; exceptions=[]; HIGH/CRITICAL не фильтруются |
+| Standalone security workflow на db1f3df | **INCOMPLETE** | Нет доступа к GitHub API; отсутствие запуска не утверждается. Normal CI его не вызывает; способы проверки/запуска ниже |
+| Release pipeline: configuration / safe dry-run path | **PASS статически** | Dispatch build-only, fixed commit, reusable CI, official Go, repeated binary build, SBOM/checksums, nonroot equality + TLS/restore, security gates; нет publication |
+| Полный release candidate текущего SHA | **INCOMPLETE — merge blocker A20** | Локальный `release.py` exit 1 до сборки: official go1.27.3 required, available go1.27.3-X:nodwarf5. Guard не обходился; GitHub release run не подтверждён |
+| Исторические dist candidates | **SKIP как evidence текущего release** | Их build-info: f91a709, dirty=true; нельзя выдавать за db1f3df или успешный remote release run |
+| Production deploy / настоящий tag / registry push / GitHub Release | **SKIP — запрещено задачей** | Ничего не создавалось и не публиковалось |
+| PR contents / SQL history / Git diff | **PASS для локального main** | 24 SQL файла без изменений; запрещённых artifacts/data/secrets paths, ELF/PE binaries и credential signatures не обнаружено; diff --check PASS |
+
+Security snapshot: Trivy UpdatedAt **2026-11-08T12:51:20Z**, NextUpdate
+**2026-11-09T12:51:20Z**, DownloadedAt **2026-11-08T19:32:13Z**. Это timestamp
+проверенной базы, а не утверждение отсутствия новых advisories после сканирования.
+В audit повторно вычислены verdicts из raw reports, без нового online scan и
+без объявления нового Docker preflight. Реальные exit 0 обоих gates подтверждены
+пользователем. Reports: `artifacts/b76/security{,-gate}/`; проверочные outputs
+этого аудита: ignored `artifacts/b79/`. Доступ к GitHub API из shell дал DNS
+`Temporary failure in name resolution`, web fallback тоже не получил run list;
+`gh` здесь отсутствует. Нельзя ни приписать неизвестный run, ни назвать его FAIL.
+
+### Проверка workflows и безопасность запуска
+
+- `ci.yml`: PR, main push, workflow_call; 5 jobs с учётом PG16/17 matrix,
+  timeouts 15–20m, cancel superseded CI. checkout persist-credentials=false,
+  contents:read; forks не получают write token или secrets. Upload evidence 14d,
+  только при наличии файлов; основная ошибка не маскируется artifact upload.
+- `security.yml`: weekly/manual, read-only, timeout 20m, evidence 30d. Collect-only
+  не считается gate PASS. Оба named gates выполняются независимо после успешной
+  collection, error 2 / finding 10 блокируют run; ignorefile пуст, exceptions нет.
+- `release.yml`: `v*` tag или manual dispatch, **build-only и без secrets**.
+  Verify вызывает обычный CI, candidate timeout 25m. Фиксируются event commit,
+  metadata/source epoch; два binary builds сравниваются, tar/gzip metadata
+  нормализованы. Runtime distroless UID 65532, image/binary equality, production
+  smoke и paired restore, затем оба gates и SHA256SUMS. Artifact retention 30d,
+  no registry login/push или GitHub Release API. OCI bytes и timestamp/UUID SBOM
+  не обещаны побайтно одинаковыми; binary/archive scope описан в release docs.
+- Go 1.27.3 в go.mod/setup-go/Docker; immutable builder/runtime/PG/proxy digests
+  в images.lock.json. Docker Engine/CLI 29.9.3, Compose 5.7.0, Buildx 0.38.1,
+  signed official Ubuntu packages и полный GPG fingerprint. Actions — 4 полных
+  commit SHA; инструменты golangci 2.15.0, actionlint 1.7.12, Syft 1.57.0,
+  Trivy 0.76.2, govulncheck 1.9.0 и Tailwind 3.4.17 закреплены в lockfiles.
+  Python patch/hosted runner OS обновляются; это ограничение environment pinning,
+  не заявленная bit-for-bit воспроизводимость всего GitHub runner.
+
+### Точные remote queries и безопасный dry-run
+
+Следующие команды **не выполнялись** этим агентом. Выполнять с уже настроенным
+GitHub CLI, не помещая token в command line/log. Сначала проверить SHA и историю:
+
+```sh
+set -e
+repo=yaretsuo/gocloudengine
+expected=db1f3df7219920675341897c1b8036b850dedd12
+test "$(gh api "repos/$repo/git/ref/heads/b7-ci-security" --jq .object.sha)" = "$expected"
+gh api "repos/$repo/pulls/1" --jq '{head:.head.sha,base:.base.sha,mergeable,mergeable_state}'
+gh api --method GET "repos/$repo/actions/runs" -f head_sha="$expected" -f per_page=100 \
+  --jq '.workflow_runs[] | {id,path,event,head_sha,status,conclusion,html_url}'
+```
+
+Проверять отдельно paths `.github/workflows/security.yml` и
+`.github/workflows/release.yml`, точный head_sha, conclusion и все gate steps,
+а не только normal CI. Для dispatch GitHub требует workflow в default branch
+([официальный контракт](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)).
+В **локальном main есть только ci.yml**; remote default contents здесь недоступны.
+Поэтому перед dispatch нужен этот preflight, затем запуск по reviewed branch:
+
+```sh
+default_branch="$(gh api "repos/$repo" --jq .default_branch)"
+gh api --method GET "repos/$repo/contents/.github/workflows/security.yml" -f ref="$default_branch" --jq .sha
+gh api --method GET "repos/$repo/contents/.github/workflows/release.yml" -f ref="$default_branch" --jq .sha
+gh workflow run security.yml --repo "$repo" --ref b7-ci-security
+# Здесь остановиться и проверить security run, прежде чем запускать release.
+```
+
+Эти два тяжёлых run запускать **последовательно**: дождаться security run до
+release dispatch. Выбрать новый run ID из повторного query выше, сверить SHA,
+затем `gh run watch RUN_ID --repo "$repo" --exit-status` и `gh run view RUN_ID
+--repo "$repo" --json headSha,event,conclusion,jobs`. Получить evidence через
+`gh run download RUN_ID --repo "$repo" --name security-evidence --dir /tmp/NEW_EMPTY_DIR`
+или `--name release-candidate-$expected`. Проверить оба named gate steps,
+build-info revision/dirty=false, binary_equal=true, SBOM files и
+`sha256sum -c SHA256SUMS` в candidate directory. Только после security SUCCESS:
+
+```sh
+test "$(gh api "repos/$repo/git/ref/heads/b7-ci-security" --jq .object.sha)" = "$expected"
+gh workflow run release.yml --repo "$repo" --ref b7-ci-security
+```
+
+Дождаться и проверить release run тем же способом. Dispatch **не создаёт tag/release**.
+
+Если default branch ещё не содержит workflow, эти dispatch commands недоступны:
+404 не означает найденную уязвимость. Нельзя обходить это production tag,
+pull_request_target или write token. Для pre-merge remote validation понадобится
+отдельно согласованный opt-in PR trigger в этих build-only workflows; в этом
+аудите он не добавлялся. Альтернатива для закрытия A20 до merge — полный local
+candidate dry-run на отдельном чистом checkout reviewed SHA, с официальным Go
+1.27.3 и Docker: release.py, image.py, b2_smoke.py и оба scan.py gates в том же
+порядке, что в release.yml. Уникальные output directory/image tag и временные
+Compose projects обязательны; реальные production volumes не нужны.
+
+Безопасная начальная команда local dry-run (без публикации, output должен быть
+новым и пустым) в таком clean checkout:
+
+```sh
+export GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2' GOTOOLCHAIN=local
+test "$(git rev-parse HEAD)" = db1f3df7219920675341897c1b8036b850dedd12
+test -z "$(git status --porcelain)"
+test "$(go env GOVERSION)" = go1.27.3
+candidate_output="$(mktemp -d /tmp/gce-b79-candidate.XXXXXX)"
+python3 scripts/ci/release.py --version dry-run-db1f3df --output "$candidate_output"
+(cd "$candidate_output" && sha256sum -c SHA256SUMS)
+```
+
+Это проверит binary/archive/SBOM portion, **не весь pipeline**: после неё всё ещё
+нужны image/binary equality, итоговый TLS/readiness/restore smoke и gate evidence
+для кандидата. Не использовать старые dist files и не обходить toolchain guard
+через --allow-dirty. В текущем окружении этот этап заблокирован до сборки.
+
+### Миграции, rollback и содержимое PR
+
+Текущий runner имеет прежние Up/Down/Reset/Version signatures, advisory key,
+schema_migrations layout. Реально не использовавшиеся Steps/Force API не добавлены.
+Исходные **24 SQL / versions 1–12 побайтно не менялись**. CI PG16/17 включает
+upgrade с каждой clean версии 1–11, fresh/reset, clean 12 no-op, dirty/-1,
+whole-file rollback, cancellation, concurrent advisory serialization, CLI exits
+и wire loss на dirty/SQL/clean COMMIT. Факт исполнения подтверждён CI пользователем.
+
+Rollout требует остановки writers/workers и paired backup B2. При clean 12
+предыдущий совместимый binary/image возвращается **без Down/Reset**. При dirty
+или неизвестном COMMIT остановить дальнейшие изменения и проверить первичную БД:
+persisted `(version,dirty)` и фактические объекты/эффекты соответствующего SQL.
+Target dirty не доказывает применение файла: dirty marker и SQL commit — разные
+границы. `(-1,true)` нельзя превращать в «пустую схему» или просто clean -1.
+Нет универсального безопасного Force/UPDATE для всех этих случаев: нужен
+отдельный проверенный repair plan либо paired restore в пустую recovery цель.
+Автоматическое повторение SQL, очистка dirty и удаление потенциально committed
+blobs запрещены. При resolved clean 12 повторный Up не переисполняет SQL.
+
+Diff `main...db1f3df`: **287 files, +8834/-590**; 285 added/modified paths,
+2 удалённых legacy PDF.js bundles. Большая часть paths — официальные PDF.js
+resources, покрытые vendor.lock.json; fonts/CMaps и test fixture preview.pdf —
+ожидаемые assets, не случайные binaries. Проверены forbidden paths, ELF/PE magic
+и credential signatures (GH tokens/AWS keys/private-key headers), совпадений нет;
+это ограниченная проверка, не заявление о полном специализированном secret scan.
+artifacts/, dist/, bin/, .tools/, data/, secrets/ не tracked. A02 SQL/cleanup,
+B3 reservations и B6 durability не переписывались: дополнительные production
+изменения ограничены ранее доказанными B7 fixes и документированы в истории.
+
+В B7.9 изменены **только docs/B7_IMPLEMENTATION.md, README.md, docs/DESIGN.md**:
+текущий evidence вместо устаревших blocker statements, official-toolchain/manual
+dispatch preconditions, explicit dirty/unknown-COMMIT/application rollback policy.
+Config/application code/gates не менялись. git diff --check для committed PR и
+working documentation PASS; после аудита рабочее дерево ожидаемо содержит эти
+три документа. Нет commit/push/merge/tag/release/deployment.
+
+### Что осталось до READY FOR MERGE
+
+1. Закрыть A20: получить **успешный полный release-candidate dry-run db1f3df**
+   (или нового reviewed docs-only SHA) на официальном toolchain, с binary/image
+   equality, SBOM/checksums и итоговым smoke/security evidence. Пока это
+   **INCOMPLETE**, не production defect и не успешно проверенный release pipeline.
+2. Уточнить отдельный security workflow run ID/head SHA по remote query. Если его
+   нет, запустить безопасным доступным способом выше. Local runtime/test PASS
+   сохранён; не объявлять пять normal CI jobs доказательством standalone audit.
+3. Перед merge проверить актуальный remote base, PR checks и требуемые repository
+   rules; текущий отчёт сравнивает с доступным локальным main. Draft PR сам по
+   себе не дефект пакета; перевод в ready/merge выполняет пользователь.
+
+## Историческая сводка B7.8 (не текущий acceptance verdict)
+
 История B7 начата 2026-11-07 на `main` / `f91a709` (B6), с чистого дерева.
 Текущее исправление — **B7.8**, ветка **b7-ci-security**,
 исходный HEAD **0f89750**, draft PR **#1**. Дерево перед исправлением чистое.

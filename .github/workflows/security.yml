@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:
+  # Explicit maintainer opt-in before this workflow reaches the default branch.
+  pull_request:
+    types: [labeled]
 
 permissions:
   contents: read
@@ -22,12 +25,19 @@ env:
 
 jobs:
   audit:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.label.name == 'security-audit' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      AUDIT_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ env.AUDIT_REVISION }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -35,8 +45,12 @@ jobs:
       - name: Install pinned Docker Engine and CLI
         uses: ./.github/actions/setup-docker
         timeout-minutes: 8
-      - run: mkdir -p artifacts/security
-      - run: docker build --build-arg VERSION=security --build-arg REVISION="$GITHUB_SHA" -t gocloudengine:security . > artifacts/security/build.log 2>&1
+      - name: Record exact audited source (PR head, not synthetic merge commit)
+        run: |
+          test "$(git rev-parse HEAD)" = "$AUDIT_REVISION"
+          mkdir -p artifacts/security
+          printf '%s\n' "$AUDIT_REVISION" > artifacts/security/revision.txt
+      - run: docker build --build-arg VERSION=security --build-arg REVISION="$AUDIT_REVISION" -t gocloudengine:security . > artifacts/security/build.log 2>&1
       - name: Collect runtime and test evidence (collection is not a gate PASS)
         id: collect
         run: python3 scripts/ci/scan.py --image gocloudengine:security --collect-only
