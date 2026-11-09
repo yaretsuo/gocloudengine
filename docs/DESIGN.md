@@ -1,6 +1,6 @@
 # gocloudengine — design document
 
-Status: draft for approval
+Status: original MVP design, updated through B7; implementation details in A02/B1–B7 documents take precedence.
 Scope: MVP self-hosted file storage (Google Drive / Nextcloud analogue), portfolio project.
 Module: `github.com/yaretsuo/gocloudengine`
 
@@ -8,8 +8,8 @@ Module: `github.com/yaretsuo/gocloudengine`
 
 - Multi-user storage with JWT auth, no public registration. Users are created via CLI.
 - PostgreSQL is the only metadata store; file bytes live on the local filesystem behind a
-  `Storage` interface (S3 can be added later without touching domain code).
-- Streaming uploads/downloads, no whole-file buffering. Range downloads.
+  `Storage` interface. Network storage needs explicit seek, lifetime, publication and maintenance contracts; S3 is not a drop-in adapter.
+- Server-side streaming uploads/downloads and Range support. The browser currently buffers downloads/previews into a Blob (A18 remains separate).
 - Folder tree via `parent_id`, cycle-safe moves.
 - Per-user quota enforced before bytes are committed, with a transactional re-check.
 - Soft delete + background hard delete. Orphan reconciliation via `fsck` command.
@@ -17,8 +17,7 @@ Module: `github.com/yaretsuo/gocloudengine`
 - Tests: unit for services/storage/auth; integration (testcontainers) for the risky paths.
 - Production-shaped delivery: distroless image, compose, Makefile, CI, README + ADRs.
 
-Non-goals (explicit): open registration, email verification, S3 backend, web UI, WebDAV,
-folder sharing, versioning, previews/thumbnails, antivirus, rate limiting.
+Original MVP non-goals included web UI, previews and rate limiting; these are now implemented. Open registration, email verification, S3, WebDAV, folder sharing, versioning, thumbnails and antivirus remain outside the implemented scope.
 
 ## 2. Architecture
 
@@ -83,37 +82,24 @@ Repositories are constructed with a `Querier` and expose `WithTx(q Querier) Repo
 `WithTx` returns a shallow copy bound to the transaction. Services own transaction
 boundaries and business invariants — repositories only execute SQL.
 
-### 2.4 Upload: two-phase write + quota
+### 2.4 Upload: journaled admission, publication and finalization
 
-```
-handler: MaxBytesReader -> MultipartReader -> part "file" (stream)
-service:
-  1. validate filename, resolve folder (owner-scoped)
-  2. pre-check quota (quota_bytes - used_bytes), fast fail with 413
-  3. key := storage.NewKey()                     // "ab/cd/<uuid>", never the filename
-  4. sniff 512 bytes (bufio.Peek) -> MIME
-  5. io.LimitReader(part, remaining+1) + sha256 hasher while streaming
-     storage.Put(key, reader) -> tmp file -> fsync -> atomic rename
-  6. if written > remaining: delete object, 413
-  7. tx:
-       SELECT quota_bytes FROM users WHERE id=$1 FOR UPDATE   -- serialize per user
-       SELECT COALESCE(SUM(size),0) FROM files WHERE owner_id=$1 AND deleted_at IS NULL
-       if size > quota-used: rollback -> delete object -> 413
-       INSERT INTO files (...)
-     commit
-  8. any error after Put: best-effort storage.Delete(key) with a short timeout, log it
-```
+The implemented protocol is [A02](A02_DESIGN.md), extended with atomic byte/count
+reservations and process budgets in [B3](B3_IMPLEMENTATION.md), and local fsync
+ordering/uncertain publication in [B6](B6_IMPLEMENTATION.md).
 
-Trade-off: the user row lock serializes uploads of one user. That is acceptable for MVP and
-makes quota exact under concurrency; per-user parallelism is not a requirement.
-
-The pre-check is advisory (fast fail before network/disk cost); the in-tx check is
-authoritative. `Content-Length` is not trusted for the decision.
+T1 takes the owner lock and commits a pending intent/reservation before storage I/O.
+The body streams without SQL locks. Publication never overwrites an existing key.
+T2 atomically creates file metadata and marks the journal committed, converting the
+reservation without double charging. T3 resolves errors against the primary.
+An unknown COMMIT is never permission to delete a blob. Cleanup requires confirmed
+aborted state and no file references; expiry alone never proves a writer stopped.
+Content-Length is not authoritative. The rollout gate defaults off.
 
 ### 2.5 Download and Range
 
-`files.Service.Open` returns metadata + `io.ReadSeekCloser` + actual size. Handler uses
-`http.ServeContent` (206/416, `Last-Modified`, `Content-Type`, `Content-Disposition`,
+`files.Service.Download` returns metadata + `io.ReadSeekCloser` + actual size. The caller owns/closes the reader after HEAD/Range/error handling; acquisition context cancellation does not invalidate it. Handler uses
+`httpx.ServeDownload` / `http.ServeContent` (206/416, `Last-Modified`, `Content-Type`, `Content-Disposition`,
 `X-Content-SHA256`). Size mismatch between DB and disk is logged as corruption and returns
 500 — the service does not silently serve a truncated object.
 
@@ -125,10 +111,11 @@ No full SHA-256 verification on every download (would double I/O). Integrity is 
 - Access token: JWT HS256, TTL 15m, claims `sub`, `iss`, `aud`, `iat`, `exp`, `jti`, `typ=access`.
   Verification pins the algorithm (`jwt.WithValidMethods`) and issuer/audience.
 - Refresh token: 32 random bytes, base64url to the client; DB stores SHA-256 only.
-  TTL 30d, sliding. Rotation on every refresh, same `family_id`.
+  TTL 30d, capped by the absolute family lifetime (default 30d). Rotation keeps `family_id`; used/revoked evidence survives while descendants can be live.
 - Reuse detection: presenting a revoked/rotated token revokes the whole family and returns
-  401. Logout revokes the presented token (idempotent 204).
-- Login always runs argon2id verification (dummy hash for unknown emails) and returns a
+  401. Logout revokes the family (idempotent 204).
+- B4 JWT security_version/MFA checks and PostgreSQL TOTP step consumption enforce factor-change revocation and replay protection across instances. Browser refresh uses Web Locks, durable intent and an epoch barrier; see [B4](B4_IMPLEMENTATION.md).
+- Login uses bounded Argon2 slots/queue (dummy hash for unknown emails) and returns a
   generic `invalid_credentials`.
 - Password hashing: argon2id, PHC string (`$argon2id$v=19$m=65536,t=2,p=4$...`), 16-byte salt,
   32-byte key, constant-time compare.
@@ -159,13 +146,13 @@ foreign folder.
 - Janitor ticker (`JANITOR_INTERVAL`, 15m): hard-deletes expired soft-deleted files in
   batches (`FOR UPDATE SKIP LOCKED`), deleting the object first and the row second; a failed
   object delete leaves the row for the next run. Then removes empty soft-deleted folders
-  bottom-up, expired refresh-token families, expired share rows, and stale `.tmp/` upload
-  files (older than 24h).
+  bottom-up, expired refresh-token families and expired share rows. Work is bounded and
+  failed victims do not starve later rows. Age-based temp deletion is disabled.
 - `app fsck` reports:
-  - objects on disk with no DB row (orphans; `--delete-orphans --grace=1h` removes old ones),
+  - untracked objects with fresh file/journal reference checks (report only; `--delete-orphans` is rejected),
   - DB rows whose object is missing (`missing`),
   - size/hash mismatches (`corrupt`).
-  It never deletes metadata automatically. Missing objects make downloads return 500 and are
+  Metadata is read in keyset batches and examples are capped. It never deletes metadata or blobs. Missing objects make downloads return 500 and are
   visible in logs/metrics-friendly output.
 
 ### 2.10 Public shares
@@ -185,8 +172,9 @@ foreign folder.
 
 - `http.Server`: `ReadHeaderTimeout=10s`, `IdleTimeout=60s`, no `WriteTimeout` (would kill
   large downloads). DB-only handlers wrap `r.Context()` with a short timeout (5–10s).
-  Streaming handlers rely on client cancellation and request body limits.
-- `signal.NotifyContext(SIGINT, SIGTERM)` -> `Server.Shutdown` (15s), stop janitor, close DB.
+  Uploads have idle/hard/rate budgets; downloads have renewable write-idle deadlines,
+  a 12h hard limit, and final buffered output is flushed under deadline.
+- Shutdown stops admission, cancels and joins handlers/maintenance before closing DB/storage; production stop_grace_period covers the configured shutdown budget.
 - `slog` JSON (prod) / text (dev); request logs include request_id, method, route pattern,
   status, duration, user_id. Secrets, tokens, passwords and file content are never logged.
 
@@ -246,7 +234,7 @@ gocloudengine/
 │   └── database/
 │       ├── db.go            # sql.Open("pgx"), pool tuning, Ping
 │       ├── tx.go            # Querier/Transactor
-│       ├── migrate.go       # go:embed + golang-migrate
+│       ├── migrate.go       # embedded PostgreSQL migration runner
 │       └── migrations/
 │           ├── 000001_users.up.sql / .down.sql
 │           ├── 000002_refresh_tokens.up.sql / .down.sql
@@ -274,8 +262,19 @@ gocloudengine/
 
 ## 4. Database schema
 
-Migrations are embedded with `//go:embed` and applied by `app migrate` (golang-migrate,
-`database/postgres` driver on top of `database/sql` + pgx stdlib).
+Migrations are embedded with `//go:embed` and applied by `app migrate` using the
+PostgreSQL runner in `internal/database`. It owns a dedicated pgx session, preserves
+the historical advisory-lock key and `schema_migrations(version, dirty)` table,
+and commits dirty state before executing each whole SQL file. The caller's
+`database/sql` pool remains open. Current schema is 12 (24 unchanged SQL files).
+Clean schemas 1–11 upgrade normally; clean 12 is a no-op. Dirty targets, including
+`(-1,true)` after failed Down 1, are preserved and block further mutations.
+Unknown COMMIT never authorizes automatic replay or clearing dirty: inspect the
+primary state and schema or use paired recovery. Each file has separate committed
+dirty, SQL transaction and clean-state boundaries; cancellation is not rollback proof.
+The CLI has no Force operation. Application rollback on a compatible clean schema
+uses the prior image without Down/Reset. See [B7.9 acceptance and recovery](B7_IMPLEMENTATION.md#b79--final-acceptance-audit);
+B7.6 below it records the implementation and historical validation results.
 
 ### 000001_users
 
@@ -428,7 +427,7 @@ Keyset pagination: `ORDER BY created_at DESC, id DESC`, cursor is base64url of
 - Storage keys are server-generated UUID paths (`ab/cd/uuid`), never user names.
   `Storage` accepts only `^[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}$`; `Local` additionally uses
   `os.Root` and a `filepath.Rel` containment check as defense in depth.
-- Filenames: trim, reject empty / >255 bytes / invalid UTF-8 / NUL / control / bidi override
+- Filenames: trim, reject empty / >255 Unicode runes / invalid UTF-8 / NUL / control / bidi override
   characters / `/` / `\` / `.` / `..`; Unicode NFC normalization; basename of client path.
   Names are display metadata only — never a filesystem path.
 - JWT secret must be >=32 bytes, validated at startup. Only HS256 accepted.
@@ -448,7 +447,7 @@ Keyset pagination: `ORDER BY created_at DESC, id DESC`, cursor is base64url of
 | `JWT_SECRET` | — | required, >=32 bytes |
 | `STORAGE_ROOT` | `./data` | created at startup, 0750 |
 | `ACCESS_TOKEN_TTL` | `15m` | |
-| `REFRESH_TOKEN_TTL` | `720h` | sliding |
+| `REFRESH_TOKEN_TTL` | `720h` | bounded by REFRESH_FAMILY_MAX_AGE |
 | `MAX_UPLOAD_BYTES` | `1GiB` | per file |
 | `DEFAULT_QUOTA_BYTES` | `5GiB` | for CLI-created users |
 | `TRASH_RETENTION` | `168h` | before hard delete |
@@ -473,34 +472,40 @@ Unit (`go test ./...`, no Docker):
   backslash), filename sanitization.
 - `httpx` — error mapping, JWT middleware (missing/bad/expired).
 
-Integration (`go test -tags=integration ./test/integration`, testcontainers + postgres:17):
+Integration (`make test-integration POSTGRES=16` or `17`; pinned Testcontainers images):
 
 - shared container in `TestMain`, migrations from the embedded FS, truncate between tests.
 - upload success: 201, DB row, object exists under `storage_key`, SHA-256 matches, original
   filename not on disk.
 - quota exceeded: 413, no DB row, no object; exact boundary accepted.
-- DB failure during insert (repo decorator returning an error): 500, object removed
-  (two-phase rollback), no row.
+- PostgreSQL rollback, dropped COMMIT acknowledgements, crash/restart and primary outage:
+  journal resolution preserves committed/unknown blobs; confirmed aborted cleanup retries.
 - IDOR matrix: user B gets 404 on GET/PATCH/DELETE/content/share of A's file; list is empty;
   A's file and object untouched; B cannot move a file into A's folder.
 - Range: `bytes=0-9` -> 206 + `Content-Range` + exact bytes; invalid range -> 416.
 - folders: create nested, move, cycle -> 409, recursive soft delete hides subtree.
 - auth: login, refresh rotation (old token rejected), reuse revokes family, logout.
 
-CI: `go vet`, `golangci-lint`, `go test -race ./...`, integration job (Ubuntu runner has
-Docker), `docker build`.
+CI executes Go unit/race/vet/mod/format checks, explicit lint baseline, bounded fuzzing,
+PG16/17 full suites and repeated SQL barriers, Chromium fixtures plus real backend E2E,
+assets/container/production/restore/dev smoke. Scheduled/release scans retain raw findings.
+See [B7](B7_IMPLEMENTATION.md) for the exact jobs, pins and current release blockers.
 
 ## 9. Operations
 
-- Multi-stage Dockerfile: `golang:1.27-alpine` builder (`CGO_ENABLED=0`, `-trimpath`,
-  `-ldflags="-s -w"`) -> `gcr.io/distroless/static-debian12:nonroot`; data volume `/data`.
-- `app healthcheck` subcommand performs `GET /healthz` (distroless has no curl/wget).
-- compose: `postgres:17-alpine` (healthcheck) + one-shot `migrate` service + `app`
-  (`depends_on: migrate: service_completed_successfully`), named volumes `pgdata`, `files`.
-- Metadata/temp filesystem and uploads share the data volume; `Storage` root is
-  `$STORAGE_ROOT/objects`, temp is `$STORAGE_ROOT/tmp`.
-- Makefile: `run`, `build`, `test`, `test-integration`, `migrate-up`, `migrate-down`, `lint`,
-  `docker-build`, `cover`.
+- Docker builder uses exact Go 1.27.3; builder/runtime digests are locked in
+  `scripts/ci/images.lock.json`. Runtime is distroless UID/GID 65532 with embedded
+  templates, static assets and migrations; no browser dependencies download at startup.
+- `app healthcheck` probes liveness; `app healthcheck --ready` probes readiness.
+- Development Compose uses PostgreSQL 16 and loopback DB exposure. Production uses
+  separate TLS ingress, internal networks, DML runtime/DDL migration roles and hardening;
+  see [B2](B2_IMPLEMENTATION.md). Test PG17 does not upgrade production PGDATA.
+- Objects/staging live below `$STORAGE_ROOT/objects`, including `.tmp/uploads` journal
+  identities. Do not clean these paths by mtime.
+- Backup/restore is a paired offline PostgreSQL + storage + upload-journal operation;
+  stop all writers/maintenance, verify SHA-256, rehearse on fresh volumes. See B2/B6.
+- `make release VERSION=vX.Y.Z` builds a clean fixed source revision, repeats the binary
+  build, emits archive/build metadata/SBOM/checksums. No publication is automated.
 
 ## 10. README / ADR plan
 
@@ -510,7 +515,7 @@ creation, full API reference with `curl` examples, configuration table, testing,
 
 ADRs:
 1. pgx stdlib + database/sql, no ORM — explicit SQL, predictable performance, easy tracing.
-2. Local FS behind `Storage` — zero external deps for self-hosting; S3 is an adapter later.
+2. Local FS behind `Storage` — simple self-hosting; network adapters need separately designed capabilities/contracts.
 3. chi instead of Gin/Echo/Fiber — stdlib-compatible `net/http`, tiny surface, no magic.
 4. CLI-only users — closed multi-tenant storage, no registration surface to secure.
 5. Two-phase write + soft delete + janitor/fsck — consistency without distributed

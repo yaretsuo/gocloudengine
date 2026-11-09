@@ -17,7 +17,7 @@ import (
 func TestRootIsPublicWhileAPIRequiresAuth(t *testing.T) {
 	router := NewRouter(Deps{
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		WebHandler: web.NewHandler(nil),
+		WebHandler: web.NewHandler(),
 	})
 
 	t.Run("GET / renders without a token", func(t *testing.T) {
@@ -41,7 +41,7 @@ func TestRootIsPublicWhileAPIRequiresAuth(t *testing.T) {
 func TestSecurityHeadersIncludeCSP(t *testing.T) {
 	router := NewRouter(Deps{
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		WebHandler: web.NewHandler(nil),
+		WebHandler: web.NewHandler(),
 	})
 
 	rec := httptest.NewRecorder()

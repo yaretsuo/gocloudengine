@@ -21,7 +21,7 @@ x-app: &app
     options: {max-size: "10m", max-file: "3"}
 
 x-db-admin: &db-admin
-  image: postgres:16-alpine
+  image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
   entrypoint: [sh, /opt/gce/roles.sh]
   environment: &admin-env
     PGHOST: db
@@ -44,7 +44,7 @@ x-db-admin: &db-admin
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
     # PostgreSQL 16-alpine's postgres UID owns the volume. Existing volumes
     # must have matching ownership; never recursively chown a live database.
     user: "70:70"
@@ -143,7 +143,7 @@ services:
     restart: unless-stopped
 
   proxy:
-    image: haproxy:3.2-alpine
+    image: haproxy:3.2-alpine@sha256:96ec3c75a9264ba94e733eeacb44051ed6e7b79bb77a73c2c36f236b6423f1f0
     user: "65532:65532"
     read_only: true
     cap_drop: [ALL]
@@ -165,7 +165,7 @@ services:
     logging: *logging
 
   storage-tool:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
     profiles: [ops]
     entrypoint: [sh]
     user: "65532:65532"

@@ -4,32 +4,150 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
-jobs:
-  test:
-    name: Test & build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+defaults:
+  run:
+    shell: bash
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  go:
+    name: Go unit, race, vet, lint baseline and dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: true
+      - run: mkdir -p artifacts
+      - run: python3 scripts/ci/check.py
+      - run: python3 -m unittest discover -s scripts/ci -p '*_test.py' -v
+      - run: python3 scripts/ci/test.py unit
+      - run: python3 scripts/ci/test.py race
+      - run: go vet -mod=readonly ./...
+      - run: python3 scripts/ci/lint.py
+      - run: python3 scripts/ci/fuzz.py
+      - run: python3 scripts/ci/tools.py actionlint
+      - run: .tools/actionlint
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
+        with:
+          name: go-evidence
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Download modules
-        run: go mod download
+  postgres:
+    name: PostgreSQL ${{ matrix.major }} full SQL suite with race
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ['16', '17']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
+      - run: go vet -mod=readonly -tags=integration ./...
+      - run: python3 scripts/ci/test.py integration --postgres "${{ matrix.major }}"
+      - name: Repeat barrier-based critical SQL regressions three times
+        if: matrix.major == '17'
+        run: python3 scripts/ci/test.py critical --postgres 17
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
+        with:
+          name: sql-pg${{ matrix.major }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Vet
-        run: go vet ./...
+  browser:
+    name: Chromium fixtures and real Go + PostgreSQL E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
+      - run: mkdir -p artifacts/browser
+      - run: |
+          python -m pip install --require-hashes --only-binary=:all: -r test/acceptance/requirements.lock
+      - run: python -m playwright install --with-deps chromium
+      - name: B4/B5 controlled HTTP fixture tests (not backend E2E)
+        run: |
+          CHROMIUM_PATH="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          export CHROMIUM_PATH
+          python test/acceptance/b5_browser.py > artifacts/browser/fixtures.log 2>&1
+      - name: Real backend, genuine JWT expiry, two tabs, TOTP, files and pagination
+        run: python test/acceptance/b7_e2e.py > artifacts/browser/e2e.log 2>&1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
+        with:
+          name: chromium-evidence
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Test
-        run: go test -race -count=1 ./...
-
-      - name: Build
-        run: go build ./...
+  container:
+    name: Assets, nonroot image, production/restore and dev smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
+      - run: make build VERSION=ci
+      - run: mkdir -p artifacts/container
+      - run: python3 scripts/ci/assets.py --rebuild --sbom artifacts/browser.cdx.json
+      - run: docker build --build-arg VERSION=ci --build-arg REVISION="$GITHUB_SHA" -t gocloudengine:ci . > artifacts/container/build.log 2>&1
+      - run: python3 scripts/ci/image.py --image gocloudengine:ci --version ci --binary bin/app
+      - run: python3 test/acceptance/b2_smoke.py --version ci > artifacts/container/production-restore.log 2>&1
+      - run: python3 test/acceptance/compose_smoke.py --image gocloudengine:ci > artifacts/container/dev.log 2>&1
+      - run: python3 -m unittest discover -s test/acceptance -p '*_test.py' -v > artifacts/container/contracts.log 2>&1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('artifacts/**') != '' }}
+        with:
+          name: container-evidence
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14

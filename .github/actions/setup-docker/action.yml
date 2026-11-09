@@ -1,0 +1,16 @@
+name: Pinned Docker for hosted Ubuntu
+description: Install exact signed Docker packages, then enforce the existing client/server guard
+runs:
+  using: composite
+  steps:
+    - name: Install locked Docker packages from the official repository
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p artifacts/docker
+        python3 scripts/ci/setup_docker.py 2>&1 | tee artifacts/docker/setup.log
+    - name: Check Docker client and server security versions
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 scripts/ci/docker_guard.py 2>&1 | tee artifacts/docker/guard.log

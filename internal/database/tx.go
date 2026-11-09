@@ -15,7 +15,9 @@ type Querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// Transactor runs a function inside a database transaction.
+// Transactor runs a callback inside one transaction. The callback must not
+// retain q, spawn work using it after return, or commit external side effects
+// on the assumption that a nil callback means COMMIT succeeded.
 type Transactor interface {
 	WithTx(ctx context.Context, fn func(ctx context.Context, q Querier) error) error
 }
@@ -29,7 +31,9 @@ func NewTransactor(db *sql.DB) *SQLTransactor {
 }
 
 // WithTx commits when fn returns nil and rolls back otherwise. A panic triggers
-// a rollback and is re-raised.
+// a rollback and is re-raised. A COMMIT error can mean an unknown outcome;
+// rollback does not prove that PostgreSQL rolled it back. Resolve against the
+// primary using durable domain identity (A02), never delete blobs on this error.
 func (t *SQLTransactor) WithTx(ctx context.Context, fn func(ctx context.Context, q Querier) error) (err error) {
 	tx, err := t.db.BeginTx(ctx, nil)
 	if err != nil {

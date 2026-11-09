@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-migrate/migrate/v4"
-	migratedb "github.com/golang-migrate/migrate/v4/database"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/yaretsuo/gocloudengine/internal/database"
@@ -41,8 +39,9 @@ func TestMigrationLockDeadlineCannotAcquireLater(t *testing.T) {
 	defer cancel()
 	var dbName, schema string
 	require.NoError(t, testDB.QueryRowContext(ctx, "SELECT current_database(), current_schema()").Scan(&dbName, &schema))
-	lockID, err := migratedb.GenerateAdvisoryLockId(dbName, schema, "schema_migrations")
-	require.NoError(t, err)
+	require.Equal(t, "gocloud_integration", dbName)
+	require.Equal(t, "public", schema)
+	const lockID int64 = 2901289567 // Frozen legacy key, independent of the new runner.
 	baseline := testDB.Stats().InUse
 	beforeGoroutines := runtime.NumGoroutine()
 	waiters := func() int {
@@ -98,6 +97,7 @@ func isolatedMigrationDB(t *testing.T) *sql.DB {
 	require.NoError(t, err)
 	q := u.Query()
 	q.Set("search_path", schema)
+	q.Set("application_name", schema)
 	u.RawQuery = q.Encode()
 	db, err := database.Open(t.Context(), u.String())
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestMigrationSQLFailureDirtyAndResources(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint(1), v)
 	require.True(t, dirty)
-	var dirtyErr migrate.ErrDirty
+	var dirtyErr database.DirtyMigrationError
 	require.ErrorAs(t, database.Up(t.Context(), broken), &dirtyErr)
 	require.NoError(t, broken.PingContext(t.Context()))
 	cancelled, stop := context.WithCancel(t.Context())

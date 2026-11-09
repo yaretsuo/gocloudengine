@@ -61,7 +61,7 @@ func TestReadinessFailureGatesTrafficButNotLiveness(t *testing.T) {
 	storageUp.Store(true)
 	db := sql.OpenDB(readinessConnector{&databaseUp})
 	defer db.Close()
-	router := NewRouter(Deps{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Storage: readinessStorage{up: &storageUp}, WebHandler: web.NewHandler(nil), RequireReady: true})
+	router := NewRouter(Deps{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Storage: readinessStorage{up: &storageUp}, WebHandler: web.NewHandler(), RequireReady: true})
 	check := func(path string, want int) {
 		t.Helper()
 		rec := httptest.NewRecorder()

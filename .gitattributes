@@ -1,0 +1,5 @@
+# Preserve original PDF.js distribution files.
+internal/web/static/vendor/pdfjs/** whitespace=-blank-at-eol
+
+# PDF fixtures contain significant trailing spaces.
+test/acceptance/fixtures/*.pdf whitespace=-blank-at-eol

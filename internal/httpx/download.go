@@ -38,7 +38,10 @@ func (w *deadlineWriter) Write(p []byte) (int, error) {
 func (w *deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // ServeDownload keeps ServeContent's Range, HEAD and conditional semantics.
-// Callers retain ownership of body and close it after this function returns.
+// The caller owns body and closes it only after ServeDownload returns.
+// HEAD and Range may seek. Network deadlines bound blocked writes; request
+// cancellation cannot interrupt an in-progress local filesystem Read.
+// The acquisition context may expire without invalidating the reader.
 func ServeDownload(w http.ResponseWriter, r *http.Request, name string, modtime time.Time, body io.ReadSeeker) {
 	serveDownloadWithBudgets(w, r, name, modtime, body, downloadHardTimeout, downloadWriteIdleTimeout)
 }

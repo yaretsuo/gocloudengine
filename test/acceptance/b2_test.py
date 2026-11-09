@@ -127,13 +127,22 @@ class ComposeContracts(unittest.TestCase):
         self.env = dict(os.environ)
         self.env.update(VERSION="b2-test", PROD_SECRETS_DIR=str(self.root), TLS_PEM_FILE=str(self.root / "tls.pem"),
                         PUBLIC_BASE_URL="https://localhost", UPLOAD_JOURNAL_MAX_BYTES="1073741824",
-                        PGDATA_VOLUME="b2-test-pg", FILES_VOLUME="b2-test-files")
+                        PGDATA_VOLUME="b2-test-pg", FILES_VOLUME="b2-test-files",
+                        POSTGRES_USER="contract_test", POSTGRES_PASSWORD="contract_test_only", POSTGRES_DB="contract_test")
         (self.root / "empty.env").touch()
+        # --env-file controls interpolation; service env_file is a separate,
+        # required file. Resolve it in the isolated project, never the user's .env.
+        (self.root / ".env").write_text("JWT_SECRET=contract-fixture-only-not-a-real-secret\n")
 
     def config(self, filename):
         result = subprocess.run(["docker", "compose", "--env-file", str(self.root / "empty.env"), "-f",
-                                 str(ROOT / filename), "config", "--format", "json"], env=self.env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+                                 str(ROOT / filename), "--project-directory", str(self.root), "config", "--format", "json"], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, check=False)
+        if result.returncode:
+            # Inputs are fixture-owned. Show the actual CLI error, never the
+            # rendered config (which may contain environment credentials).
+            print(f"Compose config {filename} failed ({result.returncode}): {result.stderr}")
+            result.check_returncode()
         return json.loads(result.stdout)
 
     def test_only_tls_ingress_is_published_and_networks_are_isolated(self):
@@ -168,6 +177,13 @@ class ComposeContracts(unittest.TestCase):
         services = self.config("docker-compose.yml")["services"]
         self.assertEqual(services["app"]["ports"][0]["target"], 8080)
         self.assertEqual(services["db"]["ports"][0]["host_ip"], "127.0.0.1")
+
+    def test_dev_service_env_file_remains_required(self):
+        (self.root / ".env").unlink()
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.config("docker-compose.yml")
+        self.assertIn(".env", failed.exception.stderr)
+        self.assertIn("not found", failed.exception.stderr)
 
 
 if __name__ == "__main__":

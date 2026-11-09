@@ -1,0 +1,50 @@
+{
+  "golangci-lint": {
+    "version": "v2.15.0",
+    "url": "https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz",
+    "sha256": "9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea",
+    "binary": "golangci-lint",
+    "archive": true,
+    "provenance": "https://github.com/golangci/golangci-lint/releases/tag/v2.15.0"
+  },
+  "actionlint": {
+    "version": "v1.7.12",
+    "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
+    "sha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
+    "binary": "actionlint",
+    "archive": true,
+    "provenance": "https://github.com/rhysd/actionlint/releases/tag/v1.7.12"
+  },
+  "syft": {
+    "version": "v1.57.0",
+    "url": "https://github.com/anchore/syft/releases/download/v1.57.0/syft_1.57.0_linux_amd64.tar.gz",
+    "sha256": "9c077a7d43029b3b13e98a8db720661e700c4d58db6352153a06395ae4a2a704",
+    "binary": "syft",
+    "archive": true,
+    "provenance": "https://github.com/anchore/syft/releases/tag/v1.57.0"
+  },
+  "trivy": {
+    "version": "v0.76.2",
+    "url": "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz",
+    "sha256": "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf",
+    "binary": "trivy",
+    "archive": true,
+    "provenance": "https://github.com/aquasecurity/trivy/releases/tag/v0.76.2"
+  },
+  "tailwindcss": {
+    "version": "v3.4.17",
+    "url": "https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.17/tailwindcss-linux-x64",
+    "sha256": "7d24f7fa191d2193b78cd5f5a42a6093e14409521908529f42d80b11fde1f1d4",
+    "binary": "tailwindcss",
+    "archive": false,
+    "provenance": "https://github.com/tailwindlabs/tailwindcss/releases/tag/v3.4.17"
+  },
+  "govulncheck": {
+    "version": "v1.9.0",
+    "module": "golang.org/x/vuln",
+    "package": "golang.org/x/vuln/cmd/govulncheck",
+    "sum": "h1:12VaqnI9kJfqwRoPptxoqsUhQtdfrSbdksT7X/KY/sc=",
+    "binary": "govulncheck",
+    "provenance": "https://go.googlesource.com/vuln/+/refs/tags/v1.9.0"
+  }
+}

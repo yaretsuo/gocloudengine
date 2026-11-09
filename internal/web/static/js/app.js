@@ -555,14 +555,14 @@ function isPreviewable(file) {
 	return mime.startsWith("image/") || mime === "application/pdf";
 }
 
-function getPDFJS() {
-	const lib = window.pdfjsLib;
-	if (!lib) {
+async function getPDFJS() {
+	let lib;
+	try {
+		lib = await import("/static/vendor/pdfjs/pdf.min.mjs");
+	} catch {
 		throw new Error("PDF viewer is not available. Reload the page and try again.");
 	}
-	if (lib.GlobalWorkerOptions && !lib.GlobalWorkerOptions.workerSrc) {
-		lib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.js";
-	}
+	lib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 	return lib;
 }
 
@@ -580,19 +580,22 @@ function showPreviewError(message) {
 	}
 }
 
+function destroyPDFTask(task) {
+	// PDF.js 6 owns the document/worker through its loading task, even after
+	// task.promise resolves. PDFDocumentProxy no longer has destroy().
+	if (task && !task.destroyed) { void task.destroy().catch(() => { /* already closing */ }); }
+}
+
 function clearPDFViewer() {
 	if (pdfRenderTask) {
 		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
 		pdfRenderTask = null;
 	}
 	if (pdfLoadingTask) {
-		try { void pdfLoadingTask.destroy(); } catch { /* already finished */ }
+		destroyPDFTask(pdfLoadingTask);
 		pdfLoadingTask = null;
 	}
-	if (pdfDoc) {
-		try { void pdfDoc.destroy(); } catch { /* already finished */ }
-		pdfDoc = null;
-	}
+	pdfDoc = null;
 	pdfRenderId++;
 	pdfPageNumber = 1;
 	pdfScale = 1;
@@ -690,9 +693,11 @@ async function renderPDFPage(pageNumber) {
 
 	ctx.setTransform(1, 0, 0, 1, 0, 0);
 	ctx.clearRect(0, 0, canvas.width, canvas.height);
-	ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-
-	const task = page.render({ canvasContext: ctx, viewport });
+	const task = page.render({
+		canvas,
+		viewport,
+		transform: [outputScale, 0, 0, outputScale, 0, 0],
+	});
 	pdfRenderTask = task;
 	try {
 		await task.promise;
@@ -718,7 +723,8 @@ function updatePDFControls() {
 }
 
 async function loadPDF(blob, controller) {
-	const pdfjs = getPDFJS();
+	const pdfjs = await getPDFJS();
+	if (controller.signal.aborted) { return; }
 	const data = await blob.arrayBuffer();
 	if (controller.signal.aborted) { return; }
 
@@ -728,8 +734,15 @@ async function loadPDF(blob, controller) {
 
 	const loadingTask = pdfjs.getDocument({
 		data: new Uint8Array(data),
-		// Keep the strict CSP: PDF.js can disable eval-based optimizations.
+		// Defense in depth; the shipped version fixes CVE-2024-4367 itself.
 		isEvalSupported: false,
+		// Keep script-src 'self' without unsafe-eval/wasm-unsafe-eval.
+		// Upstream JS fallbacks handle JPEG2000/JBIG2; ICC uses its fallback.
+		useWasm: false,
+		cMapUrl: "/static/vendor/pdfjs/cmaps/",
+		cMapPacked: true,
+		standardFontDataUrl: "/static/vendor/pdfjs/standard_fonts/",
+		wasmUrl: "/static/vendor/pdfjs/wasm/",
 	});
 	pdfLoadingTask = loadingTask;
 	let doc;
@@ -737,12 +750,13 @@ async function loadPDF(blob, controller) {
 		doc = await loadingTask.promise;
 	} catch (err) {
 		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
+		destroyPDFTask(loadingTask);
 		throw err;
 	}
-	if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
 
 	if (controller.signal.aborted) {
-		try { void doc.destroy(); } catch { /* already closed */ }
+		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
+		destroyPDFTask(loadingTask);
 		return;
 	}
 

@@ -72,6 +72,22 @@ func TestProductionServeRolloutAndWorkerLifecycle(t *testing.T) {
 				return r.StatusCode == 200
 			}, 5*time.Second, 10*time.Millisecond)
 			owner := uuid.New()
+			defer func() {
+				if !t.Failed() {
+					return
+				}
+				// Counters/policy only: never log cfg (DSN/JWT) or auth responses.
+				t.Logf("lifecycle recovery policy=%+v fixture_pool=%+v", cfg.UploadReconcile, db.Stats())
+				diagCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				var pending, aborted, rechecks, leaders int
+				err := db.QueryRowContext(diagCtx, `SELECT count(*) FILTER(WHERE state='pending'),
+					count(*) FILTER(WHERE state='aborted'),COALESCE(sum(cleanup_rechecks),0)
+					FROM upload_operations WHERE owner_id=$1`, owner).Scan(&pending, &aborted, &rechecks)
+				t.Logf("lifecycle journal pending=%d aborted=%d rechecks=%d snapshot_error_type=%T", pending, aborted, rechecks, err)
+				err = db.QueryRowContext(diagCtx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=$1 AND objsubid=1 AND granted`, int64(0x47435550)).Scan(&leaders)
+				t.Logf("lifecycle coordinator holders=%d snapshot_error_type=%T", leaders, err)
+			}()
 			_, err = db.Exec(`INSERT INTO users(id,email,password_hash)VALUES($1,$2,'test')`, owner, owner.String()+"@test.invalid")
 			require.NoError(t, err)
 			hash, err := users.HashPassword("fixture-password")

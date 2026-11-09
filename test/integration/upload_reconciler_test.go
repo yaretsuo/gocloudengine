@@ -388,7 +388,10 @@ func TestUploadReconcilerPendingErrorBackoffSurvivesRestart(t *testing.T) {
 	p.Batch = 2
 	p.Concurrency = 1
 	w := s.worker(t, repo, s.blobs, p)
-	require.ErrorIs(t, w.RunOnce(t.Context()), io.ErrUnexpectedEOF)
+	t.Cleanup(func() { logFailedRecovery(t, s.db, w) })
+	err := w.RunOnce(t.Context())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NotErrorIs(t, err, maintenance.ErrUploadLeadership, "the injected expiry error must not hide a coordinator teardown failure")
 	var failures int
 	var remaining float64
 	var cleanup sql.NullTime
@@ -396,15 +399,15 @@ func TestUploadReconcilerPendingErrorBackoffSurvivesRestart(t *testing.T) {
 	require.Equal(t, 1, failures)
 	require.Greater(t, remaining, 55.0)
 	require.False(t, cleanup.Valid)
-	for range 4 {
-		require.NoError(t, w.RunOnce(t.Context()))
+	for pass := range 4 {
+		require.NoError(t, w.RunOnce(t.Context()), "pass=%d metrics=%+v", pass, w.Metrics())
 	}
 	var n int
 	require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM upload_operations WHERE state='aborted' AND cleanup_rechecks>0`).Scan(&n))
-	require.Equal(t, 6, n)
+	require.Equal(t, 6, n, "all six healthy uploads must progress despite the pending retry; metrics=%+v", w.Metrics())
 	require.NoError(t, s.worker(t, s.repo, s.blobs, p).RunOnce(t.Context()))
 	s.state(t, bad, files.UploadPending, true)
-	_, err := s.db.Exec(`UPDATE upload_operations SET reconcile_next_at=clock_timestamp()-interval '1 second' WHERE id=$1`, bad.ID)
+	_, err = s.db.Exec(`UPDATE upload_operations SET reconcile_next_at=clock_timestamp()-interval '1 second' WHERE id=$1`, bad.ID)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.worker(t, repo, s.blobs, p).RunOnce(t.Context()), io.ErrUnexpectedEOF)
 	require.NoError(t, s.db.QueryRow(`SELECT reconcile_failures,extract(epoch FROM reconcile_next_at-clock_timestamp()) FROM upload_operations WHERE id=$1`, bad.ID).Scan(&failures, &remaining))

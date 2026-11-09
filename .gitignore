@@ -42,3 +42,9 @@ go.work.sum
 # Python cache
 __pycache__/
 *.py[cod]
+
+# Reproducible build/test tools and artifacts
+/.tools/
+/dist/
+/artifacts/
+/.venv/

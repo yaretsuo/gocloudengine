@@ -1,0 +1,26 @@
+{
+  "checkout": {
+    "repository": "actions/checkout",
+    "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "version": "v7.0.1",
+    "runtime": "node24"
+  },
+  "setup-go": {
+    "repository": "actions/setup-go",
+    "sha": "b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+    "version": "v7.0.0",
+    "runtime": "node24"
+  },
+  "setup-python": {
+    "repository": "actions/setup-python",
+    "sha": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+    "version": "v7.1.0",
+    "runtime": "node24"
+  },
+  "upload-artifact": {
+    "repository": "actions/upload-artifact",
+    "sha": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    "version": "v7.0.2",
+    "runtime": "node24"
+  }
+}

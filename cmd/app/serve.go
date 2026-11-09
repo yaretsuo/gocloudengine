@@ -192,7 +192,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		UserHandler:       users.NewHandler(userSvc),
 		FilesHandler:      files.NewHandler(fileSvc, cfg.MaxUploadBytes),
 		SharesHandler:     shares.NewHandler(shareSvc),
-		WebHandler:        web.NewHandler(authSvc),
+		WebHandler:        web.NewHandler(),
 		TrustProxy:        cfg.TrustProxy,
 		TrustedProxies:    cfg.TrustedProxies,
 		RequireReady:      cfg.Production,

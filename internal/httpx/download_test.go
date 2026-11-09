@@ -79,6 +79,7 @@ func TestDownloadBufferedResponseStopsForSlowClient(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				defer func() { _ = res.Body.Close() }()
 				status, length := http.StatusOK, int64(len(payload))
 				if tc.rangeHeader != "" {
 					status, length = http.StatusRequestedRangeNotSatisfiable, -1
