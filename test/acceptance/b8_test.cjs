@@ -51,6 +51,25 @@ test("logout during ticket issuance cannot start a late native download",async()
     await pending;assert.equal(h.clicks.length,0);
 });
 
+test("closing PDF preview destroys only its task, not an independent native download",async()=>{
+    const h=ui(),entered=deferred(),reply=deferred();let ticketSignal,destroyed=0,requests=0;
+    const get=h.context.document.getElementById;
+    h.context.document.getElementById=id=>id==='preview-modal'?{hidden:false}:get(id);
+    h.context.document.body.classList={remove(){}};
+    h.context.previewTask={destroyed:false,destroy(){this.destroyed=true;destroyed++;return Promise.resolve();}};
+    vm.runInContext('previewRequest=new AbortController();activeTransfers.add(previewRequest);pdfLoadingTask=previewTask;pdfDoc={};',h.context);
+    h.context.fetch=async request=>{requests++;ticketSignal=request.signal;entered.resolve();return reply.promise;};
+    const pending=h.context.downloadFile({id:fileID,name:'preview.pdf'});
+    await entered.promise;
+    h.context.closePreview();
+    assert.equal(destroyed,1);
+    assert.equal(ticketSignal.aborted,false);
+    reply.resolve(Response.json({url:`/dl/${fileID}/${'A'.repeat(43)}`}));
+    await pending;
+    assert.equal(requests,1);assert.equal(h.clicks.length,1);
+    assert.equal(vm.runInContext('pdfDoc===null && pdfLoadingTask===null && previewRequest===null',h.context),true);
+});
+
 test("foreign/JWT download URLs are rejected without leaking their value",async()=>{
     for(const url of ['https://foreign.test/private-access',`/dl/${fileID}/private-access.jwt.signature`,
         `http://private-access@b8.test/dl/${fileID}/${'A'.repeat(43)}`]){

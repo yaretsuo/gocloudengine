@@ -29,6 +29,7 @@ import uuid
 from playwright.sync_api import sync_playwright, expect
 from b8_metrics import NativeMetrics, launch_metrics_chromium
 from b8_cancel import CancellationProxy, PREFIX_BYTES, ReaderWatch, reader_positions
+from b8_download_evidence import DownloadEvidence
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -90,6 +91,9 @@ class RealBackend(unittest.TestCase):
                 UPLOAD_RECONCILE_INTERVAL="100ms", LOG_FORMAT="json")
             command([str(cls.binary), "migrate", "up"], cwd=cls.temp, env=cls.environment)
             cls.log = cls.cleanup.enter_context((cls.temp/"backend.log").open("w+"))
+            cls.download_reports = []
+            # After the final Go shutdown, before its log/tempdir is removed.
+            cls.cleanup.callback(lambda: [e.write(server_stopped=True) for e in cls.download_reports])
             cls.server = subprocess.Popen([str(cls.binary), "serve"], cwd=cls.temp, env=cls.environment,
                                           stdout=cls.log, stderr=subprocess.STDOUT)
             def stop():
@@ -151,6 +155,8 @@ class RealBackend(unittest.TestCase):
         # enabled. PostgreSQL and user accounts remain real and isolated.
         self.server.terminate()
         self.server.wait(timeout=40)
+        for evidence in self.download_reports:
+            evidence.write(server_stopped=True)
         type(self).server = subprocess.Popen([str(self.binary), "serve"], cwd=self.temp, env=self.environment,
                                             stdout=self.log, stderr=subprocess.STDOUT)
         deadline = time.monotonic()+30
@@ -170,7 +176,16 @@ class RealBackend(unittest.TestCase):
         self.owner = self.sql("SELECT id FROM users WHERE email='"+self.email+"';")
         self.assertEqual(str(uuid.UUID(self.owner)), self.owner)
         self.context = self.browser.new_context(accept_downloads=True)
-        self.addCleanup(self.context.close)
+        self.download_evidence = None
+        def close_context():
+            if self.download_evidence:
+                self.download_evidence.checkpoint("test_cleanup")
+            try:
+                self.context.close()
+            finally:
+                if self.download_evidence:
+                    self.download_evidence.close()
+        self.addCleanup(close_context)
         self.page = self.context.new_page()
         self.page.set_default_timeout(10000)
         self.page.goto(self.url+"/login")
@@ -322,6 +337,10 @@ class RealBackend(unittest.TestCase):
 
     def test_pdf_preview_module_lifecycle_and_download(self):
         self.login()
+        evidence = self.download_evidence = DownloadEvidence(self.browser, self.context, self.page, self.temp/"backend.log",
+                                    ROOT/"artifacts/browser/pdf-download-evidence.json")
+        self.download_reports.append(evidence)
+        evidence.start()
         # Exercise the patched ES-module PDF renderer through
         # a genuine upload/download. Spy only on options, never mock the API.
         self.page.evaluate("""const load = getPDFJS;
@@ -353,9 +372,12 @@ class RealBackend(unittest.TestCase):
         color([0,0,255])
         self.page.locator("#pdf-prev").click()
         color([255,0,0])
+        evidence.checkpoint("download_requested")
         with self.page.expect_download() as received_pdf:
             self.page.locator("#pdf-download").click()
-        self.assertEqual(Path(received_pdf.value.path()).read_bytes(),small_pdf())
+        self.assertEqual(Path(evidence.completed_path(received_pdf.value)).read_bytes(),small_pdf())
+        evidence.checkpoint("verified_bytes")
+        evidence.checkpoint("preview_close_requested")
         self.page.locator("#preview-close").click()
         self.assertTrue(self.page.evaluate("pdfDoc===null && pdfLoadingTask===null"))
         self.page.get_by_role("button",name="Preview preview.pdf",exact=True).click()

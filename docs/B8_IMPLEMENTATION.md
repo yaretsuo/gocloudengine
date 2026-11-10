@@ -8,6 +8,137 @@
 SQL schema остаётся **12**; migrations, upload journal, reservations, dependency
 versions, vendored assets и security gates не изменены.
 
+### CI #22, HEAD e04c035: PDF native download interrupted — BLOCKED
+
+Ветка `b8-final-improvements`, дерево перед этой работой чистое. По предоставленному
+`e2e.log` CI #22 прежние tests, включая большой native download и browser cancel,
+прошли; `test_pdf_preview_module_lifecycle_and_download` получил download event,
+но `Download.path()` завершился **canceled**. Всего 6 tests / 70.010s / 1 error.
+Arch Chromium 156.0.8078.79 проходит все 6. **Непосредственная причина прерывания
+в CI ещё не установлена. B8 BLOCKED до нового диагностического запуска.**
+
+Подтверждено по актуальному коду:
+
+- Preview закрывается **после** `path()` и сравнения полного PDF; нормальный
+  context cleanup выполняется после метода test. В PDF test нет вызова
+  `download.cancel()`. Это исключает явное раннее закрытие самим test, но не
+  произвольный browser/page/context crash/navigation, которых в старом trace нет.
+- Pinned Playwright `_onDownloadProgress` преобразует **любое** browser state
+  `canceled` в generic `"canceled"`. Сообщение не доказывает пользовательский cancel
+  и не сообщает HTTP status/interrupt reason. Download event — не completion.
+- CI B7 runner не получает CHROMIUM_PATH из предыдущего shell step: export не
+  переносится между Actions steps. При `headless=True` и без executable override
+  установленный Playwright выбирает **chromium-headless-shell**. Arch-команда
+  использует полный system Chromium с другим patch version. Диагностика теперь
+  проверяет actual binary kind через CDP, а не только строку версии.
+- Native GET атомарно расходует ticket, HEAD не расходует; expiry — min(60s,
+  исходный access expiry). В E2E access TTL намеренно **2s**, JWT exp округлён до
+  seconds. Задержка между issuance/redeem и автоматический повторный GET являются
+  проверяемыми гипотезами, **не установленной причиной этого CI run**.
+- MIME/disposition берутся из существующего file handler: application/pdf,
+  attachment, no-store; ServeDownload сохраняет B1 deadlines, HEAD/Range, reader
+  Close. Логики cookies/CSRF здесь нет: auth transport прежний Bearer.
+
+Полного сетевого trace/server completion из run #22 локально нет; GitHub CLI
+не установлен, GitHub API через доступный web tool недоступен. Sandbox ограничения
+Docker/TCP/Chromium известны по предыдущим проверкам, обходов не предпринимали.
+Менять TTL, retries, browser default или production handlers без этих данных
+было бы предположительным исправлением. **Такие изменения не сделаны.**
+
+#### Диагностическое исправление и защита проверки
+
+Новый `test/acceptance/b8_download_evidence.py` включён только в PDF E2E и пишет
+`artifacts/browser/pdf-download-evidence.json`, который уже попадает в существующий
+`chromium-evidence` upload. Данные bounded, с whitelist/redaction:
+
+- HTTP request/status/extra-info/finished/failed, Range presence/bounds, MIME,
+  attachment, Content-Length, cache flags; одинаковые capability URL получают
+  одинаковые **локальные aliases**, без значения ticket или его hash в JSON.
+- Из Authorization header ticket POST извлекается **только числовой JWT exp**
+  (unverified diagnostics, никогда не auth). Token/subject/refresh/body не пишутся.
+  Есть request wall clock и server end timestamp/duration для проверки expiry.
+- Page download events, browser progress (если доставляется этому CDP session),
+  navigation/close/crash/context close/browser disconnect, JS error **type**,
+  console error presence, preview/session state, epoch **change boolean** и
+  user-activation/click signals. Нет raw URL, headers, filename, exception text,
+  stack, localStorage dumps или page content. Performance.now только для одного
+  page; его значения не сопоставляются между вкладками как общий clock.
+  Click/epoch signals доставляются через неблокирующий Playwright binding.
+  После failed download и в callback нового popup нет `page.evaluate`: отсутствие
+  JS execution context не должно задерживать запись failure и обычный cleanup.
+- Numeric Download.Interrupt histogram snapshots before/after, best effort.
+  Отсутствующий CDP/histogram явно unavailable; пустой результат не означает,
+  что прерывания не было. Network ERR_ABORTED может быть нормальным handoff в
+  download manager и сам по себе не доказывает неуспех скачивания.
+- Whitelist Go request/error records из отдельного log fd, без user IDs,
+  remote/SQL/error text. Request IDs заменяются согласованными local aliases.
+  После уже существующего graceful stop Go report завершается с
+  `server_quiescent=true`: late handler completion не теряется, а logs следующего
+  test process не смешиваются. Ограничение log size отмечается truncation flag.
+
+Не включены raw Playwright trace/HAR/DEBUG protocol dumps: они сохраняют credentials.
+Диагностика не меняет routes, responses, download behavior, cache, TTL или CSP.
+`download.failure()` ожидает тот же completion, что и `path()`; cancelled остаётся
+FAIL, **не retry/skip**. При успехе по-прежнему проверяются **реальный artifact path
+и все bytes PDF**. Page/context cleanup помечен отдельной phase после результата.
+
+Regressions:
+
+- Python: event → canceled обязан падать и не запрашивать path; success ждёт
+  completion; status/replay/expiry и server completion коррелируются без secrets;
+  extra-info до request сохраняется; server generation заморожен; bounded output,
+  lifecycle и optional histograms не выводят injected credentials.
+- JS: закрытие PDF preview уничтожает только viewer task, не отменяет отдельный
+  pending native ticket; один POST/anchor, после закрытия PDF state пустой.
+  Это проверка исключаемой гонки, **не выдуманный regression test неизвестного
+  browser root cause**. Специфический root-cause test ещё потребует CI evidence.
+
+| Проверка этого изменения | Результат |
+|---|---|
+| Go unit auth/downloads/files/httpapi/web | **PASS**, 2.369s |
+| Targeted Go race tickets/native cancellation/B1 buffered flush | **PASS**, 1.823s |
+| Go vet затронутых auth/files/http пакетов | **PASS**, 0.164s |
+| JS/PDF/session | **PASS**, **31 tests**, 0.365s wall |
+| Python evidence regressions | **PASS**, 9 tests, 0.084s wall |
+| Existing cancellation / metrics regressions | **PASS**, 7 + 12 tests |
+| Python syntax / embedded observer JS syntax (2 scripts) / `git diff --check` | **PASS** |
+| Real Chromium / PostgreSQL / remote GitHub run | **SKIP локально / INCOMPLETE**, sandbox/remote availability; прежние SQL/security gates не ослаблялись |
+
+#### Точное воспроизведение, без замены CI проверки
+
+Использовать pinned `.venv`; если bundled browser отсутствует, на хосте выполнить
+`.venv/bin/python -m playwright install chromium` (CI дополнительно `--with-deps`).
+Запуски последовательные. Новый JSON перезаписывается: сохранять отдельно между
+сравнениями; каждый запуск сохраняет свой nonzero exit при ошибке.
+
+```bash
+cd /home/yaretsuo/gocloudengine
+# Точный default CI выбор: bundled headless shell, не system Chromium.
+env -u CHROMIUM_PATH -u GCE_TEST_BINARY -u DEBUG -u PWDEBUG GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2' .venv/bin/python test/acceptance/b7_e2e.py RealBackend.test_pdf_preview_module_lifecycle_and_download
+# Тот же полный CI порядок, включая предыдущий native cancellation test.
+env -u CHROMIUM_PATH -u GCE_TEST_BINARY -u DEBUG -u PWDEBUG GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2' .venv/bin/python test/acceptance/b7_e2e.py
+# Отдельный differential, полный bundled Chromium той же Playwright version.
+B8_FULL_CHROMIUM="$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+env -u GCE_TEST_BINARY -u DEBUG -u PWDEBUG CHROMIUM_PATH="$B8_FULL_CHROMIUM" GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2' .venv/bin/python test/acceptance/b7_e2e.py RealBackend.test_pdf_preview_module_lifecycle_and_download
+# Отдельный system-browser differential Arch, baseline пользователя.
+env -u GCE_TEST_BINARY -u DEBUG -u PWDEBUG CHROMIUM_PATH=/usr/bin/chromium GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2' .venv/bin/python test/acceptance/b7_e2e.py RealBackend.test_pdf_preview_module_lifecycle_and_download
+```
+
+В **GitHub browser job** после существующих setup/Playwright install нужные команды:
+`env -u CHROMIUM_PATH GOMAXPROCS=2 GOFLAGS='-mod=readonly -p=2' python test/acceptance/b7_e2e.py RealBackend.test_pdf_preview_module_lifecycle_and_download`
+и прежний полный `python test/acceptance/b7_e2e.py`. Выбор CI browser не изменён;
+сравнение с full browser не заменяет прохождение default job.
+Workflow уже сохраняет JSON при fail; новых permissions/secrets/jobs не нужно.
+Rerun старого e04c035 не добавит эту незакоммиченную диагностику: нужен CI на SHA,
+содержащем изменения, после их проверки и публикации пользователем.
+
+До нового JSON нельзя объявлять expiry/reuse/browser handling доказанной причиной,
+а удачный одиночный rerun с observer не доказывает устранение гонки. Нужны причина,
+узкая правка, её regression и полный успешный GitHub E2E. В этой итерации изменены
+только `b7_e2e.py`, новый evidence helper/test, JS test и этот документ.
+Production Go/JS, SQL migrations, dependencies, TTL/timeouts/security gates и CI
+browser configuration не менялись. Commit/push/merge/release не выполнялись.
+
 ### Последняя хостовая приёмка и оставшийся native cancellation test
 
 По результатам **Arch Linux, сообщённым пользователем**: PostgreSQL 16/17
