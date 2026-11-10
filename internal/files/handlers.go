@@ -28,6 +28,12 @@ func NewHandler(svc *Service, maxUpload int64) *Handler {
 	return &Handler{svc: svc, maxUpload: maxUpload}
 }
 
+// CheckDownload performs owner/active-file admission without opening a reader.
+func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) error {
+	_, err := h.svc.Get(ctx, owner, file)
+	return err
+}
+
 func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	ownerID, ok := httpx.UserID(r.Context())
 	if !ok {
@@ -111,6 +117,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return

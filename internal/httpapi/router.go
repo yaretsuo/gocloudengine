@@ -14,6 +14,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/diagnostics"
+	"github.com/yaretsuo/gocloudengine/internal/downloads"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
@@ -83,6 +84,9 @@ func NewRouter(d Deps) http.Handler {
 	// Public share links: the opaque token is the capability, no auth header.
 	r.Get("/s/{token}", d.SharesHandler.PublicDownload)
 	r.Head("/s/{token}", d.SharesHandler.PublicDownload)
+	native := downloads.NewHandler(d.Issuer, d.FilesHandler)
+	r.Get("/dl/{id}/{ticket}", native.Redeem)
+	r.Head("/dl/{id}/{ticket}", native.Redeem)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		// Brute-force protection: five requests per minute per IP. A separate
@@ -109,6 +113,8 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/files", d.FilesHandler.List)
 			r.Get("/files/{id}", d.FilesHandler.Get)
 			r.Get("/files/{id}/content", d.FilesHandler.Download)
+			r.Head("/files/{id}/content", d.FilesHandler.Download)
+			r.Post("/files/{id}/download-ticket", native.Issue)
 			r.Patch("/files/{id}", d.FilesHandler.Update)
 			r.Delete("/files/{id}", d.FilesHandler.Delete)
 
