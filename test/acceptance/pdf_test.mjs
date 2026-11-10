@@ -72,9 +72,10 @@ function ui() {
 		CloudSession: { create: () => ({ read: () => null }) },
 		window: { addEventListener() {}, devicePixelRatio: 1.5 },
 		document: { addEventListener() {}, getElementById: id => elements.get(id) },
-		Uint8Array, AbortController,
+		Uint8Array, AbortController, Blob, DOMException,
 	});
 	vm.runInContext(app, context);
+    context.fetchWithAuth = async () => new Response(fixture,{status:206,headers:{"Content-Range":`bytes 0-${fixture.length-1}/${fixture.length}`,"Content-Length":String(fixture.length)}});
 	return { context, canvas, elements };
 }
 
@@ -92,7 +93,7 @@ function library(options = {}) {
 	};
 	return {
 		doc, task, draws,
-		lib: { getDocument(args) { calls++; init = args; options.entered?.resolve(); return task; } },
+		lib: { PDFDataRangeTransport: class { constructor(length,initialData) {this.length=length;this.initialData=initialData;} }, getDocument(args) { calls++; init = args; options.entered?.resolve(); return task; } },
 		get calls() { return calls; }, get destroys() { return destroys; }, get init() { return init; },
 	};
 }
@@ -101,7 +102,7 @@ test("app keeps the task after load, uses HiDPI transform, navigates/zooms and d
 	const { context, canvas, elements } = ui();
 	const fake = library();
 	context.getPDFJS = async () => fake.lib;
-	await context.loadPDF(new Blob([fixture]), new AbortController());
+	await context.loadPDF({id:"fixture",size:fixture.length}, new AbortController());
 	assert.equal(fake.destroys, 0, "resolved task must remain owned by the open preview");
 	assert.equal(fake.init.useWasm, false);
 	assert.equal(fake.init.isEvalSupported, false);
@@ -126,35 +127,132 @@ test("abort during module loading never starts document parsing", async () => {
 	const { context } = ui();
 	const importing = deferred(), fake = library(), controller = new AbortController();
 	context.getPDFJS = () => importing.promise;
-	const pending = context.loadPDF(new Blob([fixture]), controller);
+	const pending = context.loadPDF({id:"fixture",size:fixture.length}, controller);
 	controller.abort();
 	importing.resolve(fake.lib);
 	await pending;
 	assert.equal(fake.calls, 0);
 });
 
-test("closing while parsing cannot resurrect the document or leak the task", async () => {
+test("closing while parsing cannot resurrect the document or leak the task", {timeout:1000}, async () => {
 	const { context, elements } = ui();
 	const parsing = deferred(), entered = deferred(), controller = new AbortController();
 	const fake = library({ promise: parsing.promise, entered });
 	context.getPDFJS = async () => fake.lib;
-	const pending = context.loadPDF(new Blob([fixture]), controller);
+	const pending = context.loadPDF({id:"fixture",size:fixture.length}, controller);
 	await entered.promise;
 	controller.abort();
 	context.clearPDFViewer();
-	parsing.resolve(fake.doc);
 	await pending;
+	parsing.resolve(fake.doc); // Late completion must not be required for cancel.
+	await Promise.resolve();
 	assert.equal(fake.destroys, 1);
 	assert.equal(elements.get("preview-pdf-wrap").hidden, true);
 	assert.equal(vm.runInContext("pdfDoc===null && pdfLoadingTask===null", context), true);
+});
+
+test("cancel while first PDF page is pending settles without worker completion", {timeout:1000}, async () => {
+    const {context}=ui(), page=deferred(), entered=deferred(), mock=library(), controller=new AbortController();
+    mock.doc.getPage=()=>{entered.resolve();return page.promise;};
+    context.getPDFJS=async()=>mock.lib;
+    const pending=context.loadPDF({id:'fixture',size:fixture.length},controller);
+    await entered.promise;
+    controller.abort();
+    await pending;
+    assert.equal(mock.destroys,1);
+    assert.equal(vm.runInContext('pdfDoc===null && pdfLoadingTask===null',context),true);
 });
 
 test("failed document loading releases its task", async () => {
 	const { context } = ui();
 	const parsing = deferred(), fake = library({ promise: parsing.promise });
 	context.getPDFJS = async () => fake.lib;
-	const pending = context.loadPDF(new Blob([fixture]), new AbortController());
+	const pending = context.loadPDF({id:"fixture",size:fixture.length}, new AbortController());
 	parsing.reject(new Error("invalid PDF"));
 	await assert.rejects(pending, /invalid PDF/);
 	assert.equal(fake.destroys, 1);
+});
+
+test("oversized PDF canvas is rejected before allocation", async () => {
+    const h=ui(), mock=library();
+    mock.doc.getPage=async()=>({getViewport:()=>({width:50000,height:50000}),render(){throw Error('must not render');}});
+    h.context.getPDFJS=async()=>mock.lib;
+    await assert.rejects(h.context.loadPDF({id:'fixture',size:fixture.length},new AbortController()),/pixel limit/);
+    assert.equal(h.canvas.width,0);
+    assert.equal(h.canvas.height,0);
+    assert.equal(mock.destroys,1);
+    assert.equal(vm.runInContext('pdfDoc===null && pdfLoadingTask===null',h.context),true);
+    h.context.clearPDFViewer();
+});
+
+test("shipped PDF.js parses app range transport beyond its initial chunk", {timeout:10000}, async () => {
+    const {context}=ui();
+    const original=fixture.toString();
+    const xref=Number(original.match(/startxref\s+(\d+)/)[1]);
+    const padding='%'+ ' '.repeat(160*1024)+'\n';
+    const tail=original.slice(xref).replace(/startxref\s+\d+/,`startxref\n${xref+padding.length}`);
+    const bytes=Buffer.from(original.slice(0,xref)+padding+tail);
+    const requests=[];
+    context.getPDFJS=async()=>pdfjs;
+    context.renderPDFPage=async()=>{}; // Parser/range check, not canvas rendering.
+    context.fetchWithAuth=async(_url,options)=>{
+        const [,begin,end]=options.headers.Range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
+        requests.push([begin,end]);
+        assert.ok(end-begin+1<=64*1024);
+        return new Response(bytes.subarray(begin,end+1),{status:206,headers:{
+            'Content-Range':`bytes ${begin}-${end}/${bytes.length}`,
+            'Content-Length':String(end-begin+1),
+        }});
+    };
+    try{
+        await context.loadPDF({id:'fixture',size:bytes.length},new AbortController());
+        assert.equal(vm.runInContext('pdfDoc.numPages',context),2);
+        assert.ok(requests.length>1,'must exercise range callbacks after first chunk');
+        assert.ok(requests.some(([begin])=>begin>0));
+    }finally{
+        const task=vm.runInContext('pdfLoadingTask',context);
+        if(task){await task.destroy();}
+        context.clearPDFViewer();
+    }
+});
+
+test("valid multi-megabyte PDF stream keeps bounded HTTP ranges", {timeout:10000}, async () => {
+    const {context}=ui();
+    const objects=Array.from(fixture.toString().matchAll(/\d+ 0 obj\n([\s\S]*?)\nendobj/g), m=>m[1]);
+    const content=' '.repeat(2*1024*1024)+'0 0 100 100 re f\n';
+    objects[3]=`<< /Length ${content.length} >>\nstream\n${content}endstream`;
+    let source='%PDF-1.4\n'; const offsets=[0];
+    for(let i=0;i<objects.length;i++){
+        offsets.push(source.length); source+=`${i+1} 0 obj\n${objects[i]}\nendobj\n`;
+    }
+    const xref=source.length;
+    source+=`xref\n0 8\n0000000000 65535 f \n`+offsets.slice(1).map(n=>`${String(n).padStart(10,'0')} 00000 n \n`).join('');
+    source+=`trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const bytes=Buffer.from(source); let chunks=0, largestRange=0;
+    context.getPDFJS=async()=>({...pdfjs,getDocument(options){
+        const request=options.range.requestDataRange.bind(options.range);
+        options.range.requestDataRange=(begin,end)=>{largestRange=Math.max(largestRange,end-begin);request(begin,end);};
+        return pdfjs.getDocument(options);
+    }});
+    context.renderPDFPage=async()=>{
+        const doc=vm.runInContext('pdfDoc',context);
+        assert.ok((await (await doc.getPage(1)).getOperatorList()).fnArray.length>0);
+    };
+    context.fetchWithAuth=async(_url,options)=>{
+        const [,begin,end]=options.headers.Range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
+        assert.ok(end-begin+1<=64*1024); chunks++;
+        return new Response(bytes.subarray(begin,end+1),{status:206,headers:{
+            'Content-Range':`bytes ${begin}-${end}/${bytes.length}`, 'Content-Length':String(end-begin+1),
+        }});
+    };
+    try{
+        await context.loadPDF({id:'fixture',size:bytes.length},new AbortController());
+        assert.ok(chunks>32,'must retrieve actual large content stream, not only the xref');
+        assert.ok(largestRange>1024*1024,'regression must exercise a coalesced range beyond the old 1 MiB cap');
+        assert.ok(largestRange<=32*1024*1024);
+    } finally {
+        const task=vm.runInContext('pdfLoadingTask',context);
+        if(task){await task.destroy();}
+        context.clearPDFViewer();
+    }
 });

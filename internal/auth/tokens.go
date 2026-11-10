@@ -126,9 +126,17 @@ func (i *TokenIssuer) VerifyAccess(ctx context.Context, raw string) (uuid.UUID, 
 	if err != nil {
 		return uuid.Nil, err
 	}
+	if err := i.validateSession(ctx, id, claims); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+// validateSession is shared by ordinary access verification and scoped downloads.
+func (i *TokenIssuer) validateSession(ctx context.Context, id uuid.UUID, claims accessClaims) error {
 	if i.sessionDB != nil {
 		if claims.FamilyID == "" {
-			return uuid.Nil, ErrInvalidToken
+			return ErrInvalidToken
 		}
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
@@ -136,20 +144,20 @@ func (i *TokenIssuer) VerifyAccess(ctx context.Context, raw string) (uuid.UUID, 
 		var factor, live bool
 		if claims.FamilyID != "" {
 			if _, err := uuid.Parse(claims.FamilyID); err != nil {
-				return uuid.Nil, ErrInvalidToken
+				return ErrInvalidToken
 			}
 		}
-		err = i.sessionDB.QueryRowContext(ctx, `SELECT security_version,COALESCE(otp_secret,'')<>'',
+		err := i.sessionDB.QueryRowContext(ctx, `SELECT security_version,COALESCE(otp_secret,'')<>'',
 		 EXISTS(SELECT 1 FROM refresh_tokens WHERE user_id=users.id AND family_id=$2::uuid AND security_version=users.security_version AND mfa=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND family_expires_at>clock_timestamp())
 		 FROM users WHERE id=$1`, id, claims.FamilyID, claims.MFA).Scan(&version, &factor, &live)
 		if err != nil {
-			return uuid.Nil, err
+			return err
 		}
 		if claims.SecurityVersion != version || (factor && !claims.MFA) || !live {
-			return uuid.Nil, ErrInvalidToken
+			return ErrInvalidToken
 		}
 	}
-	return id, nil
+	return nil
 }
 
 // GenerateRefreshToken returns the raw token for the client and the SHA-256

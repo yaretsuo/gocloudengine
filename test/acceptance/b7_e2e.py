@@ -22,10 +22,13 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 from playwright.sync_api import sync_playwright, expect
+from b8_metrics import NativeMetrics, launch_metrics_chromium
+from b8_cancel import CancellationProxy, PREFIX_BYTES, ReaderWatch, reader_positions
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -109,10 +112,8 @@ class RealBackend(unittest.TestCase):
                     raise RuntimeError("real backend readiness failed")
                 time.sleep(.1)
             cls.playwright = cls.cleanup.enter_context(sync_playwright())
-            options = {"headless": True}
-            if os.environ.get("CHROMIUM_PATH"):
-                options["executable_path"] = os.environ["CHROMIUM_PATH"]
-            cls.browser = cls.playwright.chromium.launch(**options)
+            cls.downloads = cls.temp/"downloads"
+            cls.browser = launch_metrics_chromium(cls.playwright.chromium, cls.downloads, os.environ.get("CHROMIUM_PATH"))
             cls.cleanup.callback(cls.browser.close)
             if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "12:false":
                 raise RuntimeError("E2E backend schema is not clean version 12")
@@ -174,7 +175,7 @@ class RealBackend(unittest.TestCase):
         self.page.set_default_timeout(10000)
         self.page.goto(self.url+"/login")
 
-    def login(self, page=None, code=None):
+    def login(self, page=None, code=None, origin=None):
         page = page or self.page
         page.locator("#email").fill(self.email)
         page.locator("#password").fill(self.password)
@@ -183,10 +184,110 @@ class RealBackend(unittest.TestCase):
             expect(page.locator("#totp-group")).to_be_visible()
             page.locator("#totp").fill(code)
         page.locator("#login-submit").click()
-        page.wait_for_url(self.url+"/")
+        page.wait_for_url((origin or self.url)+"/")
         expect(page.locator("#folder-count")).to_have_text("200" if self.paginated else "0")
 
     paginated = False
+
+    def seed_large_native_file(self, mib):
+        # Seed a valid, isolated storage object: upload admission is tested
+        # separately and this fixture's upload limit deliberately stays 1 MiB.
+        if not 16 <= mib <= 1024:
+            raise ValueError("GCE_B82_DOWNLOAD_MIB must be 16..1024")
+        size = mib*1024*1024
+        file_id, blob_id = str(uuid.uuid4()), str(uuid.uuid4())
+        key = blob_id[:2]+"/"+blob_id[2:4]+"/"+blob_id
+        blob = self.temp/"storage"/"objects"/key
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        with blob.open("wb") as output:
+            output.truncate(size)  # Sparse zeros; no large Python buffer.
+        with blob.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        self.sql("INSERT INTO files(id,owner_id,name,size,mime,sha256,storage_key) VALUES ('"+
+                 file_id+"','"+self.owner+"','large.bin',"+str(size)+",'application/octet-stream',decode('"+
+                 digest+"','hex'),'"+key+"');")
+        return file_id, blob, digest, size
+
+    def test_large_native_download_without_javascript_blob(self):
+        file_id, _, digest, size = self.seed_large_native_file(int(os.environ.get("GCE_B82_DOWNLOAD_MIB", "64")))
+        self.login()
+        # No response body/blob interception: requests hit the real Go server.
+        self.page.evaluate("""() => {
+            window.b8BlobCalls = 0;
+            Response.prototype.blob = async function() { b8BlobCalls++; throw new Error('unexpected full download Blob'); };
+        }""")
+        with NativeMetrics(self.browser, self.page, self.downloads) as metrics:
+            with self.page.expect_download(timeout=15000) as received:
+                self.page.evaluate("file => downloadFile(file)", {"id": file_id, "name": "large.bin"})
+            download = received.value
+            started = time.monotonic()
+            self.assertEqual(download.suggested_filename, "large.bin")
+            downloaded = Path(download.path())
+            completed = time.monotonic()
+            self.assertEqual(downloaded.stat().st_size, size)
+            with downloaded.open("rb") as source:
+                self.assertEqual(hashlib.file_digest(source, "sha256").hexdigest(), digest)
+        self.assertEqual(self.page.evaluate("b8BlobCalls"), 0)
+        self.assertTrue("?" not in download.url and "#" not in download.url, "download URL must not contain query/fragment")
+        segments = download.url.removeprefix(self.url).split("/")
+        self.assertEqual(segments[:3], ["", "dl", file_id])
+        self.assertEqual(len(segments[3]), 43)
+        self.assertEqual(len(segments), 4)
+        # Do not put the bearer capability URL in a test failure or artifact.
+        self.assertEqual(self.request(download.url.removeprefix(self.url))[0], 404)
+        evidence = ROOT/"artifacts/b82/native-download-metrics.json"
+        metrics.write(evidence, size=size, started=started, completed=completed)
+        print("B8 native download metrics: "+str(evidence), flush=True)
+
+    def test_native_download_cancel_closes_go_reader(self):
+        # A sparse 1 GiB source avoids EOF in upstream TCP buffers. Only 64 KiB
+        # reaches Chromium; no large transfer or browser body interception.
+        file_id, blob, _, size = self.seed_large_native_file(1024)
+        probe = lambda: reader_positions(self.server.pid, blob)
+        self.assertEqual(probe(), [], "test object must not already have an open Go reader")
+        with ReaderWatch(blob) as watch, CancellationProxy(self.url, file_id, probe, size) as proxy:
+            self.page.goto(proxy.url+"/login")
+            self.login(origin=proxy.url)
+            with self.page.expect_download(timeout=10000) as received:
+                self.page.evaluate("file => downloadFile(file)", {"id": file_id, "name": "large.bin"})
+            download = received.value
+            state = proxy.transfer
+            self.assertTrue(state.started.wait(2), state.diagnostic())
+            self.assertTrue(state.error is None, state.diagnostic())
+            self.assertFalse(state.finished.is_set(), "transfer must still be held before browser cancel")
+            self.assertEqual(state.forwarded, PREFIX_BYTES)
+            watch.drain()
+            opened, closed = watch.opens, watch.closes
+            self.assertEqual(opened-closed, 1, "exactly one Go reader must still be open before cancel")
+
+            download.cancel()
+            self.assertEqual(download.failure(), "canceled")
+            self.assertTrue(state.finished.wait(5), state.diagnostic())
+            self.assertTrue(state.error is None, state.diagnostic())
+            self.assertTrue(state.cancelled.is_set(), "proxy must observe browser TCP disconnect")
+            self.assertLess(state.cancel_elapsed, 25, "cancel must precede B1's 30s write-idle deadline")
+            self.assertEqual(state.requests, 1, "cancel must not issue another native GET")
+            self.assertEqual(state.forwarded, PREFIX_BYTES, "no more payload after cancel")
+            self.assertEqual(len(state.at_cancel), 1)
+            self.assertLess(state.at_cancel[0]["position"], size, "reader was active, not at EOF, on disconnect")
+            watch.wait_closed(timeout=5, count=closed+1)
+            self.assertEqual((watch.opens, watch.closes), (opened, closed+1))
+            self.assertEqual(probe(), [], "actual Go storage file descriptor must be released")
+
+            # Real auth remains usable. Replay goes directly to this same Go
+            # process, bypassing only the fixture barrier; never buffer a body.
+            self.assertEqual(self.page.evaluate("async () => (await fetchWithAuth('/api/v1/me')).status"), 200)
+            path = urllib.parse.urlsplit(download.url).path
+            self.assertTrue(path.startswith("/dl/"+file_id+"/"), "unexpected native route")
+            try:
+                response = urllib.request.urlopen(self.url+path, timeout=5)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                self.assertEqual(response.status, 404, "cancelled one-use ticket must not replay")
+            watch.drain()
+            self.assertEqual((watch.opens, watch.closes), (opened, closed+1), "replay must not reopen storage")
+            print("B8 native cancel: "+json.dumps(state.diagnostic())+", Go reader closes after cancel=1, open descriptors=0", flush=True)
 
     def test_files_pagination_preview_download_and_api_error(self):
         self.paginated = True

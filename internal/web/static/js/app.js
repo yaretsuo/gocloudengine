@@ -20,13 +20,21 @@ let pdfRenderTask = null;
 let pdfRenderId = 0;
 let pdfPageNumber = 1;
 let pdfScale = 1;
+let uploadRequest = null;
+const activeTransfers = new Set();
+const IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
+const PDF_PREVIEW_BYTES = 32 * 1024 * 1024;
+const PREVIEW_PIXELS = 16 * 1024 * 1024;
+const PDF_RANGE_BYTES = 64 * 1024;
 
 function getToken() { const value = session.read(); return value ? value.access : null; }
 let observedEpoch = session.read()?.epoch;
 window.addEventListener("storage", (event) => {
 	if (event.key !== "gce.session.epoch") { return; }
 	const current = session.read();
-	if (observedEpoch && current?.epoch !== observedEpoch) { location.href = "/login"; }
+	if (observedEpoch && current?.epoch !== observedEpoch) {
+        cancelTransfers(); closePreview(); location.href = "/login";
+    }
 });
 
 /* ---------------- theme & icons ---------------- */
@@ -79,43 +87,64 @@ function redirectToLogin() {
 	if (window.location.pathname !== "/login") { window.location.href = "/login"; }
 }
 
+function abortError() { return new DOMException("Operation cancelled", "AbortError"); }
+function checkAbort(signal) { if (signal?.aborted) { throw abortError(); } }
+function cancelTransfers() { for (const controller of activeTransfers) { controller.abort(); } }
+function awaitAbortable(work, signal) {
+    if (!signal) { return work; }
+    return new Promise((resolve, reject) => {
+        const abort = () => { signal.removeEventListener("abort", abort); reject(abortError()); };
+        signal.addEventListener("abort", abort, {once:true});
+        Promise.resolve(work).then(value => {
+            signal.removeEventListener("abort", abort); resolve(value);
+        }, error => { signal.removeEventListener("abort", abort); reject(error); });
+        if (signal.aborted) { abort(); }
+    });
+}
+
 async function fetchWithAuth(input, init = {}) {
-	const request = new Request(input, init);
-	const path = new URL(request.url, window.location.origin).pathname;
-	const isPublicAuth = PUBLIC_AUTH_PATHS.has(path);
-	const originalSession = session.read();
-
-	if (!isPublicAuth) {
-		const token = originalSession?.access;
-		if (token) { request.headers.set("Authorization", `Bearer ${token}`); }
-	}
-
-	// Clone before fetch() consumes the body: a Request body can be read only
-	// once, which is critical for multipart file uploads that need to be
-	// replayed after a silent refresh.
-	const retryRequest = request.clone();
-
-	let response = await fetch(request);
-	if (response.status !== 401 || isPublicAuth) { return response; }
-
-	let token;
-	try {
-		const updated = await session.refresh(originalSession);
-		if (session.read()?.epoch !== originalSession?.epoch) { return response; }
-		token = updated.access;
-	} catch {
-		redirectToLogin();
-		return response;
-	}
-
-	retryRequest.headers.set("Authorization", `Bearer ${token}`);
-	// Retry at most once; any further 401 is returned to the caller.
-	return fetch(retryRequest);
+    const {bodyFactory: suppliedFactory, ...options} = init;
+    let bodyFactory = suppliedFactory;
+    if (!bodyFactory && options.body instanceof FormData) {
+        const entries = Array.from(options.body.entries());
+        bodyFactory = () => { const body = new FormData(); for (const [key,value] of entries) { body.append(key,value); } return body; };
+    }
+    const make = () => {
+        const attempt = bodyFactory ? {...options,body:bodyFactory()} : {...options};
+        if (attempt.body instanceof FormData) {
+            attempt.headers=new Headers(options.headers || (input instanceof Request ? input.headers : undefined));
+            attempt.headers.delete("Content-Type"); // Let Request set the NEW boundary.
+        }
+        return new Request(input,attempt);
+    };
+    const request = make();
+    const path = new URL(request.url, window.location.origin).pathname;
+    if (new URL(request.url).origin !== window.location.origin) { throw new Error("Cross-origin authenticated request rejected"); }
+    const isPublicAuth = PUBLIC_AUTH_PATHS.has(path);
+    const originalSession = session.read();
+    if (!isPublicAuth && originalSession?.access) { request.headers.set("Authorization", `Bearer ${originalSession.access}`); }
+    checkAbort(request.signal);
+    const response = await fetch(request);
+    if (response.status !== 401 || isPublicAuth) { return response; }
+    // Only known replayable sources may be resent; never tee a large body.
+    const replayable = bodyFactory || request.body === null || typeof options.body === "string" ||
+        options.body instanceof Blob || options.body instanceof URLSearchParams;
+    if (!replayable) { return response; }
+    checkAbort(request.signal);
+    if (session.read()?.epoch !== originalSession?.epoch) { return response; }
+    let updated;
+    try { updated = await awaitAbortable(session.refresh(originalSession), request.signal); }
+    catch (error) { checkAbort(request.signal); redirectToLogin(); return response; }
+    checkAbort(request.signal);
+    if (session.read()?.epoch !== originalSession?.epoch) { return response; }
+    const retry = make();
+    retry.headers.set("Authorization", `Bearer ${updated.access}`);
+    return fetch(retry); // One auth retry; network/timeout errors are never replayed.
 }
 
 async function api(path, options = {}) {
 	const headers = { ...(options.headers || {}) };
-	if (options.body instanceof FormData) {
+	if (options.bodyFactory || options.body instanceof FormData) {
 		// Let the browser set the multipart boundary.
 	} else {
 		headers["Content-Type"] = "application/json";
@@ -274,7 +303,7 @@ async function handleSetupConfirm(e) {
 		body: JSON.stringify({ code }),
 	});
 	if (res.ok) {
-		await session.logout();
+		cancelTransfers(); closePreview(); await session.logout();
 		document.getElementById("setup-confirm").hidden = true;
 		document.getElementById("setup-success").hidden = false;
 	} else {
@@ -550,6 +579,12 @@ function fileVisual(f) {
 
 /* ---------------- preview ---------------- */
 
+function checkPreviewSize(file, cap) {
+    if (!Number.isSafeInteger(file.size) || file.size<1 || file.size>cap) {
+        throw new Error("This file is too large to preview. Use Download instead.");
+    }
+}
+
 function isPreviewable(file) {
 	const mime = String((file && file.mime) || "").toLowerCase();
 	return mime.startsWith("image/") || mime === "application/pdf";
@@ -620,6 +655,7 @@ function clearPDFViewer() {
 function closePreview() {
 	if (previewRequest) {
 		previewRequest.abort();
+        activeTransfers.delete(previewRequest);
 		previewRequest = null;
 	}
 
@@ -635,6 +671,7 @@ function closePreview() {
 		img.removeAttribute("src");
 		img.alt = "";
 		img.onerror = null;
+        img.onload = null;
 	}
 
 	clearPDFViewer();
@@ -666,9 +703,10 @@ function fitPDFScale(page) {
 	return Math.min(3, Math.max(0.5, width / base.width));
 }
 
-async function renderPDFPage(pageNumber) {
+async function renderPDFPage(pageNumber, signal = previewRequest?.signal) {
 	const doc = pdfDoc;
 	if (!doc) { return; }
+	checkAbort(signal);
 	const renderId = ++pdfRenderId;
 
 	if (pdfRenderTask) {
@@ -676,7 +714,8 @@ async function renderPDFPage(pageNumber) {
 		pdfRenderTask = null;
 	}
 
-	const page = await doc.getPage(pageNumber);
+	const page = await awaitAbortable(doc.getPage(pageNumber), signal);
+	checkAbort(signal);
 	if (!pdfDoc || pdfDoc !== doc || renderId !== pdfRenderId) { return; }
 
 	const viewport = page.getViewport({ scale: pdfScale });
@@ -686,7 +725,11 @@ async function renderPDFPage(pageNumber) {
 	if (!ctx) { throw new Error("Canvas is not supported in this browser."); }
 
 	const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-	canvas.width = Math.floor(viewport.width * outputScale);
+	const width = Math.floor(viewport.width * outputScale), height = Math.floor(viewport.height * outputScale);
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width<1 || height<1 || width*height>PREVIEW_PIXELS) {
+        throw new Error("PDF page exceeds the preview pixel limit");
+    }
+    canvas.width = width;
 	canvas.height = Math.floor(viewport.height * outputScale);
 	canvas.style.width = `${Math.floor(viewport.width)}px`;
 	canvas.style.height = `${Math.floor(viewport.height)}px`;
@@ -700,7 +743,7 @@ async function renderPDFPage(pageNumber) {
 	});
 	pdfRenderTask = task;
 	try {
-		await task.promise;
+		await awaitAbortable(task.promise, signal);
 	} catch (err) {
 		if (!err || err.name !== "RenderingCancelledException") { throw err; }
 	} finally {
@@ -722,18 +765,107 @@ function updatePDFControls() {
 	if (next) { next.disabled = !pdfDoc || pdfPageNumber >= total; }
 }
 
-async function loadPDF(blob, controller) {
-	const pdfjs = await getPDFJS();
-	if (controller.signal.aborted) { return; }
-	const data = await blob.arrayBuffer();
-	if (controller.signal.aborted) { return; }
+async function readPreviewBytes(response, max, signal) {
+    const length = response.headers.get("Content-Length");
+    if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) {
+        await response.body?.cancel(); throw new Error("Preview response exceeds its size limit");
+    }
+    if (!response.body) { throw new Error("Streaming preview is not available"); }
+    const reader = response.body.getReader(), chunks = [];
+    let size = 0;
+    const abort = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener("abort", abort, {once:true});
+    try {
+        while (true) {
+            checkAbort(signal);
+            const {done,value} = await reader.read();
+            checkAbort(signal);
+            if (done) { break; }
+            size += value.byteLength;
+            if (size > max) { await reader.cancel(); throw new Error("Preview response exceeds its size limit"); }
+            chunks.push(value);
+        }
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk,offset); offset += chunk.byteLength; }
+        return bytes;
+    } catch (error) { await reader.cancel().catch(()=>{}); throw error; }
+    finally { signal.removeEventListener("abort",abort); reader.releaseLock(); }
+}
+
+async function pdfRange(file, begin, end, controller, epoch) {
+    checkAbort(controller.signal);
+    if (session.read()?.epoch !== epoch) { throw abortError(); }
+    if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin || end > file.size || end-begin > PDF_RANGE_BYTES) {
+        throw new Error("Invalid PDF range");
+    }
+    const response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
+        headers:{Range:`bytes=${begin}-${end-1}`}, signal:controller.signal, cache:"no-store",
+    });
+    const expected = `bytes ${begin}-${end-1}/${file.size}`;
+    if (response.status !== 206 || response.headers.get("Content-Range") !== expected) {
+        await response.body?.cancel();
+        throw new Error(response.status === 416 ? "PDF range is no longer available" : "PDF server did not honor the requested range");
+    }
+    const bytes = await readPreviewBytes(response,end-begin,controller.signal);
+    if (bytes.length !== end-begin) { throw new Error("Truncated PDF range"); }
+    if (session.read()?.epoch !== epoch) { throw abortError(); }
+    return bytes;
+}
+
+async function loadPDF(file, controller) {
+    checkPreviewSize(file,PDF_PREVIEW_BYTES);
+    if (controller.signal.aborted) { return; }
+    let pdfjs;
+    try { pdfjs = await awaitAbortable(getPDFJS(),controller.signal); }
+    catch(error) { if(controller.signal.aborted){return;} throw error; }
+    if (controller.signal.aborted) { return; }
+    const epoch = session.read()?.epoch;
+    const first = await pdfRange(file,0,Math.min(file.size,PDF_RANGE_BYTES),controller,epoch);
+    if (controller.signal.aborted) { return; }
+    let loadingTask;
+    class Ranges extends pdfjs.PDFDataRangeTransport {
+        constructor() { super(file.size,first); this.queue=[]; this.running=false; }
+        requestDataRange(begin,end) {
+            // A valid image/content stream can span most of this capped PDF.
+            // Allocate only the active range; HTTP reads still stay at 64 KiB.
+            if (this.queue.length >= 16 || !Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
+                begin<0 || end<=begin || end>file.size || end-begin>PDF_PREVIEW_BYTES) {
+                showPreviewError("PDF requested an excessive range");
+                controller.abort(); destroyPDFTask(loadingTask); return;
+            }
+            this.queue.push([begin,end]); void this.pump();
+        }
+        async pump() {
+            if (this.running) { return; }
+            this.running=true;
+            try {
+                while (this.queue.length && !controller.signal.aborted) {
+                    const [begin,end] = this.queue.shift();
+                    const combined=new Uint8Array(end-begin);
+                    for (let pos=begin; pos<end; pos+=PDF_RANGE_BYTES) {
+                        const bytes=await pdfRange(file,pos,Math.min(end,pos+PDF_RANGE_BYTES),controller,epoch);
+                        combined.set(bytes,pos-begin);
+                    }
+                    // PDF.js 6 completes its range reader on one onDataRange.
+                    this.onDataRange(begin,combined);
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) { showPreviewError(errorMessage(error)); }
+                controller.abort(); destroyPDFTask(loadingTask);
+            } finally { this.running=false; }
+        }
+        abort() { this.queue=[]; controller.abort(); }
+    }
+    const ranges = new Ranges();
 
 	const wrap = document.getElementById("preview-pdf-wrap");
 	// Unhide before measuring: the scroll container has no width while hidden.
 	if (wrap) { wrap.hidden = false; }
 
-	const loadingTask = pdfjs.getDocument({
-		data: new Uint8Array(data),
+	loadingTask = pdfjs.getDocument({
+        range:ranges, length:file.size, rangeChunkSize:PDF_RANGE_BYTES,
+        disableAutoFetch:true, disableStream:true,
 		// Defense in depth; the shipped version fixes CVE-2024-4367 itself.
 		isEvalSupported: false,
 		// Keep script-src 'self' without unsafe-eval/wasm-unsafe-eval.
@@ -747,10 +879,11 @@ async function loadPDF(blob, controller) {
 	pdfLoadingTask = loadingTask;
 	let doc;
 	try {
-		doc = await loadingTask.promise;
+		doc = await awaitAbortable(loadingTask.promise,controller.signal);
 	} catch (err) {
 		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
 		destroyPDFTask(loadingTask);
+		if (controller.signal.aborted) { return; }
 		throw err;
 	}
 
@@ -762,10 +895,18 @@ async function loadPDF(blob, controller) {
 
 	pdfDoc = doc;
 	pdfPageNumber = 1;
-	const firstPage = await doc.getPage(1);
-	if (controller.signal.aborted) { return; }
-	pdfScale = fitPDFScale(firstPage);
-	await renderPDFPage(1);
+	try {
+		const firstPage = await awaitAbortable(doc.getPage(1),controller.signal);
+		checkAbort(controller.signal);
+		pdfScale = fitPDFScale(firstPage);
+		await renderPDFPage(1,controller.signal);
+	} catch(error) {
+		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
+		if (pdfDoc === doc) { pdfDoc = null; }
+		destroyPDFTask(loadingTask);
+		if (!controller.signal.aborted) { throw error; }
+		return;
+	}
 	if (controller.signal.aborted) { return; }
 	updatePDFControls();
 
@@ -782,7 +923,7 @@ async function goToPDFPage(delta) {
 	try {
 		await renderPDFPage(pdfPageNumber);
 	} catch (err) {
-		if (pdfDoc && err && err.name !== "RenderingCancelledException") {
+		if (pdfDoc && err && err.name !== "RenderingCancelledException" && err.name !== "AbortError") {
 			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
 		}
 	}
@@ -798,7 +939,7 @@ async function changePDFZoom(factor) {
 	try {
 		await renderPDFPage(pdfPageNumber);
 	} catch (err) {
-		if (pdfDoc && err && err.name !== "RenderingCancelledException") {
+		if (pdfDoc && err && err.name !== "RenderingCancelledException" && err.name !== "AbortError") {
 			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
 		}
 	}
@@ -842,37 +983,34 @@ async function openPreview(file, trigger) {
 
 	const controller = new AbortController();
 	previewRequest = controller;
+    activeTransfers.add(controller);
 
 	try {
-		const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
-			signal: controller.signal,
-		});
-		if (!res.ok) {
-			let data = null;
-			try { data = await res.json(); } catch { /* non-JSON error body */ }
-			if (controller.signal.aborted) { return; }
-			showPreviewError(errorMessage(data) || `Preview failed (${res.status})`);
-			return;
-		}
-
-		const blob = await res.blob();
-		if (controller.signal.aborted) { return; }
-
-		if (isPDF) {
-			await loadPDF(blob, controller);
-		} else if (img) {
-			previewUrl = URL.createObjectURL(blob);
-			img.alt = file.name;
-			img.src = previewUrl;
-			img.hidden = false;
-		}
+        const cap = isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES;
+        checkPreviewSize(file,cap);
+        if (isPDF) { await loadPDF(file,controller); }
+        else if (img) {
+            const epoch=session.read()?.epoch;
+            const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`,{signal:controller.signal,cache:"no-store"});
+            if (!res.ok) { await res.body?.cancel(); throw new Error(`Preview failed (${res.status})`); }
+            const bytes=await readPreviewBytes(res,cap,controller.signal);
+            if (session.read()?.epoch!==epoch) { throw abortError(); }
+            previewUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
+            img.onload=()=>{
+                if(controller.signal.aborted || previewRequest!==controller){return;}
+                if (img.naturalWidth*img.naturalHeight>PREVIEW_PIXELS) {
+                    img.removeAttribute("src"); img.hidden=true; showPreviewError("Image exceeds the preview pixel limit");
+                    if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}
+                }
+            };
+            img.alt=file.name; img.src=previewUrl; img.hidden=false;
+        }
 	} catch (err) {
 		if (controller.signal.aborted) { return; }
 		if (err && err.name === "AbortError") { return; }
 		showPreviewError(errorMessage(err) || "Could not load this preview.");
 	} finally {
 		if (previewRequest === controller) {
-			previewRequest = null;
 			if (!isPDF) {
 				const activeSpinner = document.getElementById("preview-spinner");
 				if (activeSpinner) { activeSpinner.hidden = true; }
@@ -1199,18 +1337,31 @@ async function createFolder(name) {
 }
 
 async function uploadFiles(files) {
-	for (const file of files) {
-		const formData = new FormData();
-		formData.append("file", file);
-		const res = await api(`/api/v1/files?folder_id=${currentFolderId || ""}`, {
-			method: "POST",
-			body: formData,
-		});
-		if (!res.ok) { showStatus(`Upload failed: ${errorMessage(res.data)}`, true); return; }
-	}
-	await loadFolder(currentFolderId);
-	await loadProfile();
-	showStatus("Upload complete");
+    if (uploadRequest) { showStatus("An upload is already running",true); return; }
+    const controller=new AbortController(), epoch=session.read()?.epoch, folder=currentFolderId;
+    uploadRequest=controller; activeTransfers.add(controller);
+    const cancel=document.getElementById("upload-cancel");
+    if(cancel){cancel.hidden=false;}
+    try {
+        for (const file of files) {
+            checkAbort(controller.signal);
+            if (session.read()?.epoch!==epoch) { throw abortError(); }
+            const res=await api(`/api/v1/files?folder_id=${folder || ""}`,{
+                method:"POST", signal:controller.signal,
+                bodyFactory:()=>{const body=new FormData();body.append("file",file);return body;},
+            });
+            if(!res.ok){showStatus(`Upload failed: ${errorMessage(res.data)}`,true);return;}
+        }
+        await loadFolder(folder); await loadProfile(); showStatus("Upload complete");
+    } catch(error) {
+        if(controller.signal.aborted || error?.name==='AbortError') {
+            showStatus("Upload stopped. The result may still be pending; do not retry until it is confirmed.",true); return;
+        }
+        throw error;
+    } finally {
+        activeTransfers.delete(controller); uploadRequest=null;
+        if(cancel){cancel.hidden=true;}
+    }
 }
 
 async function deleteFile(f) {
@@ -1224,22 +1375,26 @@ async function deleteFile(f) {
 }
 
 async function downloadFile(f) {
-	const res = await fetchWithAuth(`/api/v1/files/${f.id}/content`);
-	if (!res.ok) {
-		let data = null;
-		try { data = await res.json(); } catch { /* non-JSON body */ }
-		showStatus(`Download failed: ${errorMessage(data)}`, true);
-		return;
-	}
-	const blob = await res.blob();
-	const url = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = f.name;
-	document.body.appendChild(a);
-	a.click();
-	a.remove();
-	URL.revokeObjectURL(url);
+    const controller=new AbortController(), epoch=session.read()?.epoch;
+    activeTransfers.add(controller);
+    try {
+        const res=await fetchWithAuth(`/api/v1/files/${encodeURIComponent(f.id)}/download-ticket`,{method:"POST",signal:controller.signal});
+        if(!res.ok){await res.body?.cancel();throw new Error(`Download failed (${res.status})`);}
+        const data=await res.json();
+        checkAbort(controller.signal);
+        if(session.read()?.epoch!==epoch){return;}
+        if(typeof data.url!=="string" || !data.url.startsWith("/dl/")) { throw new Error("Invalid download response"); }
+        const url=new URL(data.url,window.location.origin);
+        if(url.origin!==window.location.origin || url.search || url.hash ||
+           url.pathname.split('/').length!==4 || url.pathname.split('/')[1]!=='dl' ||
+           url.pathname.split('/')[2]!==String(f.id).toLowerCase() || !/^[A-Za-z0-9_-]{43}$/.test(url.pathname.split('/')[3])){
+            throw new Error("Invalid download response");
+        }
+        const a=document.createElement("a");a.href=url.href;a.download=f.name;a.rel="noreferrer";
+        document.body.appendChild(a);a.click();a.remove();
+    } catch(error) {
+        if(error?.name!=='AbortError'){showStatus(errorMessage(error)||"Download failed",true);}
+    } finally {activeTransfers.delete(controller);}
 }
 
 /* ---------------- helpers ---------------- */
@@ -1272,6 +1427,7 @@ function bindIndex() {
 	document.getElementById("folder-more")?.addEventListener("click", loadMoreFolders);
 	const fileInput = document.getElementById("file-input");
 	const uploadBtn = document.getElementById("upload");
+    document.getElementById("upload-cancel")?.addEventListener("click",()=>uploadRequest?.abort());
 	const newFolderBtn = document.getElementById("new-folder");
 	const newFolderForm = document.getElementById("new-folder-form");
 	const newFolderName = document.getElementById("new-folder-name");
@@ -1328,7 +1484,7 @@ function bindIndex() {
 	}
 
 	signOutBtn.addEventListener("click", async () => {
-		await session.logout();
+		cancelTransfers(); closePreview(); await session.logout();
 		location.href = "/login";
 	});
 
@@ -1410,7 +1566,7 @@ async function handleDisableOTP() {
 		password: document.getElementById("password").value,
 		totp_code: document.getElementById("current-totp").value.trim(),
 	}) });
-	if (res.ok) { await session.logout(); location.href = "/login"; return; }
+	if (res.ok) { cancelTransfers(); closePreview(); await session.logout(); location.href = "/login"; return; }
 	errorEl.textContent = errorMessage(res.data); errorEl.hidden = false;
 }
 
