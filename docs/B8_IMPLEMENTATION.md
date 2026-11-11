@@ -108,8 +108,8 @@ Regressions:
 
 Использовать pinned `.venv`; если bundled browser отсутствует, на хосте выполнить
 `.venv/bin/python -m playwright install chromium` (CI предварительно запускает
-`python -m playwright install-deps chromium` с ограниченными APT-повторами и
-fallback на официальное Ubuntu-зеркало).
+`python -m playwright install-deps chromium` после выбора подписанного
+официального Ubuntu-зеркала, с ограниченными APT-повторами).
 Запуски последовательные. Новый JSON перезаписывается: сохранять отдельно между
 сравнениями; каждый запуск сохраняет свой nonzero exit при ошибке.
 

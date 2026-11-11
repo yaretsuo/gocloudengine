@@ -68,13 +68,15 @@ class DockerSetup(unittest.TestCase):
                 setup.load_spec()
 
     @contextmanager
-    def runner(self, directory, *, fail_install=False, versions=None, package_error=False, compose="5.7.0", fingerprint=setup.KEY_FINGERPRINT):
+    def runner(self, directory, *, fail_install=False, fail_restart=False, versions=None, package_error=False, compose="5.7.0", fingerprint=setup.KEY_FINGERPRINT):
         spec = setup.load_spec()
         calls = []
         def invoke(args, **_kwargs):
             calls.append(args)
             if fail_install and "apt-get" in args and "install" in args:
                 raise subprocess.CalledProcessError(100, args)
+            if fail_restart and args == ["sudo", "systemctl", "restart", "containerd.service", "docker.service"]:
+                raise subprocess.CalledProcessError(1, args)
             output = ""
             if args[0] == "gpg" and "--show-keys" in args:
                 output = self.key_listing(fingerprint)
@@ -140,6 +142,36 @@ class DockerSetup(unittest.TestCase):
                 setup.setup()
             self.assertFalse(any(c[0] == "/usr/bin/docker" for c in calls))
             self.assertFalse((root/"env").exists())
+
+    def test_restart_failure_collects_evidence_and_remains_fatal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.runner(root, fail_restart=True) as calls, patch.object(setup, "restart_diagnostics") as diagnostics:
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    setup.setup()
+            self.assertEqual(failure.exception.returncode, 1)
+            diagnostics.assert_called_once_with()
+            self.assertEqual(sum(c[:3] == ["sudo", "systemctl", "restart"] for c in calls), 1)
+            self.assertFalse(any(c[0] == "/usr/bin/docker" for c in calls))
+            self.assertFalse((root/"env").exists())
+
+    def test_restart_diagnostics_covers_services_journal_and_sockets(self):
+        results = [subprocess.CompletedProcess(["status"], 3, stdout="docker failed\n", stderr=""),
+                   subprocess.TimeoutExpired(["show"], 20),
+                   subprocess.CompletedProcess(["journal"], 0, stdout="daemon error\n", stderr=""),
+                   subprocess.CompletedProcess(["ls"], 1, stdout="", stderr="socket missing\n")]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(setup.subprocess, "run", side_effect=results) as run, redirect_stdout(stdout), redirect_stderr(stderr):
+            setup.restart_diagnostics()
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(calls), 4)
+        self.assertIn("docker.socket", calls[0])
+        self.assertIn("ExecMainStatus", calls[1])
+        self.assertIn("journalctl", calls[2])
+        self.assertIn("/run/docker.sock", calls[3])
+        self.assertIn("docker failed", stdout.getvalue())
+        self.assertIn("daemon error", stdout.getvalue())
+        self.assertIn("socket missing", stderr.getvalue())
 
     def test_old_client_or_stale_daemon_cannot_pass_setup(self):
         for side in ("Client", "Server"):
