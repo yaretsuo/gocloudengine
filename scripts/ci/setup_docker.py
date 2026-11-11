@@ -103,6 +103,35 @@ def verify_key_fingerprint(listing):
         raise RuntimeError("Docker signing key primary fingerprint does not match the pinned identity")
 
 
+def restart_diagnostics():
+    """Collect bounded daemon evidence without replacing the restart failure."""
+    checks = (
+        ["sudo", "systemctl", "status", "--no-pager", "--full", "--lines=40",
+         "containerd.service", "docker.service", "docker.socket"],
+        ["sudo", "systemctl", "show", "--no-pager",
+         "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", "-p", "Result",
+         "-p", "ExecMainCode", "-p", "ExecMainStatus", "-p", "FragmentPath",
+         "-p", "DropInPaths", "-p", "ExecStart", "-p", "Listen",
+         "containerd.service", "docker.service", "docker.socket"],
+        ["sudo", "journalctl", "--boot", "--no-pager", "--lines=150",
+         "-u", "containerd.service", "-u", "docker.service", "-u", "docker.socket"],
+        ["sudo", "ls", "-ld", "/run/docker.sock", "/var/run/docker.sock",
+         "/run/containerd/containerd.sock"],
+    )
+    for args in checks:
+        print("+ "+shlex.join(args), flush=True)
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print("diagnostic command unavailable: "+str(error), file=sys.stderr, flush=True)
+            continue
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n", flush=True)
+        if result.stderr:
+            print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
+        print("diagnostic exit status: "+str(result.returncode), flush=True)
+
+
 def setup():
     require_hosted_runner()  # Before privileged operations or service changes.
     spec = load_spec()
@@ -144,7 +173,11 @@ def setup():
         raise RuntimeError("installed Docker package versions differ from lock")
     print(actual, flush=True)
     command(["sudo", "systemctl", "daemon-reload"])
-    command(["sudo", "systemctl", "restart", "containerd.service", "docker.service"])
+    try:
+        command(["sudo", "systemctl", "restart", "containerd.service", "docker.service"])
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        restart_diagnostics()
+        raise
 
     # Select the packaged CLI/plugins without shadowing setup-python/setup-go.
     config = Path(os.environ["RUNNER_TEMP"])/"gce-docker-config"

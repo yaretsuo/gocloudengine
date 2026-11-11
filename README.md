@@ -52,7 +52,7 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ### Prerequisites
 
-- **Go 1.27.3**
+- **Go 1.27.4**
 - **Docker** with **Docker Compose** (used for PostgreSQL)
 - `make` (optional, but convenient)
 
@@ -125,7 +125,7 @@ make build          # produces bin/app
 ```
 
 `make build` stamps the version from `git describe --tags`. The Docker image is
-multi-stage (exact Go 1.27.3 → distroless Debian 12 nonroot, both pinned by digest) and runs as UID/GID 65532.
+multi-stage (exact Go 1.27.4 → distroless Debian 12 nonroot, both pinned by digest) and runs as UID/GID 65532.
 </details>
 
 ### Configuration
@@ -242,6 +242,11 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
+The CI Chromium job selects the signed official Ubuntu archive before Playwright first
+invokes APT, then installs OS dependencies and the browser. APT has bounded retries and
+timeouts; any installation failure still fails the job. Browser fixtures and real backend
+E2E remain required. See [CI runner recovery](docs/CI_RUNNER_RECOVERY.md) for the current
+runner incident and Docker restart diagnostics.
 
 ## Builds, releases and dependency audit
 
@@ -249,7 +254,7 @@ Test accounts, profiles and containers are isolated and removed after execution.
 make build                   # backend build never regenerates frontend assets
 make assets-check            # checksums + byte-identical pinned Tailwind rebuild
 make docker-build            # production binary/templates/static assets/migrations, nonroot
-make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.3, linux/amd64 candidate
+make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.4, linux/amd64 candidate
 (cd dist && sha256sum -c SHA256SUMS)
 python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 ```
@@ -264,11 +269,13 @@ Both modes require the exact official Go toolchain; `--allow-dirty` does not byp
 that check. A successful PR CI is separate from execution of the security and release
 workflows. See [B7.10 acceptance](docs/B7_IMPLEMENTATION.md#b710--release-acceptance-a20)
 for the verified revision, remaining release validation and safe dispatch prerequisites.
+The current Go 1.27.4 security update, verification results and remaining remote gates are
+recorded in [Go 1.27.4 security update](docs/GO_1_27_4_SECURITY.md).
 
 `security.yml` runs weekly/on demand. Go reachability, all Go modules, final image and
 browser SBOMs/raw findings are retained. Exit 2 means scanner/tool/network failure;
 exit 10 means blocking findings; neither is PASS. See [B7](docs/B7_IMPLEMENTATION.md) for
-current acceptance evidence, the removal of legacy test dependencies, PDF.js 6.5.438 remediation,
+historical acceptance evidence, the removal of legacy test dependencies, PDF.js 6.5.438 remediation,
 the lint baseline and exact verified versions/digests. Mitigations do not waive HIGH
 findings in either gate. SBOMs are inventories,
 not proof of absence of vulnerabilities. Tool/action/image locks and browser provenance
