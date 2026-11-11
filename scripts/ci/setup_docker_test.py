@@ -68,14 +68,18 @@ class DockerSetup(unittest.TestCase):
                 setup.load_spec()
 
     @contextmanager
-    def runner(self, directory, *, fail_install=False, fail_restart=False, versions=None, package_error=False, compose="5.7.0", fingerprint=setup.KEY_FINGERPRINT):
+    def runner(self, directory, *, fail_install=False, fail_restart=False, versions=None, api_versions=None, package_error=False, compose="5.7.0", fingerprint=setup.KEY_FINGERPRINT):
         spec = setup.load_spec()
         calls = []
+        api_results = iter(api_versions) if api_versions is not None else None
+        last_api_version = api_versions[-1] if api_versions else None
+        def api_version():
+            return next(api_results, last_api_version) if api_results is not None else spec["engine"]
         def invoke(args, **_kwargs):
             calls.append(args)
             if fail_install and "apt-get" in args and "install" in args:
                 raise subprocess.CalledProcessError(100, args)
-            if fail_restart and args == ["sudo", "systemctl", "restart", "containerd.service", "docker.service"]:
+            if fail_restart and args == ["sudo", "systemctl", "restart", "containerd.service"]:
                 raise subprocess.CalledProcessError(1, args)
             output = ""
             if args[0] == "gpg" and "--show-keys" in args:
@@ -100,6 +104,8 @@ class DockerSetup(unittest.TestCase):
             stack.enter_context(patch.object(setup, "require_hosted_runner"))
             stack.enter_context(patch.object(setup, "command", side_effect=invoke))
             stack.enter_context(patch.object(setup.subprocess, "run", side_effect=status))
+            stack.enter_context(patch.object(setup, "docker_api_version", side_effect=api_version))
+            stack.enter_context(patch.object(setup.time, "sleep"))
             yield calls
 
     def test_wrong_fingerprint_stops_before_any_privileged_command(self):
@@ -111,7 +117,7 @@ class DockerSetup(unittest.TestCase):
             self.assertFalse(any(c[0] == "sudo" or "--dearmor" in c for c in calls))
             self.assertFalse((root/"env").exists())
 
-    def test_repeated_setup_reinstalls_only_locked_packages_and_checks_daemon(self):
+    def test_repeated_setup_reinstalls_only_locked_packages_and_preserves_ready_daemon(self):
         with tempfile.TemporaryDirectory(prefix="gce-docker-setup-test-") as directory:
             root = Path(directory)
             with self.runner(root) as calls:
@@ -130,7 +136,9 @@ class DockerSetup(unittest.TestCase):
                 self.assertIn("Dir::Etc::sourcelist="+setup.SOURCE, call)
             self.assertTrue(any("remove" in c and "docker.io" in c for c in calls))
             self.assertFalse(any("purge" in c or "/var/lib/docker" in c for c in calls))
-            self.assertIn(["sudo","systemctl","restart","containerd.service","docker.service"], calls)
+            self.assertFalse(any(c[:3] == ["sudo", "systemctl", "restart"] for c in calls))
+            self.assertFalse(any(c[:3] == ["sudo", "systemctl", "stop"] for c in calls))
+            self.assertFalse(any(c[:3] == ["sudo", "systemctl", "start"] for c in calls))
             self.assertEqual((root/"gce-docker-bin/docker").readlink(), Path("/usr/bin/docker"))
             self.assertIn("DOCKER_HOST=unix:///var/run/docker.sock", (root/"env").read_text())
             self.assertEqual(json.loads((root/"gce-docker-config/config.json").read_text())["cliPluginsExtraDirs"], ["/usr/libexec/docker/cli-plugins"])
@@ -146,7 +154,7 @@ class DockerSetup(unittest.TestCase):
     def test_restart_failure_collects_evidence_and_remains_fatal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with self.runner(root, fail_restart=True) as calls, patch.object(setup, "restart_diagnostics") as diagnostics:
+            with self.runner(root, fail_restart=True, api_versions=[None]) as calls, patch.object(setup, "restart_diagnostics") as diagnostics:
                 with self.assertRaises(subprocess.CalledProcessError) as failure:
                     setup.setup()
             self.assertEqual(failure.exception.returncode, 1)
@@ -154,6 +162,52 @@ class DockerSetup(unittest.TestCase):
             self.assertEqual(sum(c[:3] == ["sudo", "systemctl", "restart"] for c in calls), 1)
             self.assertFalse(any(c[0] == "/usr/bin/docker" for c in calls))
             self.assertFalse((root/"env").exists())
+
+    def test_recovery_stops_docker_before_containerd_then_starts_socket_and_service(self):
+        for initial in (None, "28.0.4"):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with self.runner(root, api_versions=[initial]*setup.API_PROBE_ATTEMPTS+["29.9.3"]) as calls:
+                    setup.setup()
+                service_calls = [c for c in calls if c[:2] == ["sudo", "systemctl"] and c[2] != "daemon-reload"]
+                self.assertEqual(service_calls, [
+                    ["sudo", "systemctl", "stop", "docker.socket"],
+                    ["sudo", "systemctl", "stop", "docker.service"],
+                    ["sudo", "systemctl", "restart", "containerd.service"],
+                    ["sudo", "systemctl", "reset-failed", "docker.service", "docker.socket"],
+                    ["sudo", "systemctl", "start", "docker.socket"],
+                    ["sudo", "systemctl", "start", "docker.service"],
+                ])
+                self.assertIn("DOCKER_HOST=unix:///var/run/docker.sock", (root/"env").read_text())
+
+    def test_apt_auto_start_can_become_ready_without_a_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.runner(root, api_versions=[None]*(setup.API_PROBE_ATTEMPTS-1)+["29.9.3"]) as calls:
+                setup.setup()
+            self.assertFalse(any(c[:3] in (["sudo", "systemctl", "stop"],
+                                         ["sudo", "systemctl", "start"],
+                                         ["sudo", "systemctl", "restart"]) for c in calls))
+            self.assertTrue((root/"env").exists())
+
+    def test_recovery_requires_api_readiness_before_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.runner(root, api_versions=[None]) as calls, patch.object(setup, "restart_diagnostics") as diagnostics:
+                with self.assertRaisesRegex(RuntimeError, "Docker API did not become ready"):
+                    setup.setup()
+            diagnostics.assert_called_once_with()
+            self.assertIn(["sudo", "systemctl", "start", "docker.service"], calls)
+            self.assertFalse((root/"env").exists())
+
+    def test_api_probe_targets_local_daemon_and_requires_success(self):
+        with patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="29.9.3\n")) as run:
+            self.assertEqual(setup.docker_api_version(), "29.9.3")
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/docker", "info", "--format", "{{.ServerVersion}}"])
+        self.assertEqual(run.call_args.kwargs["env"]["DOCKER_HOST"], "unix:///var/run/docker.sock")
+        self.assertEqual(run.call_args.kwargs["env"]["DOCKER_CONTEXT"], "default")
+        with patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unavailable")):
+            self.assertIsNone(setup.docker_api_version())
 
     def test_restart_diagnostics_covers_services_journal_and_sockets(self):
         results = [subprocess.CompletedProcess(["status"], 3, stdout="docker failed\n", stderr=""),

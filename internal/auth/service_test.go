@@ -404,6 +404,50 @@ func TestLoginWithTOTPInvalidCodeRejected(t *testing.T) {
 	require.Equal(t, "invalid_otp", ae.Code)
 }
 
+func TestTOTPBoundaryLoginReplayAndFreshDisableProof(t *testing.T) {
+	ctx := context.Background()
+	svc, tokens, clock, user := newTestService(t)
+	const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	user.OTPSecret = secret
+	store := svc.users.(*fakeUserStore)
+	store.save(user)
+	clock.t = time.Unix(1234567890+29, 0) // Last second of a TOTP step.
+
+	previous := NewTOTP(secret)
+	previous.now = func() time.Time { return clock.Now().Add(-30 * time.Second) }
+	previousCode, err := previous.GenerateCode()
+	require.NoError(t, err)
+	loginCode := totpCode(t, secret, clock)
+	clock.Advance(time.Second) // Password verification crosses the step boundary.
+	verifier := NewTOTP(secret)
+	verifier.now = clock.Now
+	require.ErrorIs(t, verifier.Validate(previousCode), ErrInvalidTOTP)
+	pair, err := svc.Login(ctx, user.Email, testPassword, loginCode, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, pair.AccessToken)
+	require.Len(t, tokens.tokens, 1)
+
+	err = svc.DisableTOTP(ctx, user.ID, testPassword, loginCode)
+	requireStatus(t, err, 401)
+	require.ErrorContains(t, err, "already used")
+	stored, err := store.ByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, secret, stored.OTPSecret)
+
+	future := NewTOTP(secret)
+	future.now = func() time.Time { return clock.Now().Add(30 * time.Second) }
+	freshCode, err := future.GenerateCode()
+	require.NoError(t, err)
+	require.NoError(t, svc.DisableTOTP(ctx, user.ID, testPassword, freshCode))
+	stored, err = store.ByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.OTPSecret)
+	require.Greater(t, stored.SecurityVersion, user.SecurityVersion)
+	for _, token := range tokens.tokens {
+		require.NotNil(t, token.RevokedAt)
+	}
+}
+
 func TestSetupTOTPStagesSecretWithoutActivatingIt(t *testing.T) {
 	svc, _, _, user := newTestService(t)
 

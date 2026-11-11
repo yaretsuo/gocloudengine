@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from docker_guard import MINIMUM, validate_versions, version_tuple
 
@@ -21,6 +22,7 @@ PACKAGES = {"docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin
 CONFLICTS = ("docker.io", "docker-compose", "docker-compose-v2", "docker-doc", "docker-buildx",
              "podman-docker", "containerd", "runc", "moby-engine", "moby-cli", "moby-containerd",
              "moby-runc", "moby-buildx", "moby-compose", "docker-ce-rootless-extras")
+API_PROBE_ATTEMPTS = 8
 
 
 def command(args, **kwargs):
@@ -104,7 +106,7 @@ def verify_key_fingerprint(listing):
 
 
 def restart_diagnostics():
-    """Collect bounded daemon evidence without replacing the restart failure."""
+    """Collect bounded daemon evidence without replacing the startup failure."""
     checks = (
         ["sudo", "systemctl", "status", "--no-pager", "--full", "--lines=40",
          "containerd.service", "docker.service", "docker.socket"],
@@ -130,6 +132,52 @@ def restart_diagnostics():
         if result.stderr:
             print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
         print("diagnostic exit status: "+str(result.returncode), flush=True)
+
+
+def docker_api_version():
+    """Query the local daemon; a running systemd unit alone is not readiness."""
+    environment = dict(os.environ, DOCKER_HOST="unix:///var/run/docker.sock", DOCKER_CONTEXT="default")
+    try:
+        result = subprocess.run(["/usr/bin/docker", "info", "--format", "{{.ServerVersion}}"],
+                                capture_output=True, text=True, check=False, timeout=5, env=environment)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print("Docker API probe failed: "+str(error), flush=True)
+        return None
+    if result.returncode != 0:
+        print("Docker API probe failed: "+result.stderr.strip(), flush=True)
+        return None
+    return result.stdout.strip() or None
+
+
+def wait_for_docker_api(engine):
+    for attempt in range(API_PROBE_ATTEMPTS):
+        version = docker_api_version()
+        if version == engine:
+            return True
+        print("Docker API version: "+str(version)+"; expected "+engine, flush=True)
+        if attempt + 1 < API_PROBE_ATTEMPTS:
+            time.sleep(2)
+    return False
+
+
+def ensure_docker_api(engine):
+    # APT may already have started the exact daemon. Do not interrupt it.
+    if wait_for_docker_api(engine):
+        return
+    try:
+        # Quiesce Docker and socket activation before touching containerd.
+        command(["sudo", "systemctl", "stop", "docker.socket"])
+        command(["sudo", "systemctl", "stop", "docker.service"])
+        command(["sudo", "systemctl", "restart", "containerd.service"])
+        # A previous failed auto-start can have exhausted Docker's start limit.
+        command(["sudo", "systemctl", "reset-failed", "docker.service", "docker.socket"])
+        command(["sudo", "systemctl", "start", "docker.socket"])
+        command(["sudo", "systemctl", "start", "docker.service"])
+        if not wait_for_docker_api(engine):
+            raise RuntimeError("Docker API did not become ready at the locked engine version")
+    except (OSError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        restart_diagnostics()
+        raise
 
 
 def setup():
@@ -161,7 +209,6 @@ def setup():
             raise RuntimeError("cannot inspect conflicting package: "+name)
         if status.returncode == 0 and status.stdout.strip() == "installed":
             installed.append(name)
-    command(["sudo", "systemctl", "stop", "docker.service", "docker.socket", "containerd.service"])
     if installed:
         apt("remove", "-y", "--allow-change-held-packages", *installed)
     pins = [name+"="+version for name,version in spec["packages"].items()]
@@ -173,11 +220,7 @@ def setup():
         raise RuntimeError("installed Docker package versions differ from lock")
     print(actual, flush=True)
     command(["sudo", "systemctl", "daemon-reload"])
-    try:
-        command(["sudo", "systemctl", "restart", "containerd.service", "docker.service"])
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        restart_diagnostics()
-        raise
+    ensure_docker_api(spec["engine"])
 
     # Select the packaged CLI/plugins without shadowing setup-python/setup-go.
     config = Path(os.environ["RUNNER_TEMP"])/"gce-docker-config"
