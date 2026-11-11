@@ -131,15 +131,16 @@ func TestB4ReplaceAndDisableRequireCurrentFactorAndRevokeAccess(t *testing.T) {
 			s := newRecoveryFixture(t)
 			u := b4Account(t, s, b4Secret)
 			svc := b4Service(s.db)
-			// The session uses the previous step, leaving current proof for the action.
-			pair, err := svc.Login(t.Context(), u.Email, testPassword, b4Code(t, b4Secret, -30*time.Second), "")
+			// A previous-step code can expire during password hashing at a step boundary.
+			// Login uses the current step; the action proves a distinct, unused next step.
+			pair, err := svc.Login(t.Context(), u.Email, testPassword, b4Code(t, b4Secret, 0), "")
 			require.NoError(t, err)
 			_, err = svc.SetupTOTP(t.Context(), s.owner, testPassword)
 			b4Unauthorized(t, err)
 			err = svc.DisableTOTP(t.Context(), s.owner, testPassword, "")
 			b4Unauthorized(t, err)
 			if action == "replace" {
-				setup, err := svc.SetupTOTP(t.Context(), s.owner, testPassword, b4Code(t, b4Secret, 0))
+				setup, err := svc.SetupTOTP(t.Context(), s.owner, testPassword, b4Code(t, b4Secret, 30*time.Second))
 				require.NoError(t, err)
 				// The old factor is still active until confirmation.
 				stored, err := users.NewPostgresStore(s.db).ByID(t.Context(), s.owner)
@@ -147,7 +148,7 @@ func TestB4ReplaceAndDisableRequireCurrentFactorAndRevokeAccess(t *testing.T) {
 				require.Equal(t, b4Secret, stored.OTPSecret)
 				require.NoError(t, svc.ConfirmTOTP(t.Context(), s.owner, b4Code(t, setup.Secret, 0)))
 			} else {
-				require.NoError(t, svc.DisableTOTP(t.Context(), s.owner, testPassword, b4Code(t, b4Secret, 0)))
+				require.NoError(t, svc.DisableTOTP(t.Context(), s.owner, testPassword, b4Code(t, b4Secret, 30*time.Second)))
 			}
 			_, err = auth.NewTokenIssuer(testJWTSecret, testTokenTTL).WithSessionValidation(s.db).VerifyAccess(t.Context(), pair.AccessToken)
 			require.Error(t, err)
@@ -335,12 +336,13 @@ func TestB4AuthAPIDisableAndLogoutUsedToken(t *testing.T) {
 	// The new endpoint requires both fresh password and current factor.
 	_, err := h.db.Exec(`UPDATE users SET otp_secret=$2 WHERE id=$1`, u.ID, b4Secret)
 	require.NoError(t, err)
-	status, body = h.json(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"email": u.Email, "password": testPassword, "totp_code": b4Code(t, b4Secret, -30*time.Second)})
+	// Keep login proof valid across a step boundary; disable uses an unused next step.
+	status, body = h.json(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"email": u.Email, "password": testPassword, "totp_code": b4Code(t, b4Secret, 0)})
 	require.Equal(t, 200, status, string(body))
 	pair = decodeJSON[auth.TokenPair](t, body)
 	status, body = h.json(t, http.MethodPost, "/api/v1/auth/otp/disable", pair.AccessToken, map[string]string{"password": testPassword})
 	require.Equal(t, 401, status, string(body))
-	status, body = h.json(t, http.MethodPost, "/api/v1/auth/otp/disable", pair.AccessToken, map[string]string{"password": testPassword, "totp_code": b4Code(t, b4Secret, 0)})
+	status, body = h.json(t, http.MethodPost, "/api/v1/auth/otp/disable", pair.AccessToken, map[string]string{"password": testPassword, "totp_code": b4Code(t, b4Secret, 30*time.Second)})
 	require.Equal(t, 200, status, string(body))
 	status, body = h.json(t, http.MethodGet, "/api/v1/me", pair.AccessToken, nil)
 	require.Equal(t, 401, status, string(body))
