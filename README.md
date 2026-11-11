@@ -242,6 +242,11 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
+The CI Chromium job installs Playwright's OS dependencies before the browser. On Ubuntu
+24.04 it gives APT two retries and, if dependency installation fails while the runner's
+Azure mirror is configured, switches only that Ubuntu source to the official
+`https://archive.ubuntu.com/ubuntu/` mirror before one retry. A further failure still
+fails the job; the browser fixture and real backend E2E steps remain required.
 
 ## Builds, releases and dependency audit
 
