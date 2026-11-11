@@ -489,11 +489,12 @@ Integration (`make test-integration POSTGRES=16` or `17`; pinned Testcontainers 
 CI executes Go unit/race/vet/mod/format checks, explicit lint baseline, bounded fuzzing,
 PG16/17 full suites and repeated SQL barriers, Chromium fixtures plus real backend E2E,
 assets/container/production/restore/dev smoke. Scheduled/release scans retain raw findings.
-See [B7](B7_IMPLEMENTATION.md) for the exact jobs, pins and current release blockers.
+See [B7](B7_IMPLEMENTATION.md) for historical release validation and
+[Go 1.27.4 security update](GO_1_27_4_SECURITY.md) for the current pin and blockers.
 
 ## 9. Operations
 
-- Docker builder uses exact Go 1.27.3; builder/runtime digests are locked in
+- Docker builder uses exact Go 1.27.4; builder/runtime digests are locked in
   `scripts/ci/images.lock.json`. Runtime is distroless UID/GID 65532 with embedded
   templates, static assets and migrations; no browser dependencies download at startup.
 - `app healthcheck` probes liveness; `app healthcheck --ready` probes readiness.

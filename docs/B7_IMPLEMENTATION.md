@@ -1,5 +1,9 @@
 # B7 — A14/A20: CI, regression testing and reproducible release candidates
 
+This document records historical B7 validation on earlier revisions and toolchains.
+For the current Go 1.27.4 pin and its verification status, see
+[Go 1.27.4 security update](GO_1_27_4_SECURITY.md).
+
 ## B7.10 — Release Acceptance A20
 
 2026-11-09, исходный опубликованный HEAD **db1f3df7219920675341897c1b8036b850dedd12**,
