@@ -7,6 +7,7 @@ let searchTimer;
 
 function showCatalog(view, query = "", debounce = false) {
 	clearTimeout(searchTimer);
+	if (view !== "files") { cancelDirectoryDrag(); }
 	catalog?.controller.abort();
 	catalog = view === "files" ? null : {
 		view, query, controller: new AbortController(), epoch: session.read()?.epoch,

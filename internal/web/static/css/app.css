@@ -460,7 +460,7 @@ a:hover { text-decoration: none; }
 
 .file-sections { min-height: 420px; margin-top: 24px; }
 .file-section { border: 0; outline: none; }
-.file-section + .file-section { margin-top: 32px; }
+.file-section:not([hidden]) + .file-section { margin-top: 32px; }
 .section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .section-title {
 	margin: 0;
@@ -814,41 +814,37 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 	to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* ---------- empty state ---------- */
+/* ---------- directory actions and empty state ---------- */
 
-.empty-state {
-	grid-column: 1 / -1;
+.directory-header {
 	display: flex;
-	flex-direction: column;
 	align-items: center;
-	justify-content: center;
-	padding: 40px 18px;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin-top: 8px;
+}
+.directory-header h1 { min-width: 0; overflow-wrap: anywhere; }
+.directory-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.empty-state {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 12px;
+	padding: 14px;
 	border: 1px dashed var(--border);
-	border-radius: 16px;
+	border-radius: 12px;
 	background: var(--surface-2);
-	text-align: center;
 }
-.empty-icon {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 48px;
-	height: 48px;
-	margin-bottom: 12px;
-	border-radius: 14px;
-	background: var(--accent-soft);
-	color: var(--accent-text);
-}
-.empty-icon svg { width: 23px; height: 23px; }
-.empty-icon-action {
-	cursor: pointer;
-	transition: background-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
-}
-.empty-icon-action:hover { background: var(--accent); color: #fff; }
-.empty-icon-action:active { transform: translateY(1px); }
-.empty-icon-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .empty-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
-.empty-text { max-width: 320px; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.file-sections:has(.file-section[hidden] + .file-section[hidden]) { display: none; }
+.file-card.is-dragging { opacity: .6; }
+.file-card.move-target, .crumb.move-target {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+	background: var(--accent-soft);
+}
 
 /* ---------- status toast ---------- */
 

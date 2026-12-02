@@ -437,6 +437,23 @@ function updateListing(kind, page) {
 		feedback.classList.toggle("error", Boolean(page.error));
 	}
 	document.getElementById(`${kind}-list`)?.setAttribute("aria-busy", String(page.loading));
+	const section = document.getElementById(`${kind}-section`);
+	if (section) {
+		const hidden = confirmedEmpty(page);
+		if (hidden && section.contains(document.activeElement)) {
+			document.getElementById("directory-heading").focus({ preventScroll: true });
+		}
+		section.hidden = hidden;
+	}
+	const empty = document.getElementById("directory-empty");
+	if (empty) {
+		empty.hidden = !["folder", "file"].every((key) =>
+			listings[key]?.folderId === currentFolderId && confirmedEmpty(listings[key]));
+	}
+}
+
+function confirmedEmpty(page) {
+	return page?.loaded && !page.loading && !page.error && !page.cursor && page.ids.size === 0;
 }
 
 async function loadCatalogPage(kind, restoreFocus) {
@@ -463,12 +480,7 @@ async function loadCatalogPage(kind, restoreFocus) {
 		const offset = list?.childElementCount ?? 0;
 		if (kind === "folder") { renderFolders(items); }
 		else { renderFiles(items); }
-		if (!append && !items.length && list) {
-			list.innerHTML = kind === "folder"
-				? emptyState("folder-plus", "No folders yet", "Create a folder to organize your files.")
-				: emptyState("file-up", "No files yet", "Upload files or drop them anywhere on this page.", true);
-			refreshIcons();
-		}
+
 		firstNewCard = items.length ? list?.children[offset] : null;
 		page.loaded = true;
 		page.cursor = data.next_cursor || null;
@@ -484,9 +496,8 @@ async function loadCatalogPage(kind, restoreFocus) {
 				list?.querySelector(`[data-id="${CSS.escape(restoreFocus.id)}"] ${restoreFocus.control}`)?.focus({ preventScroll: true });
 			} else if (controlsFocused && (active === focused || active === document.body)) {
 				const retry = document.getElementById(`${kind}-${append ? "more" : "retry"}`);
-				const target = page.error
-					? retry
-					: firstNewCard?.querySelector(".card-open, [data-action=menu]") || heading;
+				const target = page.error ? retry : firstNewCard?.querySelector(".card-open, [data-action=menu]")
+					|| (confirmedEmpty(page) ? document.getElementById("directory-heading") : heading);
 				target?.focus();
 			}
 		}
@@ -557,22 +568,12 @@ function renderBreadcrumbs() {
 		if (current) { btn.setAttribute("aria-current", "page"); }
 		else {
 			btn.type = "button";
+			btn.dataset.moveTarget = part.id ?? "";
 			btn.addEventListener("click", () => goToCrumb(index));
 		}
 		nav.appendChild(btn);
 	});
 	refreshIcons();
-}
-
-function emptyState(icon, title, text, uploadAction) {
-	const iconMarkup = uploadAction
-		? `<button type="button" class="empty-icon empty-icon-action" data-open-upload aria-label="Choose files to upload"><i data-lucide="${icon}"></i></button>`
-		: `<div class="empty-icon"><i data-lucide="${icon}"></i></div>`;
-	return `<div class="empty-state">
-		${iconMarkup}
-		<p class="empty-title">${title}</p>
-		<p class="empty-text">${text}</p>
-	</div>`;
 }
 
 function setCount(id, count) {
@@ -598,6 +599,9 @@ function renderFolders(items) {
 	for (const f of items) {
 		const card = document.createElement("div");
 		card.className = "file-card folder-card folder-row";
+		card.draggable = true;
+		card.dataset.moveKind = "folder";
+		card.dataset.moveTarget = f.id;
 		card.dataset.id = f.id;
 		card.innerHTML = `
 			<div class="file-card-top">
@@ -628,6 +632,8 @@ function renderFiles(items) {
 		const previewable = isPreviewable(f);
 		const card = document.createElement("div");
 		card.className = previewable ? "file-card file-row file-card-preview" : "file-card file-row";
+		card.draggable = true;
+		card.dataset.moveKind = "file";
 		card.dataset.id = f.id;
 		card.innerHTML = `
 			<div class="file-card-top">
@@ -1516,6 +1522,30 @@ async function loadDestinations(action) {
 	}
 }
 
+const pendingMoves = new Set();
+
+function moveKey(kind, id) { return `${kind}:${id}`; }
+
+async function moveItem(kind, id, destination) {
+	const key = moveKey(kind, id);
+	if (pendingMoves.has(key)) { throw new Error("A move for this item is already in progress."); }
+	pendingMoves.add(key);
+	try {
+		return await api(`/api/v1/${kind}s/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ [kind === "folder" ? "parent_id" : "folder_id"]: destination }),
+		});
+	} finally {
+		pendingMoves.delete(key);
+	}
+}
+
+function refreshAfterMove(kind, source, destination) {
+	if (listings[kind]?.folderId === currentFolderId && (currentFolderId === source || currentFolderId === destination)) {
+		void reloadListing(kind, currentFolderId, true);
+	}
+}
+
 async function submitItemAction(event) {
 	event.preventDefault();
 	const action = itemAction;
@@ -1531,7 +1561,6 @@ async function submitItemAction(event) {
 		body = { name };
 	} else if (mode === "move") {
 		if (!action.destination || target === source) { return; }
-		body = { [kind === "folder" ? "parent_id" : "folder_id"]: target };
 	} else if (mode === "restore") {
 		path = `/api/v1/trash/${kind}/${encodeURIComponent(item.id)}/restore`;
 		method = "POST";
@@ -1551,7 +1580,8 @@ async function submitItemAction(event) {
 	document.getElementById("item-cancel").focus();
 	let data;
 	try {
-		const res = await api(path, { method, body: body && JSON.stringify(body) });
+		const res = mode === "move" ? await moveItem(kind, item.id, target)
+			: await api(path, { method, body: body && JSON.stringify(body) });
 		if (session.read()?.epoch !== epoch) { return; }
 		if (!res.ok) {
 			if (itemAction === action && res.data?.error?.code === "restore_destination_required") {
@@ -1595,9 +1625,8 @@ async function submitItemAction(event) {
 		showStatus(mode === "restore" ? "Item restored." : "Public link revoked.");
 		return;
 	}
-	if (currentFolderId === source || (mode === "move" && currentFolderId === target)) {
-		void reloadListing(kind, currentFolderId, true);
-	}
+	if (mode === "move") { refreshAfterMove(kind, source, target); }
+	else if (currentFolderId === source) { void reloadListing(kind, currentFolderId, true); }
 	const result = { rename: "renamed", move: "moved", delete: "deleted" };
 	showStatus(`${kind === "folder" ? "Folder" : "File"} ${result[mode]}.`);
 	if (mode === "delete") { void loadProfile(); }
@@ -1625,12 +1654,27 @@ async function createFolder(name) {
 	return false;
 }
 
-async function uploadFiles(files) {
+function directoryIsOpen() {
+	return !document.getElementById("file-browser").hidden && !document.getElementById("upload").disabled;
+}
+
+function uploadDestination() {
+	if (!directoryIsOpen()) { return null; }
+	return {
+		folderId: currentFolderId,
+		name: ["My files", ...folderPath.map(folder => folder.name)].join(" / "),
+		epoch: session.read()?.epoch,
+	};
+}
+
+function startUpload(files, destination) {
+	if (!files.length || !destination?.epoch || session.read()?.epoch !== destination.epoch) { return; }
+	void uploadFiles(files, destination).catch(error => showStatus(`Upload failed: ${errorMessage(error)}`, true));
+}
+
+async function uploadFiles(files, { folderId, name: destination, epoch }) {
 	if (uploadRequest) { showStatus("An upload is already running.", true); return; }
 	const controller = new AbortController();
-	const epoch = session.read()?.epoch;
-	const folderId = currentFolderId;
-	const destination = ["My files", ...folderPath.map(folder => folder.name)].join(" / ");
 	const panel = document.getElementById("upload-panel");
 	const list = document.getElementById("upload-results");
 	const summary = document.getElementById("upload-summary");
@@ -1793,60 +1837,70 @@ function bindIndex() {
 	const newFolderName = document.getElementById("new-folder-name");
 	const newFolderCancel = document.getElementById("new-folder-cancel");
 	const signOutBtn = document.getElementById("sign-out");
-	const dropZone = document.getElementById("drop-zone");
 	const sidebarToggle = document.getElementById("sidebar-toggle");
 	const sidebarClose = document.getElementById("sidebar-close");
 	const sidebarBackdrop = document.getElementById("sidebar-backdrop");
 	const sidebar = document.getElementById("sidebar");
 
-	uploadBtn.addEventListener("click", () => { closeSidebar(); showFolderForAction(); fileInput.click(); });
-	document.getElementById("file-list").addEventListener("click", (event) => {
-		if (event.target.closest("[data-open-upload]")) { fileInput.click(); }
+	let pickerDestination;
+	const chooseFiles = () => {
+		pickerDestination = uploadDestination();
+		if (pickerDestination) { fileInput.click(); }
+	};
+	uploadBtn.addEventListener("click", () => { closeSidebar(); showFolderForAction(); chooseFiles(); });
+	fileInput.addEventListener("cancel", () => { pickerDestination = null; });
+	fileInput.addEventListener("change", () => {
+		const files = Array.from(fileInput.files);
+		const destination = pickerDestination ?? uploadDestination();
+		pickerDestination = null;
+		// Reset immediately so the same local file can be selected again.
+		fileInput.value = "";
+		startUpload(files, destination);
 	});
-	if (fileInput) {
-		fileInput.addEventListener("change", async () => {
-			const files = fileInput.files ? Array.from(fileInput.files) : [];
-			// Reset the field immediately so selecting the same file again
-			// still fires a `change` event.
-			fileInput.value = "";
-			if (!files.length || uploadBtn.disabled) { return; }
-			try {
-				await uploadFiles(files);
-			} catch (err) {
-				showStatus(`Upload failed: ${errorMessage(err)}`, true);
-			}
-		});
-	}
 
-	if (newFolderBtn && newFolderForm && newFolderName) {
-		const closeForm = () => {
-			const focused = newFolderForm.contains(document.activeElement);
-			newFolderForm.reset();
-			newFolderForm.hidden = true;
-			if (focused) { (desktopLayout.matches ? newFolderBtn : sidebarToggle).focus(); }
-		};
-		newFolderBtn.addEventListener("click", () => {
-			closeSidebar();
-			showFolderForAction();
-			newFolderForm.hidden = false;
-			newFolderName.focus();
-			refreshIcons();
-		});
-		newFolderForm.addEventListener("submit", async (ev) => {
-			ev.preventDefault();
-			const name = newFolderName.value.trim();
-			if (!name) { return; }
-			try {
-				if (await createFolder(name)) {
-					closeForm();
-					showStatus("Folder created");
-				}
-			} catch {
-				showStatus("Could not create the folder. Check the directory before trying again.", true);
+	let folderTrigger;
+	const openFolderForm = (trigger) => {
+		if (!directoryIsOpen()) { return; }
+		folderTrigger = trigger;
+		newFolderForm.hidden = false;
+		newFolderName.focus();
+		refreshIcons();
+	};
+	const closeForm = () => {
+		const focused = newFolderForm.contains(document.activeElement);
+		newFolderForm.reset();
+		newFolderForm.hidden = true;
+		if (focused) {
+			const headerAction = document.querySelector('.directory-header [data-directory-action="new-folder"]');
+			const target = folderTrigger?.getClientRects().length && !folderTrigger.closest("[inert]")
+				? folderTrigger : headerAction;
+			target.focus();
+		}
+	};
+	newFolderBtn.addEventListener("click", () => {
+		closeSidebar();
+		showFolderForAction();
+		openFolderForm(newFolderBtn);
+	});
+	document.getElementById("file-browser").addEventListener("click", (event) => {
+		const button = event.target.closest("[data-directory-action]");
+		if (button?.dataset.directoryAction === "upload") { chooseFiles(); }
+		else if (button) { openFolderForm(button); }
+	});
+	newFolderForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		const name = newFolderName.value.trim();
+		if (!name || !directoryIsOpen()) { return; }
+		try {
+			if (await createFolder(name)) {
+				closeForm();
+				showStatus("Folder created");
 			}
-		});
-		newFolderCancel.addEventListener("click", closeForm);
-	}
+		} catch {
+			showStatus("Could not create the folder. Check the directory before trying again.", true);
+		}
+	});
+	newFolderCancel.addEventListener("click", closeForm);
 
 	signOutBtn.addEventListener("click", async () => {
 		cancelTransfers();
@@ -1868,68 +1922,7 @@ function bindIndex() {
 		else { containTab(event); }
 	});
 
-	const setDropActive = (active) => {
-		if (dropZone) { dropZone.classList.toggle("drag-over", active); }
-	};
-
-	// Stop the browser from treating a dropped file as a navigation outside the
-	// drop zone. Without the window-level dragover handler some browsers show
-	// their own "drop file here" overlay and keep it on screen.
-	window.addEventListener("dragover", (e) => { e.preventDefault(); });
-	window.addEventListener("drop", (e) => {
-		e.preventDefault();
-		setDropActive(false);
-	});
-	window.addEventListener("dragleave", (e) => {
-		if (!e.relatedTarget) { setDropActive(false); }
-	});
-	window.addEventListener("blur", () => setDropActive(false));
-
-	if (dropZone) {
-		dropZone.addEventListener("dragenter", (e) => {
-			if (catalog) { return; }
-			e.preventDefault();
-			e.stopPropagation();
-			setDropActive(true);
-		});
-		dropZone.addEventListener("dragover", (e) => {
-			if (catalog) { return; }
-			e.preventDefault();
-			e.stopPropagation();
-			if (e.dataTransfer) { e.dataTransfer.dropEffect = "copy"; }
-			setDropActive(true);
-		});
-		dropZone.addEventListener("dragleave", (e) => {
-			e.preventDefault();
-			// relatedTarget is null when the pointer leaves the window; otherwise
-			// only clear when the pointer really left the drop zone (not a child).
-			if (!e.relatedTarget || !dropZone.contains(e.relatedTarget)) {
-				setDropActive(false);
-			}
-		});
-		dropZone.addEventListener("dragend", () => setDropActive(false));
-
-		dropZone.addEventListener("drop", async (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			setDropActive(false);
-
-			if (catalog) { return; }
-			const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
-			if (!files.length) { return; }
-
-			try {
-				await uploadFiles(files);
-			} catch (err) {
-				showStatus(`Upload failed: ${errorMessage(err)}`, true);
-			} finally {
-				// Never leave the drag overlay/state active, even if the upload
-				// request rejects or the folder refresh fails.
-				setDropActive(false);
-			}
-		});
-	}
-
+	bindDirectoryDrop();
 	bindBeta5Catalog();
 	bindItemMenu();
 	bindItemDialog();

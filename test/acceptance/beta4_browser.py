@@ -88,7 +88,7 @@ class Beta4(BackendFixture):
                 self.open_folder(f"{count} files")
                 expect(self.page.locator("#file-count")).to_have_text(str(min(count, 100)))
                 if count == 0:
-                    expect(self.page.get_by_text("No files yet", exact=True)).to_be_visible()
+                    expect(self.page.locator("#directory-empty")).to_be_visible()
                 for visible in range(100, count, 100):
                     self.page.locator("#file-more").click()
                     expect(self.page.locator("#file-count")).to_have_text(str(min(visible + 100, count)))
@@ -124,8 +124,8 @@ class Beta4(BackendFixture):
         self.page.reload()
         self.open_folder("Paged")
         expect(self.page.locator("#file-feedback")).to_contain_text("Could not load files")
-        expect(self.page.get_by_text("No files yet", exact=True)).to_be_hidden()
-        expect(self.page.get_by_text("No folders yet", exact=True)).to_be_visible()
+        expect(self.page.locator("#directory-empty")).to_be_hidden()
+        expect(self.page.locator("#folder-section")).to_be_hidden()
         self.page.locator("#file-retry").click()
         expect(self.page.locator("#file-count")).to_have_text("100")
         self.page.locator("#file-more").click()
@@ -322,7 +322,9 @@ class Beta4(BackendFixture):
         self.assertTrue(page.locator("#sidebar").evaluate("el => el.inert"))
 
         with page.expect_file_chooser() as picker:
-            page.get_by_role("button", name="Choose files to upload").press("Enter")
+            page.get_by_role("group", name="Directory actions", exact=True).get_by_role(
+                "button", name="Upload files", exact=True
+            ).press("Enter")
         picker.value.set_files({"name": "preview.pdf", "mimeType": "application/pdf", "buffer": small_pdf()})
         expect(page.locator("#file-count")).to_have_text("1")
         preview = page.get_by_role("button", name="Preview preview.pdf")

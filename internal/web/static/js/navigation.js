@@ -103,6 +103,7 @@ function routeIsCurrent(read) {
 
 async function renderRoute(trigger, focus = true) {
 	routeRead?.controller.abort();
+	cancelDirectoryDrag();
 	if (!getToken()) { redirectToLogin(); return; }
 	const read = { controller: new AbortController(), epoch: session.read()?.epoch };
 	routeRead = read;
