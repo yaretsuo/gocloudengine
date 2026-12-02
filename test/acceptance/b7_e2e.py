@@ -49,7 +49,13 @@ def small_pdf():
     return (ROOT/"test/acceptance/fixtures/preview.pdf").read_bytes()
 
 
-class RealBackend(unittest.TestCase):
+class BackendFixture(unittest.TestCase):
+    access_token_ttl = "2s"
+
+    @classmethod
+    def launch_browser(cls):
+        return launch_metrics_chromium(cls.playwright.chromium, cls.downloads, os.environ.get("CHROMIUM_PATH"))
+
     @classmethod
     def setUpClass(cls):
         cls.cleanup = ExitStack()
@@ -87,7 +93,7 @@ class RealBackend(unittest.TestCase):
             cls.environment.update(DATABASE_URL=f"postgres://b7:{pg_password}@127.0.0.1:{port}/b7?sslmode=disable",
                 JWT_SECRET=secrets.token_hex(32), APP_ADDR=f"127.0.0.1:{app_port}", PUBLIC_BASE_URL=cls.url,
                 STORAGE_ROOT=str(cls.temp/"storage"), UPLOAD_ROLLOUT_ENABLED="true", UPLOAD_JOURNAL_MAX_BYTES="1073741824",
-                MAX_UPLOAD_BYTES="1048576", ACCESS_TOKEN_TTL="2s", STORAGE_MIN_FREE_BYTES="0", STORAGE_MIN_FREE_INODES="0",
+                MAX_UPLOAD_BYTES="1048576", ACCESS_TOKEN_TTL=cls.access_token_ttl, STORAGE_MIN_FREE_BYTES="0", STORAGE_MIN_FREE_INODES="0",
                 UPLOAD_RECONCILE_INTERVAL="100ms", LOG_FORMAT="json")
             command([str(cls.binary), "migrate", "up"], cwd=cls.temp, env=cls.environment)
             cls.log = cls.cleanup.enter_context((cls.temp/"backend.log").open("w+"))
@@ -117,11 +123,11 @@ class RealBackend(unittest.TestCase):
                 time.sleep(.1)
             cls.playwright = cls.cleanup.enter_context(sync_playwright())
             cls.downloads = cls.temp/"downloads"
-            cls.browser = launch_metrics_chromium(cls.playwright.chromium, cls.downloads, os.environ.get("CHROMIUM_PATH"))
+            cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
             if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "12:false":
                 raise RuntimeError("E2E backend schema is not clean version 12")
-            print("Real backend schema=12, Chromium="+cls.browser.version, flush=True)
+            print(f"Real backend schema=12, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -203,6 +209,9 @@ class RealBackend(unittest.TestCase):
         expect(page.locator("#folder-count")).to_have_text("200" if self.paginated else "0")
 
     paginated = False
+
+
+class RealBackend(BackendFixture):
 
     def seed_large_native_file(self, mib):
         # Seed a valid, isolated storage object: upload admission is tested
@@ -353,7 +362,7 @@ class RealBackend(unittest.TestCase):
             };""")
         self.page.locator("#file-input").set_input_files({"name":"preview.pdf","mimeType":"application/pdf","buffer":small_pdf()})
         self.page.get_by_role("button",name="Preview preview.pdf",exact=True).click()
-        expect(self.page.locator("#pdf-page-info")).to_contain_text("1 из 2")
+        expect(self.page.locator("#pdf-page-info")).to_have_text("Page 1 of 2")
         self.assertTrue(self.page.evaluate("window.gcePDFEvalDisabled"))
         self.assertEqual(self.page.evaluate("async () => (await getPDFJS()).version"),"6.5.438")
         def color(rgb):
@@ -368,7 +377,7 @@ class RealBackend(unittest.TestCase):
         self.page.wait_for_function("w=>document.getElementById('pdf-canvas').width>w",arg=width)
         color([255,0,0])
         self.page.locator("#pdf-next").click()
-        expect(self.page.locator("#pdf-page-info")).to_contain_text("2 из 2")
+        expect(self.page.locator("#pdf-page-info")).to_have_text("Page 2 of 2")
         color([0,0,255])
         self.page.locator("#pdf-prev").click()
         color([255,0,0])
@@ -381,7 +390,7 @@ class RealBackend(unittest.TestCase):
         self.page.locator("#preview-close").click()
         self.assertTrue(self.page.evaluate("pdfDoc===null && pdfLoadingTask===null"))
         self.page.get_by_role("button",name="Preview preview.pdf",exact=True).click()
-        expect(self.page.locator("#pdf-page-info")).to_contain_text("1 из 2")
+        expect(self.page.locator("#pdf-page-info")).to_have_text("Page 1 of 2")
         color([255,0,0])
         csp = self.page.request.get(self.url+"/").headers.get("content-security-policy","")
         self.assertIn("script-src 'self'",csp)

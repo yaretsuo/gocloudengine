@@ -127,6 +127,8 @@ jobs:
           python test/acceptance/b5_browser.py > artifacts/browser/fixtures.log 2>&1
       - name: Real backend, genuine JWT expiry, two tabs, TOTP, files and pagination
         run: python test/acceptance/b7_e2e.py > artifacts/browser/e2e.log 2>&1
+      - name: Beta 4 file manager and keyboard acceptance
+        run: python test/acceptance/beta4_browser.py > artifacts/browser/beta4.log 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:

@@ -7,9 +7,8 @@ const THEME_KEY = "theme";
 let currentFolderId = null; // null = root
 let folderPath = []; // [{ id, name }] from root to the current folder
 let statusTimer = null;
-let activeMenuFile = null;
-let activeMenuButton = null;
-let lastFocusedBeforeModal = null;
+let menuSelection = null;
+let shareTrigger = null;
 let previewUrl = null;
 let previewRequest = null;
 let previewFile = null;
@@ -69,13 +68,83 @@ function initTheme() {
 	});
 }
 
+/* ---------------- focus and dialogs ---------------- */
+
+function containTab(event) {
+	if (event.key !== "Tab") { return; }
+	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, [tabindex]")]
+		.filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
+	const first = controls[0];
+	const last = controls.at(-1);
+	const active = document.activeElement;
+	if (first && (!controls.includes(active) || active === (event.shiftKey ? first : last))) {
+		event.preventDefault();
+		(event.shiftKey ? last : first).focus();
+	}
+}
+
+function showDialog(dialog) {
+	if (dialog.open) { return; }
+	dialog.hidden = false;
+	dialog.showModal();
+	document.body.classList.add("modal-open");
+}
+
+function hideDialog(dialog, trigger) {
+	const wasOpen = dialog.open;
+	if (wasOpen) { dialog.close(); }
+	dialog.hidden = true;
+	if (wasOpen && !document.querySelector("dialog[open]")) {
+		document.body.classList.remove("modal-open");
+		const focusTarget = trigger?.isConnected ? trigger : document.getElementById("directory-heading");
+		focusTarget?.focus({ preventScroll: true });
+	}
+}
+
+function bindDialog(dialog, close) {
+	dialog.addEventListener("keydown", containTab);
+	dialog.addEventListener("cancel", (event) => {
+		event.preventDefault();
+		close();
+	});
+	dialog.addEventListener("click", (event) => {
+		if (event.target === dialog) { close(); }
+	});
+}
+
 /* ---------------- mobile sidebar ---------------- */
+
+let desktopLayout;
 
 function setSidebarOpen(open) {
 	const sidebar = document.getElementById("sidebar");
+	const content = document.getElementById("app-content");
 	const backdrop = document.getElementById("sidebar-backdrop");
-	if (sidebar) { sidebar.classList.toggle("is-open", open); }
-	if (backdrop) { backdrop.classList.toggle("is-open", open); }
+	const toggle = document.getElementById("sidebar-toggle");
+	const close = document.getElementById("sidebar-close");
+	const compact = !desktopLayout.matches;
+	const wasOpen = sidebar.classList.contains("is-open");
+	const focused = document.activeElement;
+	open = compact && open;
+	sidebar.classList.toggle("is-open", open);
+	backdrop.classList.toggle("is-open", open);
+	document.body.classList.toggle("sidebar-open", open);
+	sidebar.inert = compact && !open;
+	content.inert = open;
+	toggle.setAttribute("aria-expanded", String(open));
+	if (open) {
+		sidebar.setAttribute("role", "dialog");
+		sidebar.setAttribute("aria-modal", "true");
+		if (!wasOpen) { close.focus(); }
+	} else {
+		sidebar.removeAttribute("role");
+		sidebar.removeAttribute("aria-modal");
+		if (compact && (wasOpen || sidebar.contains(focused))) {
+			toggle.focus();
+		} else if (!compact && (focused === toggle || focused === close)) {
+			document.getElementById("new-folder").focus();
+		}
+	}
 }
 
 function closeSidebar() { setSidebarOpen(false); }
@@ -314,86 +383,129 @@ async function handleSetupConfirm(e) {
 
 /* ---------------- files ---------------- */
 
-let folderLoadGeneration = 0;
-let folderPagination = null;
-let visibleFolderCount = 0;
-function folderListURL(folderId, cursor) {
-	const query = new URLSearchParams({ parent_id: folderId || "", limit: "200" });
+const listings = {};
+
+async function requestListPage(kind, folderId, cursor, signal) {
+	const parent = kind === "folder" ? "parent_id" : "folder_id";
+	const limit = kind === "folder" ? "200" : "100";
+	const query = new URLSearchParams({ [parent]: folderId || "", limit });
 	if (cursor) { query.set("cursor", cursor); }
-	return "/api/v1/folders?" + query;
+	const { ok, data } = await api(`/api/v1/${kind}s?${query}`, { signal });
+	if (!ok) { throw new Error(errorMessage(data)); }
+	if (!Array.isArray(data?.items)) { throw new Error("Invalid list response"); }
+	return data;
 }
 
-function updateFolderMore() {
-	const button = document.getElementById("folder-more");
-	if (button) {
-		button.hidden = !folderPagination?.cursor;
-		button.disabled = !!folderPagination?.loading;
+function updateListing(kind, page) {
+	const more = document.getElementById(`${kind}-more`);
+	const retry = document.getElementById(`${kind}-retry`);
+	const feedback = document.getElementById(`${kind}-feedback`);
+	const action = page.loaded ? "load more" : "load";
+	if (more) {
+		more.hidden = !page.cursor;
+		more.disabled = page.loading;
+		more.textContent = page.error ? `Retry loading more ${kind}s` : `Show more ${kind}s`;
 	}
-}
-
-async function loadFolder(folderId) {
-	currentFolderId = folderId;
-	const generation = ++folderLoadGeneration;
-	folderPagination = { folderId, generation, cursor: null, loading: false };
-	updateFolderMore();
-	renderBreadcrumbs();
-	try {
-		const [foldersRes, filesRes] = await Promise.all([
-			api(folderListURL(folderId)),
-			api("/api/v1/files?folder_id=" + (folderId || "") + "&limit=100"),
-		]);
-		if (generation !== folderLoadGeneration) { return; }
-		const folders = Array.isArray(foldersRes.data?.items) ? foldersRes.data.items : [];
-		if (!foldersRes.ok) { showStatus(errorMessage(foldersRes.data), true); }
-		folderPagination.cursor = foldersRes.ok ? foldersRes.data?.next_cursor : null;
-		renderFolders(folders);
-		renderFiles(Array.isArray(filesRes.data?.items) ? filesRes.data.items : []);
-		updateFolderMore();
-	} catch {
-		if (generation === folderLoadGeneration) {
-			showStatus("Could not load this folder. Please try again.", true);
-		}
+	if (retry) { retry.hidden = page.loaded || !page.error; }
+	if (feedback) {
+		feedback.textContent = page.loading
+			? `Loading ${page.loaded ? "more " : ""}${kind}s…`
+			: page.error ? `Could not ${action} ${kind}s. ${page.error}` : "";
+		feedback.hidden = !feedback.textContent;
+		feedback.classList.toggle("error", Boolean(page.error));
 	}
+	document.getElementById(`${kind}-list`)?.setAttribute("aria-busy", String(page.loading));
 }
 
-async function loadMoreFolders() {
-	const page = folderPagination;
-	if (!page?.cursor || page.loading) { return; }
+async function loadCatalogPage(kind, restoreFocus) {
+	const page = listings[kind];
+	if (!page || page.loading || (page.loaded && !page.cursor)) { return; }
+	const append = page.loaded;
+	const cursor = page.cursor;
+	const focused = document.activeElement;
+	const controlsFocused = focused?.id === `${kind}-more` || focused?.id === `${kind}-retry`;
+	const list = document.getElementById(`${kind}-list`);
+	const heading = document.getElementById(`${kind}s-heading`);
 	page.loading = true;
-	updateFolderMore();
+	page.error = "";
+	updateListing(kind, page);
+	let firstNewCard;
 	try {
-		const res = await api(folderListURL(page.folderId, page.cursor));
-		if (page.generation !== folderLoadGeneration) { return; }
-		if (!res.ok || !Array.isArray(res.data?.items)) {
-			showStatus(errorMessage(res.data), true);
-			return;
+		const data = await requestListPage(kind, page.folderId, cursor, page.controller.signal);
+		if (listings[kind] !== page) { return; }
+		const items = data.items.filter((item) => {
+			if (page.ids.has(item.id)) { return false; }
+			page.ids.add(item.id);
+			return true;
+		});
+		const offset = list?.childElementCount ?? 0;
+		if (kind === "folder") { renderFolders(items); }
+		else { renderFiles(items); }
+		if (!append && !items.length && list) {
+			list.innerHTML = kind === "folder"
+				? emptyState("folder-plus", "No folders yet", "Create a folder to organize your files.")
+				: emptyState("file-up", "No files yet", "Upload files or drop them anywhere on this page.", true);
+			refreshIcons();
 		}
-		renderFolders(res.data.items, true);
-		page.cursor = res.data.next_cursor;
-	} catch {
-		if (page.generation === folderLoadGeneration) {
-			showStatus("Could not load more folders. Please try again.", true);
-		}
+		firstNewCard = items.length ? list?.children[offset] : null;
+		page.loaded = true;
+		page.cursor = data.next_cursor || null;
+		setCount(`${kind}-count`, page.ids.size);
+	} catch (error) {
+		if (listings[kind] === page) { page.error = errorMessage(error); }
 	} finally {
-		page.loading = false;
-		if (page.generation === folderLoadGeneration) { updateFolderMore(); }
+		if (listings[kind] === page) {
+			page.loading = false;
+			updateListing(kind, page);
+			const active = document.activeElement;
+			if (restoreFocus && active === heading) {
+				list?.querySelector(`[data-id="${CSS.escape(restoreFocus.id)}"] ${restoreFocus.control}`)?.focus({ preventScroll: true });
+			} else if (controlsFocused && (active === focused || active === document.body)) {
+				const retry = document.getElementById(`${kind}-${append ? "more" : "retry"}`);
+				const target = page.error
+					? retry
+					: firstNewCard?.querySelector(".card-open, [data-action=menu]") || heading;
+				target?.focus();
+			}
+		}
 	}
+}
+
+function reloadListing(kind, folderId, preserveFocus = false) {
+	if (currentFolderId !== folderId) { return; }
+	const list = document.getElementById(`${kind}-list`);
+	if (menuSelection?.kind === kind) { closeItemMenu(preserveFocus); }
+	const focused = document.activeElement;
+	let restoreFocus;
+	if (preserveFocus && list?.contains(focused)) {
+		const id = focused.closest(".file-card")?.dataset.id;
+		if (id) { restoreFocus = { id, control: focused.matches(".card-open") ? ".card-open" : "[data-action=menu]" }; }
+		document.getElementById(`${kind}s-heading`)?.focus({ preventScroll: true });
+	}
+	listings[kind]?.controller.abort();
+	listings[kind] = { folderId, controller: new AbortController(), ids: new Set(), cursor: null, loaded: false, loading: false, error: "" };
+	list?.replaceChildren();
+	setCount(`${kind}-count`, "—");
+	return loadCatalogPage(kind, restoreFocus);
+}
+
+function loadFolder(folderId) {
+	currentFolderId = folderId;
+	closeItemMenu();
+	renderBreadcrumbs();
+	return Promise.all([reloadListing("folder", folderId), reloadListing("file", folderId)]);
 }
 
 function openFolder(folder) {
 	folderPath.push({ id: folder.id, name: folder.name });
-	closeSidebar();
 	loadFolder(folder.id);
+	document.getElementById("directory-heading")?.focus();
 }
 
 function goToCrumb(index) {
-	if (index === 0) {
-		folderPath = [];
-		loadFolder(null);
-		return;
-	}
 	folderPath = folderPath.slice(0, index);
-	loadFolder(folderPath[index - 1].id);
+	loadFolder(folderPath.at(-1)?.id ?? null);
+	document.getElementById("directory-heading")?.focus();
 }
 
 function renderBreadcrumbs() {
@@ -401,6 +513,8 @@ function renderBreadcrumbs() {
 	if (!nav) { return; }
 
 	const parts = [{ id: null, name: "My files" }, ...folderPath];
+	const heading = document.getElementById("directory-heading");
+	if (heading) { heading.textContent = parts.at(-1).name; }
 	nav.innerHTML = "";
 	parts.forEach((part, index) => {
 		if (index > 0) {
@@ -410,9 +524,9 @@ function renderBreadcrumbs() {
 			nav.appendChild(sep);
 		}
 
-		const btn = document.createElement("button");
-		btn.type = "button";
-		btn.className = "crumb" + (index === parts.length - 1 ? " crumb-current" : "");
+		const current = index === parts.length - 1;
+		const btn = document.createElement(current ? "span" : "button");
+		btn.className = "crumb" + (current ? " crumb-current" : "");
 		if (index === 0) {
 			btn.innerHTML = '<i data-lucide="home"></i>';
 			const label = document.createElement("span");
@@ -421,7 +535,9 @@ function renderBreadcrumbs() {
 		} else {
 			btn.textContent = part.name;
 		}
-		if (index !== parts.length - 1) {
+		if (current) { btn.setAttribute("aria-current", "page"); }
+		else {
+			btn.type = "button";
 			btn.addEventListener("click", () => goToCrumb(index));
 		}
 		nav.appendChild(btn);
@@ -431,7 +547,7 @@ function renderBreadcrumbs() {
 
 function emptyState(icon, title, text, uploadAction) {
 	const iconMarkup = uploadAction
-		? `<label for="file-input" class="empty-icon empty-icon-action" aria-label="Choose files to upload"><i data-lucide="${icon}"></i></label>`
+		? `<button type="button" class="empty-icon empty-icon-action" data-open-upload aria-label="Choose files to upload"><i data-lucide="${icon}"></i></button>`
 		: `<div class="empty-icon"><i data-lucide="${icon}"></i></div>`;
 	return `<div class="empty-state">
 		${iconMarkup}
@@ -445,76 +561,61 @@ function setCount(id, count) {
 	if (el) { el.textContent = String(count); }
 }
 
-function renderFolders(items, append = false) {
+function addItemMenu(card, item, kind) {
+	const actions = document.createElement("div");
+	actions.className = "file-card-actions";
+	actions.innerHTML = `<button class="icon-btn" type="button" data-action="menu" title="More actions" aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false"><i data-lucide="more-vertical"></i></button>`;
+	const trigger = actions.firstElementChild;
+	trigger.setAttribute("aria-label", `Actions for ${item.name}`);
+	trigger.addEventListener("click", () => openItemMenu(trigger, item, kind));
+	card.appendChild(actions);
+}
+
+function renderFolders(items) {
 	const el = document.getElementById("folder-list");
-	if (!el) { return; }
-	if (!append) { el.innerHTML = ""; visibleFolderCount = 0; }
-	visibleFolderCount += items.length;
-	setCount("folder-count", visibleFolderCount);
+	if (!el || !items.length) { return; }
 
-	if (!items.length && !append) {
-		el.innerHTML = emptyState("folder-plus", "No folders yet", "Create a folder to keep your files organized.");
-		refreshIcons();
-		return;
-	}
-
+	const cards = document.createDocumentFragment();
 	for (const f of items) {
 		const card = document.createElement("div");
 		card.className = "file-card folder-card folder-row";
 		card.dataset.id = f.id;
-		card.setAttribute("role", "button");
-		card.tabIndex = 0;
 		card.innerHTML = `
 			<div class="file-card-top">
 				<span class="file-icon icon-folder"><i data-lucide="folder"></i></span>
 			</div>
 			<div class="file-card-body">
-				<p class="file-name"></p>
+				<button class="file-name card-open" type="button"></button>
 				<p class="file-meta"><span>Folder</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span></p>
 			</div>`;
 		const name = card.querySelector(".file-name");
 		name.textContent = f.name;
 		name.title = f.name;
-		card.addEventListener("click", () => openFolder(f));
-		card.addEventListener("keydown", (e) => {
-			if (e.key === "Enter" || e.key === " ") {
-				e.preventDefault();
-				openFolder(f);
-			}
-		});
-		el.appendChild(card);
+		name.addEventListener("click", () => openFolder(f));
+		addItemMenu(card, f, "folder");
+		cards.appendChild(card);
 	}
+	el.appendChild(cards);
 	refreshIcons();
 }
 
 function renderFiles(items) {
 	const el = document.getElementById("file-list");
-	if (!el) { return; }
-	el.innerHTML = "";
-	setCount("file-count", items.length);
+	if (!el || !items.length) { return; }
 
-	if (!items.length) {
-		el.innerHTML = emptyState("file-up", "No files yet", "Click the icon, use the Upload button, or drop files anywhere on this page.", true);
-		refreshIcons();
-		return;
-	}
-
+	const cards = document.createDocumentFragment();
 	for (const f of items) {
 		const visual = fileVisual(f);
+		const previewable = isPreviewable(f);
 		const card = document.createElement("div");
-		card.className = "file-card file-row";
+		card.className = previewable ? "file-card file-row file-card-preview" : "file-card file-row";
 		card.dataset.id = f.id;
 		card.innerHTML = `
 			<div class="file-card-top">
 				<span class="file-icon ${visual.cls}"><i data-lucide="${visual.icon}"></i></span>
-				<div class="file-card-actions">
-					<button class="icon-btn" type="button" data-action="menu" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">
-						<i data-lucide="more-vertical"></i>
-					</button>
-				</div>
 			</div>
 			<div class="file-card-body">
-				<p class="file-name"></p>
+				${previewable ? '<button class="file-name card-open" type="button"></button>' : '<p class="file-name"></p>'}
 				<p class="file-meta">
 					<span>${visual.label}</span><span class="dot"></span><span>${formatSize(f.size)}</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span>
 				</p>
@@ -523,31 +624,14 @@ function renderFiles(items) {
 		name.textContent = f.name;
 		name.title = f.name;
 
-		const menuButton = card.querySelector('[data-action="menu"]');
-		menuButton.addEventListener("click", (e) => {
-			e.stopPropagation();
-			openFileMenu(menuButton, f);
-		});
-
-		if (isPreviewable(f)) {
-			card.classList.add("file-card-preview");
-			card.tabIndex = 0;
-			card.setAttribute("role", "button");
-			card.setAttribute("aria-label", `Preview ${f.name}`);
-			card.addEventListener("click", (e) => {
-				if (e.target.closest('[data-action="menu"]')) { return; }
-				openPreview(f, card);
-			});
-			card.addEventListener("keydown", (e) => {
-				if (e.target !== card) { return; }
-				if (e.key === "Enter" || e.key === " ") {
-					e.preventDefault();
-					openPreview(f, card);
-				}
-			});
+		if (previewable) {
+			name.setAttribute("aria-label", `Preview ${f.name}`);
+			name.addEventListener("click", () => openPreview(f, name));
 		}
-		el.appendChild(card);
+		addItemMenu(card, f, "file");
+		cards.appendChild(card);
 	}
+	el.appendChild(cards);
 	refreshIcons();
 }
 
@@ -662,8 +746,7 @@ function closePreview() {
 	const modal = document.getElementById("preview-modal");
 	if (!modal) { return; }
 
-	modal.hidden = true;
-	document.body.classList.remove("modal-open");
+	hideDialog(modal, previewTrigger);
 
 	const img = document.getElementById("preview-image");
 	if (img) {
@@ -688,9 +771,6 @@ function closePreview() {
 	const fileName = document.getElementById("preview-file-name");
 	if (fileName) { fileName.textContent = ""; }
 
-	if (previewTrigger && typeof previewTrigger.focus === "function") {
-		previewTrigger.focus({ preventScroll: true });
-	}
 	previewTrigger = null;
 	previewFile = null;
 }
@@ -758,7 +838,7 @@ function updatePDFControls() {
 	const next = document.getElementById("pdf-next");
 	const total = pdfDoc ? pdfDoc.numPages : 0;
 	if (pageInfo) {
-		pageInfo.textContent = `Страница ${pdfDoc ? pdfPageNumber : 0} из ${total}`;
+		pageInfo.textContent = `Page ${pdfDoc ? pdfPageNumber : 0} of ${total}`;
 	}
 	if (zoomInfo) { zoomInfo.textContent = `${Math.round(pdfScale * 100)}%`; }
 	if (prev) { prev.disabled = !pdfDoc || pdfPageNumber <= 1; }
@@ -958,8 +1038,6 @@ async function openPreview(file, trigger) {
 	const isPDF = mime === "application/pdf";
 	previewFile = file;
 	previewTrigger = trigger || null;
-	modal.hidden = false;
-	document.body.classList.add("modal-open");
 
 	const nameEl = document.getElementById("preview-file-name");
 	if (nameEl) { nameEl.textContent = file.name; }
@@ -977,6 +1055,7 @@ async function openPreview(file, trigger) {
 	}
 	updatePDFControls();
 	refreshIcons();
+	showDialog(modal);
 
 	const closeBtn = document.getElementById("preview-close");
 	if (closeBtn) { closeBtn.focus({ preventScroll: true }); }
@@ -1049,21 +1128,20 @@ function bindPreview() {
 	const zoomIn = document.getElementById("pdf-zoom-in");
 	if (zoomIn) { zoomIn.addEventListener("click", () => { void changePDFZoom(1.2); }); }
 
-	modal.addEventListener("click", (e) => {
-		if (e.target === modal) { closePreview(); }
-	});
-
-	document.addEventListener("keydown", (e) => {
-		if (e.key === "Escape" && !modal.hidden) {
-			e.preventDefault();
-			closePreview();
-		}
-	});
+	bindDialog(modal, closePreview);
 }
 
+let profileRequest = 0;
+
 async function loadProfile() {
-	const res = await api("/api/v1/me");
-	if (!res.ok || !res.data) { return; }
+	const request = ++profileRequest;
+	const res = await api("/api/v1/me").catch(() => null);
+	if (request !== profileRequest) { return; }
+	if (!res?.ok || !res.data) {
+		const detail = document.getElementById("storage-detail");
+		if (detail) { detail.textContent = "Storage usage is unavailable."; }
+		return;
+	}
 
 	const email = res.data.email || "";
 	const used = Number(res.data.used_bytes) || 0;
@@ -1103,21 +1181,35 @@ async function loadProfile() {
 
 /* ---------------- file menu & sharing ---------------- */
 
-function openFileMenu(button, file) {
+function openItemMenu(button, item, kind) {
 	const menu = document.getElementById("file-menu");
 	if (!menu) { return; }
-	if (activeMenuButton === button && !menu.hidden) {
-		closeFileMenu();
+	if (menuSelection?.trigger === button) {
+		closeItemMenu(true);
 		return;
 	}
-	closeFileMenu();
+	closeItemMenu();
 
-	activeMenuFile = file;
-	activeMenuButton = button;
+	menuSelection = { item, kind, trigger: button };
+	menu.querySelectorAll("[data-file-only]").forEach((el) => { el.hidden = kind !== "file"; });
 	button.setAttribute("aria-expanded", "true");
 
 	menu.hidden = false;
+	positionItemMenu();
+
+	const firstItem = menu.querySelector(".context-menu-item:not([hidden])");
+	firstItem?.focus({ preventScroll: true });
+}
+
+function positionItemMenu() {
+	if (!menuSelection) { return; }
+	const button = menuSelection.trigger;
+	const menu = document.getElementById("file-menu");
 	const rect = button.getBoundingClientRect();
+	if (!button.isConnected || !rect.height || rect.bottom < 0 || rect.top >= window.innerHeight) {
+		closeItemMenu();
+		return;
+	}
 	const menuRect = menu.getBoundingClientRect();
 
 	let left = rect.right - menuRect.width;
@@ -1133,101 +1225,67 @@ function openFileMenu(button, file) {
 
 	menu.style.left = `${left}px`;
 	menu.style.top = `${top}px`;
-	refreshIcons();
-
-	const firstItem = menu.querySelector(".context-menu-item");
-	// preventScroll keeps the page from jumping when the fixed-position menu
-	// is focused; a scroll would otherwise trigger closeFileMenu().
-	if (firstItem) { firstItem.focus({ preventScroll: true }); }
 }
 
-function closeFileMenu() {
-	const menu = document.getElementById("file-menu");
-	if (menu) { menu.hidden = true; }
-	if (activeMenuButton) {
-		activeMenuButton.setAttribute("aria-expanded", "false");
-		activeMenuButton = null;
-	}
-	activeMenuFile = null;
+function closeItemMenu(restoreFocus = false) {
+	if (!menuSelection) { return; }
+	const { trigger } = menuSelection;
+	menuSelection = null;
+	document.getElementById("file-menu").hidden = true;
+	trigger.setAttribute("aria-expanded", "false");
+	if (restoreFocus && trigger.isConnected) { trigger.focus({ preventScroll: true }); }
 }
 
 async function shareFile(file, trigger) {
 	showStatus("Creating share link…");
-	const res = await api(`/api/v1/files/${file.id}/shares`, {
-		method: "POST",
-		body: JSON.stringify({}),
-	});
-	if (!res.ok) {
-		showStatus(`Share failed: ${errorMessage(res.data)}`, true);
-		return;
+	const epoch = session.read()?.epoch;
+	try {
+		const res = await api(`/api/v1/files/${file.id}/shares`, { method: "POST", body: "{}" });
+		if (session.read()?.epoch !== epoch) { return; }
+		if (!res.ok) { throw new Error(errorMessage(res.data)); }
+		const { url, token, expires_at } = res.data || {};
+		const link = url || (token ? `${location.origin}/s/${token}` : "");
+		if (!link) { throw new Error("Empty link"); }
+		openShareModal(file, link, expires_at, trigger);
+	} catch (error) {
+		showStatus(`Share failed: ${errorMessage(error)}`, true);
 	}
-
-	const data = res.data || {};
-	const url = data.url || (data.token ? `${location.origin}/s/${data.token}` : "");
-	if (!url) {
-		showStatus("Share failed: empty link", true);
-		return;
-	}
-	openShareModal(file, url, data.expires_at, trigger);
 }
 
 function openShareModal(file, url, expiresAt, trigger) {
 	const modal = document.getElementById("share-modal");
 	if (!modal) { return; }
 
-	lastFocusedBeforeModal = trigger || document.activeElement;
-
-	const nameEl = document.getElementById("share-file-name");
-	if (nameEl) { nameEl.textContent = file.name; }
-
+	shareTrigger = trigger;
+	document.getElementById("share-file-name").textContent = file.name;
 	const input = document.getElementById("share-link");
-	if (input) { input.value = url; }
-
-	const expiresEl = document.getElementById("share-expires");
-	if (expiresEl) {
-		const date = expiresAt ? new Date(expiresAt) : null;
-		expiresEl.textContent = date && !Number.isNaN(date.getTime())
-			? `Ссылка действует до ${date.toLocaleString()}`
-			: "";
-	}
-
-	const copyBtn = document.getElementById("share-copy");
-	if (copyBtn) {
-		copyBtn.classList.remove("is-copied");
-		const label = copyBtn.querySelector("span");
-		if (label) { label.textContent = "Скопировать"; }
-	}
-
-	modal.hidden = false;
-	document.body.classList.add("modal-open");
+	input.value = url;
+	const date = expiresAt ? new Date(expiresAt) : null;
+	document.getElementById("share-expires").textContent = date && !Number.isNaN(date.getTime())
+		? `Expires ${date.toLocaleString("en")}` : "";
+	document.getElementById("share-copy").classList.remove("is-copied");
+	document.getElementById("share-feedback").textContent = "";
 	refreshIcons();
-
-	if (input) {
-		setTimeout(() => { input.focus(); input.select(); }, 0);
-	}
+	showDialog(modal);
+	input.focus();
+	input.select();
 }
 
 function closeShareModal() {
 	const modal = document.getElementById("share-modal");
-	if (!modal || modal.hidden) { return; }
-	modal.hidden = true;
-	document.body.classList.remove("modal-open");
-
-	if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
-		lastFocusedBeforeModal.focus();
-	}
-	lastFocusedBeforeModal = null;
+	if (!modal?.open) { return; }
+	hideDialog(modal, shareTrigger);
+	shareTrigger = null;
+	document.getElementById("share-link").value = "";
 }
 
 async function copyShareLink() {
 	const input = document.getElementById("share-link");
-	const button = document.getElementById("share-copy");
-	if (!input) { return; }
-
+	const link = input.value;
 	let copied = false;
 	try {
 		if (navigator.clipboard && window.isSecureContext) {
-			await navigator.clipboard.writeText(input.value);
+			await navigator.clipboard.writeText(link);
 			copied = true;
 		}
 	} catch {
@@ -1235,6 +1293,7 @@ async function copyShareLink() {
 		// Fall back to the legacy selection-based copy below.
 	}
 
+	if (input.value !== link) { return; }
 	if (!copied) {
 		try {
 			input.focus();
@@ -1245,44 +1304,32 @@ async function copyShareLink() {
 		}
 	}
 
-	if (!copied) {
-		showStatus("Не удалось скопировать ссылку", true);
-		return;
-	}
-
-	if (button) {
-		const label = button.querySelector("span");
-		button.classList.add("is-copied");
-		if (label) { label.textContent = "Скопировано"; }
-		setTimeout(() => {
-			button.classList.remove("is-copied");
-			if (label) { label.textContent = "Скопировать"; }
-		}, 1800);
-	}
+	document.getElementById("share-copy").classList.toggle("is-copied", copied);
+	document.getElementById("share-feedback").textContent = copied ? "Link copied." : "Could not copy the link. Copy it from the field above.";
 }
 
-function bindFileMenu() {
+function bindItemMenu() {
 	const menu = document.getElementById("file-menu");
 	const modal = document.getElementById("share-modal");
 	if (!menu) { return; }
 
 	menu.addEventListener("click", async (e) => {
-		const item = e.target.closest("[data-menu-action]");
-		if (!item) { return; }
-		const file = activeMenuFile;
-		const trigger = activeMenuButton;
-		const action = item.dataset.menuAction;
-		closeFileMenu();
-		if (!file) { return; }
-
-		if (action === "download") { await downloadFile(file); }
-		if (action === "delete") { await deleteFile(file); }
-		if (action === "share") { await shareFile(file, trigger); }
+		const action = e.target.closest("[data-menu-action]:not([hidden])")?.dataset.menuAction;
+		const selection = menuSelection;
+		if (!action || !selection) { return; }
+		closeItemMenu(true);
+		if (action === "download") { await downloadFile(selection.item); }
+		else if (action === "share") { await shareFile(selection.item, selection.trigger); }
+		else { openItemDialog(action, selection); }
 	});
 
 	menu.addEventListener("keydown", (e) => {
-		const items = [...menu.querySelectorAll(".context-menu-item")];
-		if (!items.length) { return; }
+		if (e.key === "Escape" || e.key === "Tab") {
+			if (e.key === "Escape") { e.preventDefault(); }
+			closeItemMenu(true);
+			return;
+		}
+		const items = [...menu.querySelectorAll(".context-menu-item:not([hidden])")];
 		const index = items.indexOf(document.activeElement);
 		if (e.key === "ArrowDown") {
 			e.preventDefault();
@@ -1292,24 +1339,20 @@ function bindFileMenu() {
 			e.preventDefault();
 			items[(index - 1 + items.length) % items.length].focus();
 		}
-		if (e.key === "Escape") {
-			e.preventDefault();
-			closeFileMenu();
-		}
 	});
 
 	document.addEventListener("click", (e) => {
-		if (!e.target.closest("#file-menu") && !e.target.closest('[data-action="menu"]')) {
-			closeFileMenu();
+		if (!menuSelection) { return; }
+		const path = e.composedPath();
+		if (!path.includes(menu) && !path.includes(menuSelection.trigger)) {
+			closeItemMenu();
 		}
 	});
-	window.addEventListener("resize", closeFileMenu);
-	window.addEventListener("scroll", closeFileMenu, true);
+	window.addEventListener("resize", positionItemMenu);
+	window.addEventListener("scroll", positionItemMenu, true);
 
 	if (modal) {
-		modal.addEventListener("click", (e) => {
-			if (e.target === modal) { closeShareModal(); }
-		});
+		bindDialog(modal, closeShareModal);
 		const closeBtn = document.getElementById("share-close");
 		const doneBtn = document.getElementById("share-done");
 		const copyBtn = document.getElementById("share-copy");
@@ -1317,61 +1360,294 @@ function bindFileMenu() {
 		if (doneBtn) { doneBtn.addEventListener("click", closeShareModal); }
 		if (copyBtn) { copyBtn.addEventListener("click", copyShareLink); }
 	}
+}
 
-	document.addEventListener("keydown", (e) => {
-		if (e.key === "Escape") {
-			closeFileMenu();
-			closeShareModal();
+/* ---------------- rename, move and delete ---------------- */
+
+let itemAction = null;
+const itemActionLabel = { rename: "Rename", move: "Move", delete: "Delete" };
+
+function openItemDialog(mode, selection) {
+	const dialog = document.getElementById("item-dialog");
+	const action = { ...selection, mode, source: currentFolderId, saving: false, destination: null };
+	itemAction = action;
+	const input = document.getElementById("rename-name");
+	input.value = mode === "rename" ? action.item.name : "";
+	document.getElementById("item-title").textContent = `${itemActionLabel[mode]} ${action.kind}`;
+	document.getElementById("item-name").textContent = action.item.name;
+	document.getElementById("item-name").title = action.item.name;
+	document.getElementById("rename-fields").hidden = mode !== "rename";
+	document.getElementById("move-fields").hidden = mode !== "move";
+	document.getElementById("delete-description").hidden = mode !== "delete";
+	dialog.setAttribute("aria-describedby", mode === "delete" ? "item-name delete-description" : "item-name");
+	setItemError("");
+	updateItemDialog(action);
+	showDialog(dialog);
+	if (mode === "rename") {
+		input.focus();
+		input.select();
+	} else if (mode === "move") {
+		browseDestination(action, []);
+	} else {
+		document.getElementById("item-cancel").focus();
+	}
+}
+
+function closeItemDialog() {
+	const action = itemAction;
+	if (!action) { return; }
+	itemAction = null;
+	action.destination?.controller.abort();
+	hideDialog(document.getElementById("item-dialog"), action.trigger);
+}
+
+function setItemError(message) {
+	const error = document.getElementById("item-error");
+	error.textContent = message;
+	error.hidden = !message;
+}
+
+function updateItemDialog(action) {
+	const submit = document.getElementById("item-submit");
+	const isMove = action.mode === "move";
+	submit.textContent = isMove ? "Move here" : itemActionLabel[action.mode];
+	submit.classList.toggle("btn-danger", action.mode === "delete");
+	submit.disabled = action.saving || (isMove && (!action.destination || action.source === action.destination.id));
+	document.getElementById("rename-name").disabled = action.saving || action.mode !== "rename";
+	document.getElementById("move-fields").inert = action.saving;
+	document.getElementById("item-cancel").textContent = action.saving ? "Close" : "Cancel";
+	document.getElementById("item-form").setAttribute("aria-busy", String(action.saving));
+}
+
+function browseDestination(action, path) {
+	action.destination?.controller.abort();
+	action.destination = { path, id: path.at(-1)?.id ?? null, cursor: null, loaded: false, loading: false, controller: new AbortController() };
+	const location = document.getElementById("move-path");
+	location.textContent = ["My files", ...path.map(folder => folder.name)].join(" / ");
+	location.focus();
+	document.getElementById("move-up").hidden = path.length === 0;
+	document.getElementById("move-list").replaceChildren();
+	setItemError("");
+	updateItemDialog(action);
+	void loadDestinations(action);
+}
+
+async function loadDestinations(action) {
+	const page = action.destination;
+	if (action.saving || page.loading || (page.loaded && !page.cursor)) { return; }
+	const button = document.getElementById("move-more");
+	const feedback = document.getElementById("move-feedback");
+	const list = document.getElementById("move-list");
+	const focused = document.activeElement === button;
+	page.loading = true;
+	button.disabled = true;
+	button.hidden = !page.loaded;
+	feedback.textContent = "Loading folders…";
+	feedback.classList.remove("error");
+	feedback.hidden = false;
+	let error = "";
+	let firstNewFolder;
+	try {
+		const data = await requestListPage("folder", page.id, page.cursor, page.controller.signal);
+		if (itemAction !== action || action.destination !== page) { return; }
+		const items = document.createDocumentFragment();
+		for (const folder of data.items) {
+			// Exclude the moving folder and the route into its descendants.
+			if (action.kind === "folder" && folder.id === action.item.id) { continue; }
+			const entry = document.createElement("li");
+			const open = document.createElement("button");
+			open.type = "button";
+			open.className = "move-folder";
+			open.textContent = folder.name;
+			open.addEventListener("click", () => browseDestination(action, [...page.path, folder]));
+			entry.appendChild(open);
+			items.appendChild(entry);
+			firstNewFolder ||= open;
 		}
+		list.appendChild(items);
+		page.loaded = true;
+		page.cursor = data.next_cursor || null;
+	} catch (err) {
+		error = `Could not load folders. ${errorMessage(err)}`;
+	} finally {
+		if (itemAction === action && action.destination === page) {
+			page.loading = false;
+			button.disabled = false;
+			button.hidden = !error && !page.cursor;
+			button.textContent = error ? "Retry folders" : "Show more folders";
+			feedback.textContent = error || (!list.childElementCount && !page.cursor ? "No subfolders." : "");
+			feedback.classList.toggle("error", Boolean(error));
+			feedback.hidden = !feedback.textContent;
+			if (focused && (document.activeElement === button || document.activeElement === document.body)) {
+				(error ? button : firstNewFolder || document.getElementById("move-path")).focus();
+			}
+		}
+	}
+}
+
+async function submitItemAction(event) {
+	event.preventDefault();
+	const action = itemAction;
+	if (!action || action.saving) { return; }
+	const { mode, kind, item, source } = action;
+	const target = action.destination?.id ?? null;
+	let body;
+	if (mode === "rename") {
+		const name = document.getElementById("rename-name").value.trim();
+		if (!name) { setItemError("Enter a name."); return; }
+		body = { name };
+	} else if (mode === "move") {
+		if (!action.destination || target === source) { return; }
+		body = { [kind === "folder" ? "parent_id" : "folder_id"]: target };
+	}
+	const epoch = session.read()?.epoch;
+	action.saving = true;
+	setItemError("");
+	updateItemDialog(action);
+	document.getElementById("item-cancel").focus();
+	try {
+		const res = await api(`/api/v1/${kind}s/${encodeURIComponent(item.id)}`, {
+			method: mode === "delete" ? "DELETE" : "PATCH",
+			body: body && JSON.stringify(body),
+		});
+		if (!res.ok) { throw new Error(errorMessage(res.data)); }
+	} catch (error) {
+		if (session.read()?.epoch !== epoch) { return; }
+		const message = `Could not ${mode} ${kind}. ${errorMessage(error)}`;
+		if (itemAction === action) {
+			action.saving = false;
+			updateItemDialog(action);
+			setItemError(message);
+		} else {
+			showStatus(message, true);
+		}
+		return;
+	}
+	if (session.read()?.epoch !== epoch) { return; }
+	if (itemAction === action) { closeItemDialog(); }
+	if (currentFolderId === source || (mode === "move" && currentFolderId === target)) {
+		void reloadListing(kind, currentFolderId, true);
+	}
+	const result = { rename: "renamed", move: "moved", delete: "deleted" };
+	showStatus(`${kind === "folder" ? "Folder" : "File"} ${result[mode]}.`);
+	if (mode === "delete") { void loadProfile(); }
+}
+
+function bindItemDialog() {
+	bindDialog(document.getElementById("item-dialog"), closeItemDialog);
+	document.getElementById("item-cancel").addEventListener("click", closeItemDialog);
+	document.getElementById("item-form").addEventListener("submit", submitItemAction);
+	document.getElementById("move-more").addEventListener("click", () => loadDestinations(itemAction));
+	document.getElementById("move-up").addEventListener("click", () => {
+		browseDestination(itemAction, itemAction.destination.path.slice(0, -1));
 	});
 }
 
 async function createFolder(name) {
+	const folderId = currentFolderId;
 	const res = await api("/api/v1/folders", {
 		method: "POST",
-		body: JSON.stringify({ name, parent_id: currentFolderId }),
+		body: JSON.stringify({ name, parent_id: folderId }),
 	});
-	if (res.ok) { await loadFolder(currentFolderId); return true; }
+	if (res.ok) { void reloadListing("folder", folderId, true); return true; }
 	showStatus(errorMessage(res.data) || "Failed to create folder", true);
 	return false;
 }
 
 async function uploadFiles(files) {
-    if (uploadRequest) { showStatus("An upload is already running",true); return; }
-    const controller=new AbortController(), epoch=session.read()?.epoch, folder=currentFolderId;
-    uploadRequest=controller; activeTransfers.add(controller);
-    const cancel=document.getElementById("upload-cancel");
-    if(cancel){cancel.hidden=false;}
-    try {
-        for (const file of files) {
-            checkAbort(controller.signal);
-            if (session.read()?.epoch!==epoch) { throw abortError(); }
-            const res=await api(`/api/v1/files?folder_id=${folder || ""}`,{
-                method:"POST", signal:controller.signal,
-                bodyFactory:()=>{const body=new FormData();body.append("file",file);return body;},
-            });
-            if(!res.ok){showStatus(`Upload failed: ${errorMessage(res.data)}`,true);return;}
-        }
-        await loadFolder(folder); await loadProfile(); showStatus("Upload complete");
-    } catch(error) {
-        if(controller.signal.aborted || error?.name==='AbortError') {
-            showStatus("Upload stopped. The result may still be pending; do not retry until it is confirmed.",true); return;
-        }
-        throw error;
-    } finally {
-        activeTransfers.delete(controller); uploadRequest=null;
-        if(cancel){cancel.hidden=true;}
-    }
+	if (uploadRequest) { showStatus("An upload is already running.", true); return; }
+	const controller = new AbortController();
+	const epoch = session.read()?.epoch;
+	const folderId = currentFolderId;
+	const destination = ["My files", ...folderPath.map(folder => folder.name)].join(" / ");
+	const panel = document.getElementById("upload-panel");
+	const list = document.getElementById("upload-results");
+	const summary = document.getElementById("upload-summary");
+	const warning = document.getElementById("upload-warning");
+	const cancel = document.getElementById("upload-cancel");
+	const dismiss = document.getElementById("upload-dismiss");
+	const rows = document.createDocumentFragment();
+	const results = files.map(file => {
+		const row = document.createElement("li");
+		const name = document.createElement("span");
+		name.textContent = file.name;
+		const result = document.createElement("span");
+		result.className = "upload-result";
+		result.textContent = "Waiting";
+		row.append(name, result);
+		rows.appendChild(row);
+		return result;
+	});
+	list.replaceChildren(rows);
+	panel.hidden = false;
+	warning.hidden = true;
+	cancel.hidden = false;
+	dismiss.hidden = true;
+	uploadRequest = controller;
+	activeTransfers.add(controller);
+	let attempted = 0;
+	let uploaded = 0;
+	let unknown = false;
+	const query = new URLSearchParams({ folder_id: folderId || "" });
+	try {
+		for (const file of files) {
+			if (controller.signal.aborted || session.read()?.epoch !== epoch) { break; }
+			const result = results[attempted++];
+			summary.textContent = `Uploading ${attempted} of ${files.length} to ${destination}…`;
+			result.textContent = "Uploading…";
+			try {
+				const res = await api(`/api/v1/files?${query}`, {
+					method: "POST",
+					signal: controller.signal,
+					bodyFactory: () => {
+						const body = new FormData();
+						body.append("file", file);
+						return body;
+					},
+				});
+				if (res.status === 201 && res.data?.id) {
+					uploaded++;
+					result.textContent = "Uploaded";
+					continue;
+				}
+				if (uploadRejected(res)) {
+					result.textContent = `Failed. ${errorMessage(res.data)}`;
+					result.classList.add("error");
+					break;
+				}
+			} catch {
+				// With no definitive response, the server may have committed the file.
+			}
+			unknown = true;
+			result.textContent = "Result unknown";
+			result.classList.add("error");
+			break;
+		}
+	} finally {
+		for (const result of results.slice(attempted)) { result.textContent = "Not started"; }
+		const stopped = controller.signal.aborted ? "Upload stopped. " : "";
+		summary.textContent = `${stopped}${uploaded} of ${files.length} uploaded to ${destination}.`;
+		warning.hidden = !unknown;
+		const focused = document.activeElement === cancel;
+		cancel.hidden = true;
+		dismiss.hidden = false;
+		if (focused) { dismiss.focus({ preventScroll: true }); }
+		activeTransfers.delete(controller);
+		uploadRequest = null;
+	}
+	if ((uploaded || unknown) && session.read()?.epoch === epoch) {
+		void reloadListing("file", folderId, true);
+		void loadProfile();
+	}
 }
 
-async function deleteFile(f) {
-	const res = await api(`/api/v1/files/${f.id}`, { method: "DELETE" });
-	if (res.ok) {
-		await loadFolder(currentFolderId);
-		await loadProfile();
-	} else {
-		showStatus(`Delete failed: ${errorMessage(res.data)}`, true);
+function uploadRejected(response) {
+	const code = response.data?.error?.code;
+	if (typeof code !== "string") { return false; }
+	if (response.status === 503) {
+		return code === "upload_unavailable" || code === "upload_capacity" || code.startsWith("resource_");
 	}
+	return response.status >= 400 && response.status < 500 && response.status !== 408;
 }
 
 async function downloadFile(f) {
@@ -1412,7 +1688,7 @@ function formatDate(value) {
 	if (!value) { return ""; }
 	const date = new Date(value);
 	if (Number.isNaN(date.getTime())) { return ""; }
-	return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+	return date.toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
 }
 
 /* ---------------- index page wiring ---------------- */
@@ -1424,10 +1700,23 @@ async function initIndex() {
 }
 
 function bindIndex() {
-	document.getElementById("folder-more")?.addEventListener("click", loadMoreFolders);
+	for (const kind of ["folder", "file"]) {
+		for (const action of ["more", "retry"]) {
+			document.getElementById(`${kind}-${action}`).addEventListener("click", () => loadCatalogPage(kind));
+		}
+	}
 	const fileInput = document.getElementById("file-input");
 	const uploadBtn = document.getElementById("upload");
-    document.getElementById("upload-cancel")?.addEventListener("click",()=>uploadRequest?.abort());
+	document.getElementById("upload-cancel").addEventListener("click", () => {
+		if (!uploadRequest || uploadRequest.signal.aborted) { return; }
+		document.getElementById("upload-summary").textContent = "Stopping upload…";
+		uploadRequest.abort();
+	});
+	document.getElementById("upload-dismiss").addEventListener("click", () => {
+		document.getElementById("upload-panel").hidden = true;
+		document.getElementById("directory-heading").focus({ preventScroll: true });
+		document.getElementById("upload-results").replaceChildren();
+	});
 	const newFolderBtn = document.getElementById("new-folder");
 	const newFolderForm = document.getElementById("new-folder-form");
 	const newFolderName = document.getElementById("new-folder-name");
@@ -1437,11 +1726,12 @@ function bindIndex() {
 	const sidebarToggle = document.getElementById("sidebar-toggle");
 	const sidebarClose = document.getElementById("sidebar-close");
 	const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+	const sidebar = document.getElementById("sidebar");
 
-	// Upload (the sidebar label and the empty-state icon) opens the picker
-	// natively through <label for="file-input">, so no programmatic .click()
-	// is needed. Only the mobile sidebar needs closing here.
-	if (uploadBtn) { uploadBtn.addEventListener("click", closeSidebar); }
+	uploadBtn.addEventListener("click", () => { closeSidebar(); fileInput.click(); });
+	document.getElementById("file-list").addEventListener("click", (event) => {
+		if (event.target.closest("[data-open-upload]")) { fileInput.click(); }
+	});
 	if (fileInput) {
 		fileInput.addEventListener("change", async () => {
 			const files = fileInput.files ? Array.from(fileInput.files) : [];
@@ -1458,6 +1748,12 @@ function bindIndex() {
 	}
 
 	if (newFolderBtn && newFolderForm && newFolderName) {
+		const closeForm = () => {
+			const focused = newFolderForm.contains(document.activeElement);
+			newFolderForm.reset();
+			newFolderForm.hidden = true;
+			if (focused) { (desktopLayout.matches ? newFolderBtn : sidebarToggle).focus(); }
+		};
 		newFolderBtn.addEventListener("click", () => {
 			closeSidebar();
 			newFolderForm.hidden = false;
@@ -1468,19 +1764,16 @@ function bindIndex() {
 			ev.preventDefault();
 			const name = newFolderName.value.trim();
 			if (!name) { return; }
-			const ok = await createFolder(name);
-			if (ok) {
-				newFolderForm.reset();
-				newFolderForm.hidden = true;
-				showStatus("Folder created");
+			try {
+				if (await createFolder(name)) {
+					closeForm();
+					showStatus("Folder created");
+				}
+			} catch {
+				showStatus("Could not create the folder. Check the directory before trying again.", true);
 			}
 		});
-		if (newFolderCancel) {
-			newFolderCancel.addEventListener("click", () => {
-				newFolderForm.reset();
-				newFolderForm.hidden = true;
-			});
-		}
+		newFolderCancel.addEventListener("click", closeForm);
 	}
 
 	signOutBtn.addEventListener("click", async () => {
@@ -1488,11 +1781,16 @@ function bindIndex() {
 		location.href = "/login";
 	});
 
-	if (sidebarToggle) { sidebarToggle.addEventListener("click", () => setSidebarOpen(true)); }
-	if (sidebarClose) { sidebarClose.addEventListener("click", closeSidebar); }
-	if (sidebarBackdrop) { sidebarBackdrop.addEventListener("click", closeSidebar); }
-	document.addEventListener("keydown", (e) => {
-		if (e.key === "Escape") { closeSidebar(); }
+	desktopLayout = window.matchMedia("(min-width: 1024px)");
+	closeSidebar();
+	desktopLayout.addEventListener("change", closeSidebar);
+	sidebarToggle.addEventListener("click", () => { closeItemMenu(); setSidebarOpen(true); });
+	sidebarClose.addEventListener("click", closeSidebar);
+	sidebarBackdrop.addEventListener("click", closeSidebar);
+	sidebar.addEventListener("keydown", (event) => {
+		if (!sidebar.classList.contains("is-open")) { return; }
+		if (event.key === "Escape") { event.preventDefault(); closeSidebar(); }
+		else { containTab(event); }
 	});
 
 	const setDropActive = (active) => {
@@ -1554,7 +1852,8 @@ function bindIndex() {
 		});
 	}
 
-	bindFileMenu();
+	bindItemMenu();
+	bindItemDialog();
 	bindPreview();
 }
 

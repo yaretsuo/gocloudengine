@@ -59,7 +59,7 @@ class B5Browser(b4.B4Browser):
             <button id="folder-more" hidden>Show more folders</button>
             <div id="file-count"></div><div id="file-list"></div><div id="status" hidden></div>`;""")
         self.a.add_script_tag(url=f"http://127.0.0.1:{self.server.server_port}/app.js")
-        self.a.evaluate("document.getElementById('folder-more').addEventListener('click',loadMoreFolders)")
+        self.a.evaluate("document.getElementById('folder-more').addEventListener('click', () => loadCatalogPage('folder'))")
 
     def test_all_5001_folders_accessible_on_demand(self):
         self.prepare()
@@ -68,7 +68,7 @@ class B5Browser(b4.B4Browser):
         self.assertEqual(self.a.locator(".folder-card").count(), 200)
         while not self.a.locator("#folder-more").is_hidden():
             before = len(self.backend.folder_calls)
-            self.a.evaluate("Promise.all([loadMoreFolders(),loadMoreFolders()])")
+            self.a.evaluate("Promise.all([loadCatalogPage('folder'), loadCatalogPage('folder')])")
             self.assertEqual(len(self.backend.folder_calls), before + 1, "double click must not duplicate requests")
         self.assertEqual(self.a.locator(".folder-card").count(), 5001)
         self.assertEqual(self.a.locator("#folder-count").inner_text(), "5001")
@@ -87,14 +87,14 @@ class B5Browser(b4.B4Browser):
         self.a.wait_for_function("oldDone")
         self.assertTrue(self.a.locator(".file-name").first.inner_text().startswith("new-"))
         self.assertEqual(self.a.locator("#folder-count").inner_text(), "200")
-        self.a.evaluate("loadMoreFolders()")
+        self.a.evaluate("loadCatalogPage('folder')")
         self.assertEqual(self.backend.folder_calls[-1], ("new", 200, 200))
 
     def test_stale_continuation_does_not_append_to_other_folder(self):
         self.prepare()
         self.a.evaluate("loadFolder('old')")
         self.backend.gate_parent, self.backend.gate_cursor = "old", "200"
-        self.a.evaluate("window.oldDone=false;void loadMoreFolders().finally(()=>oldDone=true)")
+        self.a.evaluate("window.oldDone=false;void loadCatalogPage('folder').finally(()=>oldDone=true)")
         self.assertTrue(self.backend.entered.wait(3))
         self.a.evaluate("loadFolder('new')")
         self.backend.release.set()
@@ -106,11 +106,11 @@ class B5Browser(b4.B4Browser):
         self.prepare()
         self.a.evaluate("loadFolder(null)")
         self.backend.fail_page = True
-        self.a.evaluate("loadMoreFolders()")
+        self.a.evaluate("loadCatalogPage('folder')")
         self.assertEqual(self.a.locator(".folder-card").count(), 200)
         self.assertTrue(self.a.locator("#folder-more").is_enabled())
         self.assertFalse(self.a.locator("#folder-more").is_hidden())
-        self.a.evaluate("loadMoreFolders()")
+        self.a.evaluate("loadCatalogPage('folder')")
         self.assertEqual(self.a.locator(".folder-card").count(), 400)
         self.assertEqual(self.backend.folder_calls[-1], self.backend.folder_calls[-2])
 
