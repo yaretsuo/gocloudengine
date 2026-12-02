@@ -568,7 +568,8 @@ function renderBreadcrumbs() {
 		if (current) { btn.setAttribute("aria-current", "page"); }
 		else {
 			btn.type = "button";
-			btn.dataset.moveTarget = part.id ?? "";
+			btn.dataset.dropFolder = part.id ?? "";
+			btn.dataset.dropName = part.name;
 			btn.addEventListener("click", () => goToCrumb(index));
 		}
 		nav.appendChild(btn);
@@ -601,7 +602,8 @@ function renderFolders(items) {
 		card.className = "file-card folder-card folder-row";
 		card.draggable = true;
 		card.dataset.moveKind = "folder";
-		card.dataset.moveTarget = f.id;
+		card.dataset.dropFolder = f.id;
+		card.dataset.dropName = f.name;
 		card.dataset.id = f.id;
 		card.innerHTML = `
 			<div class="file-card-top">
@@ -1658,11 +1660,11 @@ function directoryIsOpen() {
 	return !document.getElementById("file-browser").hidden && !document.getElementById("upload").disabled;
 }
 
-function uploadDestination() {
+function uploadDestination(target = null) {
 	if (!directoryIsOpen()) { return null; }
 	return {
-		folderId: currentFolderId,
-		name: ["My files", ...folderPath.map(folder => folder.name)].join(" / "),
+		folderId: target ? target.dataset.dropFolder || null : currentFolderId,
+		name: target?.dataset.dropName ?? ["My files", ...folderPath.map(folder => folder.name)].join(" / "),
 		epoch: session.read()?.epoch,
 	};
 }

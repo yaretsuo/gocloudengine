@@ -23,6 +23,11 @@ class DirectoryUX(BackendFixture):
             raise ValueError("GCE_BETA5_BROWSER must be chromium or firefox")
         return getattr(cls.playwright, engine).launch()
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.environment["JANITOR_INTERVAL"] = "100ms"
+
     def setUp(self):
         super().setUp()
         self.page.set_viewport_size({"width": 1440, "height": 900})
@@ -104,7 +109,7 @@ class DirectoryUX(BackendFixture):
         self.assertEqual([method for method, *_ in self.mutations], ["POST", "PATCH", "PATCH", "PATCH", "PATCH"])
         status, body = self.request(f"/api/v1/files/{file}/content", token=self.token)
         self.assertEqual((status, body), (200, small_file("move.txt")["buffer"]))
-        expect(p.locator(".drop-overlay")).to_be_hidden()
+        expect(p.locator("#drop-hint")).to_be_hidden()
 
     def test_invalid_cancelled_and_duplicate_moves_use_server_checks(self):
         p = self.page
@@ -129,28 +134,141 @@ class DirectoryUX(BackendFixture):
         p.evaluate("dragFixture.start(); dragFixture.toSource('dragover'); dragFixture.toSource('drop')")
         self.assertEqual(self.mutations, [])
         p.evaluate("dragFixture.start(); dragFixture.toTarget('dragover')")
-        expect(self.card(target)).to_have_class(re.compile("move-target"))
-        expect(p.locator(".drop-overlay")).to_be_hidden()
+        expect(self.card(target)).to_have_class(re.compile("drop-target"))
+        expect(p.locator("#drop-hint")).to_be_hidden()
         p.evaluate("""() => {
             dragFixture.toSource('dragend');
             dragFixture.transfer.items.add(new File(['payload'], 'external.txt', {type:'text/plain'}));
             dragFixture.toTarget('drop');
         }""")
-        expect(self.card(target)).not_to_have_class(re.compile("move-target"))
+        expect(self.card(target)).not_to_have_class(re.compile("drop-target"))
         self.assertEqual(self.mutations, [])
 
         # Keep the original cards rendered while a separate request makes the
         # destination a descendant. The live server must reject the cycle.
         self.call(f"/api/v1/folders/{target}", method="PATCH", data={"parent_id": source})
         p.evaluate("dragFixture.start(); dragFixture.toTarget('dragover')")
-        expect(self.card(target)).to_have_class(re.compile("move-target"))
+        expect(self.card(target)).to_have_class(re.compile("drop-target"))
         with p.expect_response(lambda response: response.request.method == "PATCH") as response:
             p.evaluate("dragFixture.toTarget('drop'); dragFixture.toTarget('drop')")
         self.assertEqual(response.value.status, 409)
         expect(p.locator("#status")).to_contain_text("descendant")
         self.assertEqual(self.mutations, [("PATCH", f"/api/v1/folders/{source}", {})])
         self.assertIsNone(self.call(f"/api/v1/folders/{source}")["parent_id"])
-        expect(p.locator(".drop-overlay")).to_be_hidden()
+        expect(p.locator("#drop-hint")).to_be_hidden()
+
+    def start_external_drag(self, files):
+        self.page.evaluate("""files => {
+            const transfer = new DataTransfer();
+            for (const [name,text] of files) {
+                transfer.items.add(new File([text], name, {type:"text/plain"}));
+            }
+            window.externalDrag = transfer;
+        }""", files)
+
+    def external_event(self, target, phase):
+        target.evaluate("""(element, phase) => element.dispatchEvent(new DragEvent(phase, {
+            bubbles: true, cancelable: true, dataTransfer: externalDrag, clientX: 240, clientY: 260
+        }))""", phase)
+
+    def assert_file(self, folder, name, content):
+        file = self.file_id(folder, name)
+        status, body = self.request(f"/api/v1/files/{file}/content", token=self.token)
+        self.assertEqual((status, body), (200, content.encode()))
+
+    def test_external_files_follow_cards_free_space_and_breadcrumbs(self):
+        p = self.page
+        parent = self.folder("Parent")
+        current = self.folder("Current", parent)
+        target = self.folder("Destination", current)
+        p.goto(f"{self.url}/folders/{current}")
+        card = self.card(target)
+        expect(card).to_be_visible()
+        hint = p.locator("#drop-hint")
+        zone = p.locator("#drop-zone")
+
+        for theme in ("light", "dark"):
+            if theme == "dark":
+                p.get_by_role("button", name="Toggle theme").click()
+                expect(p.locator("html")).to_have_class(re.compile("dark"))
+                p.emulate_media(reduced_motion="reduce")
+            normal_background = card.evaluate("node => getComputedStyle(node).backgroundColor")
+            self.start_external_drag([("cancelled.txt", "unused")])
+            self.external_event(card, "dragover")
+            expect(hint).to_have_text("Upload to Destination")
+            expect(hint).to_have_css("pointer-events", "none")
+            expect(card).to_have_class(re.compile("drop-target"))
+            expect(zone).not_to_have_class(re.compile("upload-current"))
+            expect(card).not_to_have_css("background-color", normal_background)
+            expect(card).to_have_css("outline-color", hint.evaluate("node => getComputedStyle(node).borderTopColor"))
+            seconds = card.evaluate("node => parseFloat(getComputedStyle(node).transitionDuration)")
+            if theme == "light":
+                self.assertAlmostEqual(seconds, 0.16, places=2)
+            else:
+                self.assertLess(seconds, 0.12)
+            self.external_event(card, "dragleave")
+            expect(hint).to_be_hidden()
+            expect(card).not_to_have_class(re.compile("drop-target"))
+        self.assertEqual(self.mutations, [])
+
+        cases = [
+            (card, target, "Destination", [("one.txt", "one")]),
+            (card, target, "Destination", [("two.txt", "two"), ("three.txt", "three")]),
+            (zone, current, "Current", [("current.txt", "current bytes")]),
+            (self.breadcrumb("Parent"), parent, "Parent", [("parent.txt", "parent bytes")]),
+            (self.breadcrumb("My files"), "", "My files", [("root.txt", "root bytes")]),
+        ]
+        for element, destination, name, files in cases:
+            self.start_external_drag(files)
+            self.external_event(element, "dragenter")
+            expect(hint).to_have_text(f"Upload to {name}")
+            if destination == current:
+                expect(zone).to_have_class(re.compile("upload-current"))
+            else:
+                expect(element).to_have_class(re.compile("drop-target"))
+            self.external_event(element, "drop")
+            expect(p.locator("#upload-summary")).to_contain_text(f"{len(files)} of {len(files)} uploaded")
+            expect(p.locator("#upload-dismiss")).to_be_visible()
+            # Even a repeated delivery after the first batch completes is ignored.
+            self.external_event(element, "drop")
+            expect(hint).to_be_hidden()
+            expect(p.locator(".drop-target")).to_have_count(0)
+            for filename, content in files:
+                self.assert_file(destination, filename, content)
+        self.assertEqual([query["folder_id"][0] for _, _, query in self.mutations],
+                         [target, target, target, current, parent, ""])
+        expect(p).to_have_url(f"{self.url}/folders/{current}")
+
+    def test_removed_external_target_does_not_fall_back(self):
+        p = self.page
+        removed = self.folder("Removed")
+        disappearing = self.folder("Disappearing")
+        p.reload()
+        hint = p.locator("#drop-hint")
+        card = self.card(removed)
+        expect(card).to_be_visible()
+        self.start_external_drag([("stale.txt", "stale")])
+        self.external_event(card, "dragover")
+        self.call(f"/api/v1/folders/{removed}", method="DELETE", expected=204)
+        with p.expect_response(lambda response: response.request.method == "POST") as response:
+            self.external_event(card, "drop")
+        self.assertEqual(response.value.status, 404)
+        expect(p.locator(".upload-result")).to_have_text("Failed. folder not found")
+        expect(hint).to_be_hidden()
+        self.assertEqual(self.mutations, [("POST", "/api/v1/files", {"folder_id": [removed]})])
+
+        self.start_external_drag([("detached.txt", "detached")])
+        self.external_event(self.card(disappearing), "dragover")
+        self.call(f"/api/v1/folders/{disappearing}", method="DELETE", expected=204)
+        p.evaluate("reloadListing('folder', currentFolderId)")
+        expect(self.card(disappearing)).to_have_count(0)
+        zone = p.locator("#drop-zone")
+        self.external_event(zone, "dragover")
+        self.external_event(zone, "drop")
+        expect(p.locator("#status")).to_have_text("The destination folder is unavailable.")
+        self.assertEqual(self.call("/api/v1/files")["items"], [])
+        self.assertEqual(len(self.mutations), 1)
+        expect(hint).to_be_hidden()
 
     def test_upload_and_empty_states_after_navigation_on_mobile(self):
         p = self.page
@@ -186,25 +304,6 @@ class DirectoryUX(BackendFixture):
         expect(p.locator("#directory-heading")).to_have_text("Content")
         self.upload(small_file("same.txt"))
         expect(p.locator("#file-count")).to_have_text("4")
-        child = self.folder("Drop target", content)
-        p.goto(f"{self.url}/folders/{content}")
-        expect(self.card(child)).to_be_visible()
-        p.evaluate("""id => {
-            const card = document.querySelector('.file-card[data-id="' + id + '"]');
-            window.externalDrag = new DataTransfer();
-            externalDrag.items.add(new File(['external payload'], 'external.txt', {type:'text/plain'}));
-            card.dispatchEvent(new DragEvent('dragover', {bubbles:true, cancelable:true, dataTransfer:externalDrag}));
-        }""", child)
-        expect(p.locator(".drop-overlay")).to_be_visible()
-        expect(self.card(child)).not_to_have_class(re.compile("move-target"))
-        p.evaluate("""id => {
-            const card = document.querySelector('.file-card[data-id="' + id + '"]');
-            card.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:externalDrag}));
-        }""", child)
-        expect(p.locator("#file-count")).to_have_text("5")
-        expect(p.locator(".drop-overlay")).to_be_hidden()
-        self.assertEqual(self.call(f"/api/v1/files?folder_id={child}")["items"], [])
-
         # A picker already opened in Content keeps its destination when the
         # page switches routes before the selection is delivered.
         with p.expect_file_chooser() as picker:
@@ -214,11 +313,130 @@ class DirectoryUX(BackendFixture):
         picker.value.set_files(small_file("selected.txt"))
         expect(p.locator("#upload-summary")).to_contain_text("1 of 1 uploaded to My files / Content")
         expect(p.locator("#file-count")).to_have_text("0")
-        self.assertEqual(len(self.mutations), 6)
+        self.assertEqual(len(self.mutations), 5)
         self.assertTrue(all(method == "POST" and query.get("folder_id") == [content]
                             for method, _, query in self.mutations))
         entries = self.call(f"/api/v1/files?folder_id={content}")["items"]
         self.assertEqual(sum(item["name"] == "same.txt" for item in entries), 3)
+
+
+    def test_quota_display_restore_and_actual_janitor(self):
+        p = self.page
+        self.sql(f"UPDATE users SET quota_bytes=6 WHERE id='{self.owner}'")
+        p.reload()
+        storage = p.locator("#storage-detail")
+        expect(storage).to_have_text("0 B used of 6 B")
+        self.upload(small_file("quota.txt"))
+        expect(storage).to_have_text("6 B used of 6 B")
+        file = self.file_id(None, "quota.txt")
+        storage_key = self.sql(f"SELECT storage_key FROM files WHERE id='{file}'")
+        blob = self.temp / "storage" / "objects" / storage_key
+        self.assertEqual(blob.read_bytes(), small_file("quota.txt")["buffer"])
+
+        def delete():
+            p.get_by_role("button", name="Actions for quota.txt").click()
+            p.get_by_role("menuitem", name="Delete", exact=True).click()
+            p.get_by_role("button", name="Delete", exact=True).click()
+            expect(self.card(file)).to_have_count(0)
+            expect(storage).to_have_text("6 B used of 6 B")
+            self.assertEqual(self.call("/api/v1/me")["used_bytes"], 6)
+
+        delete()
+        with p.expect_response(lambda response: response.request.method == "POST"
+                               and urlsplit(response.url).path == "/api/v1/files") as denied:
+            p.locator("#file-input").set_input_files(small_file("over-quota.txt"))
+        self.assertEqual(denied.value.status, 413)
+        self.assertEqual(denied.value.json()["error"]["code"], "quota_exceeded")
+        expect(p.locator(".upload-result")).to_contain_text("Failed")
+        p.get_by_role("button", name="Trash", exact=True).click()
+        p.get_by_role("button", name="Restore quota.txt").click()
+        p.get_by_role("button", name="Restore", exact=True).click()
+        expect(p.locator("#catalog-feedback")).to_have_text("Trash is empty.")
+        expect(storage).to_have_text("6 B used of 6 B")
+        self.assertEqual(self.call("/api/v1/me")["used_bytes"], 6)
+        p.get_by_role("button", name="My files", exact=True).click()
+        expect(self.card(file)).to_be_visible()
+        delete()
+
+        # Age the one test tombstone and wait for the real service janitor.
+        self.sql(f"UPDATE files SET deleted_at=clock_timestamp()-interval '8 days' WHERE id='{file}'")
+        p.evaluate("""() => {
+            window.quotaReleased = false;
+            const interval = setInterval(async () => {
+                if ((await api('/api/v1/me')).data?.used_bytes === 0) {
+                    window.quotaReleased = true;
+                    clearInterval(interval);
+                }
+            }, 100);
+        }""")
+        p.wait_for_function("() => window.quotaReleased")
+        self.assertFalse(blob.exists())
+        self.call(f"/api/v1/files/{file}", expected=404)
+        p.reload()
+        expect(storage).to_have_text("0 B used of 6 B")
+        self.upload(small_file("fits-after-cleanup.txt"))
+        expect(storage).to_have_text("6 B used of 6 B")
+
+    def test_touch_controls_search_trash_and_links_at_three_viewports(self):
+        context = self.browser.new_context(has_touch=True, viewport={"width": 320, "height": 640})
+        self.addCleanup(context.close)
+        p = context.new_page()
+        p.goto(f"{self.url}/login")
+        self.login(page=p)
+        destination = self.folder("Destination")
+        p.reload()
+        p.evaluate("window.sawTouch = false; window.addEventListener('touchstart', () => { window.sawTouch = true; });")
+        actions = p.get_by_role("group", name="Directory actions", exact=True)
+        with p.expect_file_chooser() as picker:
+            actions.get_by_role("button", name="Upload files", exact=True).tap()
+        picker.value.set_files(small_file("touch.txt"))
+        expect(p.locator("#file-count")).to_have_text("1")
+        file = self.file_id(None, "touch.txt")
+        self.call(f"/api/v1/files/{file}/shares", method="POST", data={}, expected=201)
+
+        def fits():
+            self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+        def section(name):
+            p.get_by_role("button", name="Open menu").tap()
+            expect(p.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "true")
+            p.locator("#sidebar").get_by_role("button", name=name, exact=True).tap()
+            expect(p.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "false")
+
+        for width, height in ((320, 640), (390, 844), (768, 1024)):
+            with self.subTest(width=width, height=height):
+                p.set_viewport_size({"width": width, "height": height})
+                fits()
+                expect(actions.get_by_role("button", name="Upload files", exact=True)).to_be_visible()
+                actions.get_by_role("button", name="New folder", exact=True).tap()
+                expect(p.locator("#new-folder-name")).to_be_focused()
+                fits()
+                p.locator("#new-folder-cancel").tap()
+
+                search = p.get_by_role("searchbox")
+                search.fill("touch")
+                expect(p.locator("#catalog-results")).to_contain_text("touch.txt")
+                fits()
+                search.fill("")
+
+                section("Trash")
+                expect(p.locator("#catalog-feedback")).to_have_text("Trash is empty.")
+                fits()
+                section("Public links")
+                expect(p.locator("#catalog-results")).to_contain_text("touch.txt")
+                p.get_by_role("button", name="Revoke link for touch.txt").tap()
+                expect(p.get_by_role("dialog", name="Revoke public link")).to_be_visible()
+                fits()
+                p.locator("#item-cancel").tap()
+                section("My files")
+
+        p.get_by_role("button", name="Actions for touch.txt").tap()
+        p.get_by_role("menuitem", name="Move", exact=True).tap()
+        p.locator("#move-list").get_by_role("button", name="Destination", exact=True).tap()
+        p.get_by_role("button", name="Move here", exact=True).tap()
+        expect(p.locator("#file-count")).to_have_text("0")
+        self.assertEqual(self.call(f"/api/v1/files/{file}")["folder_id"], destination)
+        self.assertTrue(p.evaluate("window.sawTouch"))
 
 
 if __name__ == "__main__":

@@ -3,22 +3,33 @@
 const moveDataType = "application/x-gocloudengine-move";
 let draggedItem;
 let highlightedTarget;
+let externalHover;
+const handledDrops = new WeakSet();
 
-function highlightMoveTarget(target) {
+function highlightDropTarget(target) {
 	if (highlightedTarget === target) { return; }
-	highlightedTarget?.classList.remove("move-target");
+	highlightedTarget?.classList.remove("drop-target");
 	highlightedTarget = target;
-	target?.classList.add("move-target");
+	target?.classList.add("drop-target");
+}
+
+function showUploadHint(name) {
+	const hint = document.getElementById("drop-hint");
+	const text = name ? `Upload to ${name}` : "";
+	if (hint.textContent !== text) { hint.textContent = text; }
+	hint.hidden = !text;
 }
 
 function clearDropHighlight() {
-	highlightMoveTarget(null);
-	document.getElementById("drop-zone")?.classList.remove("drag-over");
+	highlightDropTarget(null);
+	document.getElementById("drop-zone").classList.remove("upload-current");
+	showUploadHint("");
 }
 
 function cancelDirectoryDrag() {
 	draggedItem?.card.classList.remove("is-dragging");
 	draggedItem = null;
+	externalHover = null;
 	clearDropHighlight();
 }
 
@@ -30,13 +41,26 @@ function moveTargetFor(element) {
 	const drag = draggedItem;
 	if (!directoryIsOpen() || !drag?.card.isConnected || drag.epoch !== session.read()?.epoch
 		|| pendingMoves.has(moveKey(drag.kind, drag.id))) { return null; }
-	const target = element.closest("[data-move-target]");
+	const target = element.closest("[data-drop-folder]");
 	if (!target) { return null; }
-	const destination = target.dataset.moveTarget || null;
+	const destination = target.dataset.dropFolder || null;
 	if (destination === drag.source || (drag.kind === "folder" && destination === drag.id)) { return null; }
 	// Cards are direct children and breadcrumbs are ancestors of this catalog.
 	// PostgreSQL checks the full tree again, including concurrent moves.
 	return target;
+}
+
+function externalDropSelection(event) {
+	if (!directoryIsOpen()) { return null; }
+	const target = event.target.closest("[data-drop-folder]");
+	const previous = externalHover?.target;
+
+	// Rendering can remove a card under a stationary pointer. Keep that drop
+	// unavailable instead of treating the newly exposed space as a destination.
+	if (previous && !previous.isConnected
+		&& externalHover.x === event.clientX && externalHover.y === event.clientY
+		&& target?.dataset.dropFolder !== previous.dataset.dropFolder) { return null; }
+	return { target, x: event.clientX, y: event.clientY };
 }
 
 async function moveDroppedItem(drag, destination) {
@@ -78,34 +102,52 @@ function bindDirectoryDrop() {
 			const target = moveTargetFor(event.target);
 			event.preventDefault();
 			transfer.dropEffect = target ? "move" : "none";
-			zone.classList.remove("drag-over");
-			highlightMoveTarget(target);
-		} else if (directoryIsOpen() && Array.from(transfer.types).includes("Files")) {
+			zone.classList.remove("upload-current");
+			showUploadHint("");
+			highlightDropTarget(target);
+		} else if (Array.from(transfer.types).includes("Files")) {
 			event.preventDefault();
-			transfer.dropEffect = "copy";
-			zone.classList.add("drag-over");
+			const selection = externalDropSelection(event);
+			transfer.dropEffect = selection ? "copy" : "none";
+			if (!selection) { clearDropHighlight(); return; }
+			externalHover = selection;
+			highlightDropTarget(selection.target);
+			zone.classList.toggle("upload-current", !selection.target);
+			showUploadHint(selection.target?.dataset.dropName ?? folderPath.at(-1)?.name ?? "My files");
 		}
 	};
 	zone.addEventListener("dragenter", hover);
 	zone.addEventListener("dragover", hover);
 	zone.addEventListener("dragleave", (event) => {
 		const next = event.relatedTarget;
-		if (!next || !zone.contains(next)) { clearDropHighlight(); }
-		else if (!highlightedTarget?.contains(next)) { highlightMoveTarget(null); }
+		if (!next || !zone.contains(next)) {
+			if (externalHover?.target?.isConnected !== false) { externalHover = null; }
+			clearDropHighlight();
+		} else if (!highlightedTarget?.contains(next)) {
+			highlightDropTarget(null);
+		}
 	});
 
 	zone.addEventListener("drop", (event) => {
 		event.preventDefault();
+		event.stopPropagation();
 		const transfer = event.dataTransfer;
+		if (!transfer || handledDrops.has(transfer)) { cancelDirectoryDrag(); return; }
+		handledDrops.add(transfer);
 		if (internalDrag(transfer)) {
 			const target = moveTargetFor(event.target);
 			const drag = draggedItem;
 			cancelDirectoryDrag();
-			if (target) { void moveDroppedItem(drag, target.dataset.moveTarget || null); }
+			if (target) { void moveDroppedItem(drag, target.dataset.dropFolder || null); }
 			return;
 		}
+		const files = Array.from(transfer.files);
+		const selection = files.length ? externalDropSelection(event) : null;
+		const destination = selection && uploadDestination(selection.target);
 		cancelDirectoryDrag();
-		if (transfer?.files.length) { startUpload(Array.from(transfer.files), uploadDestination()); }
+		if (!files.length) { return; }
+		if (!destination) { showStatus("The destination folder is unavailable.", true); return; }
+		startUpload(files, destination);
 	});
 
 	// Prevent the browser from opening a local file dropped outside the catalog.
