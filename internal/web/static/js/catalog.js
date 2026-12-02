@@ -72,7 +72,7 @@ async function loadCatalogResults(request) {
 			const key = `${item.kind || "share"}:${item.id}`;
 			if (request.seen.has(key)) { continue; }
 			request.seen.add(key);
-			const row = catalogRow(request, item);
+			const row = catalogRow(request.view, item);
 			list.appendChild(row);
 			firstNew ||= row;
 		}
@@ -107,7 +107,7 @@ function catalogButton(label, className, action) {
 	return button;
 }
 
-function catalogRow(request, item) {
+function catalogRow(view, item) {
 	const row = document.createElement("li");
 	row.className = "catalog-row";
 	const detail = document.createElement("div");
@@ -121,11 +121,13 @@ function catalogRow(request, item) {
 	row.appendChild(detail);
 	detail.append(name, meta);
 
-	if (request.view === "search") {
-		const open = catalogButton(item.name, "catalog-row-name", (button) => openSearchResult(request, item, button));
+	if (view === "search") {
+		const path = `/${item.kind}s/${item.id}`;
+		const open = catalogButton(item.name, "catalog-row-name", (trigger) => navigateTo(path, { trigger }));
+		open.dataset.objectPath = path;
 		name.replaceWith(open);
 		meta.textContent = `${label} · ${item.path}`;
-	} else if (request.view === "trash") {
+	} else if (view === "trash") {
 		meta.textContent = `${label} · ${item.original_path} · Deleted ${new Date(item.deleted_at).toLocaleString()} · Retained until ${new Date(item.expires_at).toLocaleString()}`;
 		if (item.restorable) {
 			const restore = catalogButton("Restore", "btn btn-secondary", (trigger) =>
@@ -145,38 +147,17 @@ function catalogRow(request, item) {
 	return row;
 }
 
-async function openSearchResult(request, item, trigger) {
-	if (item.kind === "folder") {
-		folderPath = [...item.ancestors];
-		showCatalog("files");
-		openFolder(item);
-		return;
-	}
-	const attempt = Symbol();
-	request.opening = attempt;
-	try {
-		const result = await api(`/api/v1/files/${encodeURIComponent(item.id)}`, { signal: request.controller.signal });
-		if (!currentCatalog(request) || request.opening !== attempt) { return; }
-		if (!result.ok) { throw new Error(errorMessage(result.data)); }
-		await openPreview(result.data, trigger);
-	} catch (error) {
-		if (currentCatalog(request) && request.opening === attempt) {
-			showStatus(`Could not open file. ${errorMessage(error)}`, true);
-		}
-	}
-}
-
 function bindBeta5Catalog() {
 	const input = document.getElementById("global-search");
 	const search = (debounce) => {
 		const term = input.value.trim();
-		showCatalog(term ? "search" : "files", term, debounce);
+		showRouteSearch(term, debounce);
 	};
 	input.addEventListener("input", () => search(true));
 	input.addEventListener("keydown", (event) => {
 		if (event.key === "Escape" && catalog?.view === "search") {
 			event.preventDefault();
-			showCatalog("files");
+			showRouteSearch("");
 		}
 	});
 	document.getElementById("search-form").addEventListener("submit", (event) => {
@@ -188,9 +169,7 @@ function bindBeta5Catalog() {
 		button.addEventListener("click", () => {
 			closeSidebar();
 			const view = button.dataset.catalogView;
-			showCatalog(view);
-			if (view === "files") { void loadFolder(currentFolderId); }
-			document.getElementById(view === "files" ? "directory-heading" : "catalog-heading").focus();
+			void navigateTo(`/${view}`);
 		});
 	}
 }

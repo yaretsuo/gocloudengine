@@ -32,7 +32,7 @@ window.addEventListener("storage", (event) => {
 	if (event.key !== "gce.session.epoch") { return; }
 	const current = session.read();
 	if (observedEpoch && current?.epoch !== observedEpoch) {
-        cancelTransfers(); closePreview(); location.href = "/login";
+        redirectToLogin(false);
     }
 });
 
@@ -152,8 +152,30 @@ function closeSidebar() { setSidebarOpen(false); }
 /* ---------------- authenticated requests ---------------- */
 
 const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"]);
-function redirectToLogin() {
-	if (window.location.pathname !== "/login") { window.location.href = "/login"; }
+const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function parseFileRoute(path) {
+	if (path === "/" || path === "/files") { return { path: "/files", view: "files" }; }
+	if (path === "/trash" || path === "/shares") { return { path, view: path.slice(1) }; }
+	const match = objectRoute.exec(path);
+	if (!match || (match[1] !== "files" && match[1] !== "folders")) { return null; }
+	const id = match[2].toLowerCase();
+	return { path: `/${match[1]}/${id}`, view: match[1] === "files" ? "file" : "folder", id };
+}
+
+function loginReturnPath(path) {
+	if (path === "/settings/2fa") { return path; }
+	return parseFileRoute(path)?.path ?? "/files";
+}
+
+function redirectToLogin(preserve = true) {
+	if (location.pathname === "/login") { return; }
+	cancelTransfers();
+	closePreview();
+	const app = document.getElementById("app");
+	if (app) { app.hidden = true; }
+	const target = preserve ? loginReturnPath(location.pathname) : "/files";
+	location.replace(target === "/files" ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
 }
 
 function abortError() { return new DOMException("Operation cancelled", "AbortError"); }
@@ -285,7 +307,7 @@ async function handleLogin(e) {
 		errorEl.textContent = "Sign in could not complete. Please try again."; errorEl.hidden = false; return;
 	}
 	if (res.ok) {
-		location.href = "/";
+		location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
 		return;
 	}
 
@@ -497,15 +519,12 @@ function loadFolder(folderId) {
 }
 
 function openFolder(folder) {
-	folderPath.push({ id: folder.id, name: folder.name });
-	loadFolder(folder.id);
-	document.getElementById("directory-heading")?.focus();
+	void navigateTo(`/folders/${folder.id}`);
 }
 
 function goToCrumb(index) {
-	folderPath = folderPath.slice(0, index);
-	loadFolder(folderPath.at(-1)?.id ?? null);
-	document.getElementById("directory-heading")?.focus();
+	const folder = folderPath[index - 1];
+	void navigateTo(folder ? `/folders/${folder.id}` : "/files");
 }
 
 function renderBreadcrumbs() {
@@ -615,7 +634,7 @@ function renderFiles(items) {
 				<span class="file-icon ${visual.cls}"><i data-lucide="${visual.icon}"></i></span>
 			</div>
 			<div class="file-card-body">
-				${previewable ? '<button class="file-name card-open" type="button"></button>' : '<p class="file-name"></p>'}
+				<button class="file-name card-open" type="button"></button>
 				<p class="file-meta">
 					<span>${visual.label}</span><span class="dot"></span><span>${formatSize(f.size)}</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span>
 				</p>
@@ -626,8 +645,8 @@ function renderFiles(items) {
 
 		if (previewable) {
 			name.setAttribute("aria-label", `Preview ${f.name}`);
-			name.addEventListener("click", () => openPreview(f, name));
 		}
+		name.addEventListener("click", () => navigateTo(`/files/${f.id}`, { trigger: name }));
 		addItemMenu(card, f, "file");
 		cards.appendChild(card);
 	}
@@ -1107,7 +1126,7 @@ function bindPreview() {
 	if (!modal) { return; }
 
 	const closeBtn = document.getElementById("preview-close");
-	if (closeBtn) { closeBtn.addEventListener("click", closePreview); }
+	if (closeBtn) { closeBtn.addEventListener("click", dismissPreview); }
 
 	const downloadBtn = document.getElementById("preview-download");
 	if (downloadBtn) {
@@ -1132,7 +1151,7 @@ function bindPreview() {
 	const zoomIn = document.getElementById("pdf-zoom-in");
 	if (zoomIn) { zoomIn.addEventListener("click", () => { void changePDFZoom(1.2); }); }
 
-	bindDialog(modal, closePreview);
+	bindDialog(modal, dismissPreview);
 }
 
 let profileRequest = 0;
@@ -1573,7 +1592,6 @@ async function submitItemAction(event) {
 			document.getElementById("catalog-heading").focus();
 			showCatalog(view);
 		}
-		if (mode === "restore") { void loadFolder(currentFolderId); }
 		showStatus(mode === "restore" ? "Item restored." : "Public link revoked.");
 		return;
 	}
@@ -1747,9 +1765,9 @@ function formatDate(value) {
 /* ---------------- index page wiring ---------------- */
 
 async function initIndex() {
-	if (!getToken()) { location.href = "/login"; return; }
+	if (!getToken()) { redirectToLogin(); return; }
 	document.getElementById("app").hidden = false;
-	await Promise.all([loadFolder(null), loadProfile()]);
+	await Promise.all([initNavigation(), loadProfile()]);
 }
 
 function bindIndex() {
@@ -1781,7 +1799,7 @@ function bindIndex() {
 	const sidebarBackdrop = document.getElementById("sidebar-backdrop");
 	const sidebar = document.getElementById("sidebar");
 
-	uploadBtn.addEventListener("click", () => { closeSidebar(); showCatalog("files"); fileInput.click(); });
+	uploadBtn.addEventListener("click", () => { closeSidebar(); showFolderForAction(); fileInput.click(); });
 	document.getElementById("file-list").addEventListener("click", (event) => {
 		if (event.target.closest("[data-open-upload]")) { fileInput.click(); }
 	});
@@ -1791,7 +1809,7 @@ function bindIndex() {
 			// Reset the field immediately so selecting the same file again
 			// still fires a `change` event.
 			fileInput.value = "";
-			if (!files.length) { return; }
+			if (!files.length || uploadBtn.disabled) { return; }
 			try {
 				await uploadFiles(files);
 			} catch (err) {
@@ -1809,7 +1827,7 @@ function bindIndex() {
 		};
 		newFolderBtn.addEventListener("click", () => {
 			closeSidebar();
-			showCatalog("files");
+			showFolderForAction();
 			newFolderForm.hidden = false;
 			newFolderName.focus();
 			refreshIcons();
@@ -1831,8 +1849,11 @@ function bindIndex() {
 	}
 
 	signOutBtn.addEventListener("click", async () => {
-		cancelTransfers(); closePreview(); await session.logout();
-		location.href = "/login";
+		cancelTransfers();
+		closePreview();
+		document.getElementById("app").hidden = true;
+		await session.logout();
+		redirectToLogin(false);
 	});
 
 	desktopLayout = window.matchMedia("(min-width: 1024px)");
@@ -1923,7 +1944,7 @@ async function handleDisableOTP() {
 		password: document.getElementById("password").value,
 		totp_code: document.getElementById("current-totp").value.trim(),
 	}) });
-	if (res.ok) { cancelTransfers(); closePreview(); await session.logout(); location.href = "/login"; return; }
+	if (res.ok) { cancelTransfers(); closePreview(); await session.logout(); redirectToLogin(false); return; }
 	errorEl.textContent = errorMessage(res.data); errorEl.hidden = false;
 }
 
@@ -1948,7 +1969,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
-		if (!getToken()) { location.href = "/login"; return; }
+		if (!getToken()) { redirectToLogin(); return; }
 		setupForm.addEventListener("submit", handleSetup);
 		const confirmForm = document.getElementById("setup-confirm");
 		if (confirmForm) { confirmForm.addEventListener("submit", handleSetupConfirm); }

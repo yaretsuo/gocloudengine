@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"mime"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -101,26 +103,64 @@ func (h *Handler) Revoke(w http.ResponseWriter, r *http.Request) {
 
 // PublicDownload is unauthenticated: the token is the only capability. Expiry is
 // enforced by the service/repository before any bytes are opened.
-func (h *Handler) PublicDownload(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
-	download, err := h.svc.Open(ctx, chi.URLParam(r, "token"))
-	cancel()
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	defer download.Body.Close()
+func (h *Handler) PublicDownload(unavailable http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+		download, err := h.svc.Open(ctx, chi.URLParam(r, "token"))
+		cancel()
+		if err != nil {
+			if apperr.IsNotFound(err) {
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Add("Vary", "Accept")
+				if acceptsSharePage(r) {
+					unavailable(w, r)
+					return
+				}
+			}
+			httpx.WriteError(w, r, err)
+			return
+		}
+		defer download.Body.Close()
 
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": download.File.Name})
-	if disposition == "" {
-		disposition = "attachment"
-	}
-	w.Header().Set("Content-Type", download.File.MIME)
-	w.Header().Set("Content-Disposition", disposition)
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("X-Content-SHA256", hex.EncodeToString(download.File.SHA256))
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": download.File.Name})
+		if disposition == "" {
+			disposition = "attachment"
+		}
+		w.Header().Set("Content-Type", download.File.MIME)
+		w.Header().Set("Content-Disposition", disposition)
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-SHA256", hex.EncodeToString(download.File.SHA256))
 
-	httpx.ServeDownload(w, r, download.File.Name, download.File.CreatedAt, download.Body)
+		httpx.ServeDownload(w, r, download.File.Name, download.File.CreatedAt, download.Body)
+	}
+}
+
+// Require an explicit HTML preference. Script clients with a wildcard or an
+// equally preferred JSON type continue to receive the error envelope.
+func acceptsSharePage(r *http.Request) bool {
+	var html, json float64
+	for _, header := range r.Header.Values("Accept") {
+		for _, value := range strings.Split(header, ",") {
+			kind, params, err := mime.ParseMediaType(value)
+			if err != nil {
+				continue
+			}
+			q := 1.0
+			if raw, ok := params["q"]; ok {
+				q, err = strconv.ParseFloat(raw, 64)
+				if err != nil || !(q >= 0 && q <= 1) {
+					continue
+				}
+			}
+			switch kind {
+			case "text/html":
+				html = max(html, q)
+			case "application/json":
+				json = max(json, q)
+			}
+		}
+	}
+	return html > json
 }
 
 // List exposes active public-link metadata to the owning account.

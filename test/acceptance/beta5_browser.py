@@ -135,6 +135,7 @@ class Beta5(BackendFixture):
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         page.locator("#folder-list").get_by_role("button", name="Parent", exact=True).press("Enter")
         page.locator("#folder-list").get_by_role("button", name="Nested", exact=True).press("Enter")
+        expect(page.locator("#directory-heading")).to_have_text("Nested")
         page.locator("#file-input").set_input_files(small_file("document.txt"))
         expect(page.locator("#file-count")).to_have_text("1")
         self.action("document.txt", "Share")

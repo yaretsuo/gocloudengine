@@ -76,14 +76,19 @@ func NewRouter(d Deps) http.Handler {
 	// Server-rendered web UI. The main page itself is public; the client checks
 	// the token in localStorage and redirects to /login when absent. All data
 	// API calls under /api/v1 remain behind RequireAuth.
-	r.Get("/", d.WebHandler.Index)
+	// Enumerate shell routes so API and capability errors retain their contracts.
+	const objectID = "{id:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}}"
+	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares"} {
+		r.Get(path, d.WebHandler.Index)
+	}
 	r.Get("/login", d.WebHandler.Login)
 	r.Get("/settings/2fa", d.WebHandler.Setup)
 	r.Mount("/static", http.FileServer(http.FS(web.StaticFS)))
 
 	// Public share links: the opaque token is the capability, no auth header.
-	r.Get("/s/{token}", d.SharesHandler.PublicDownload)
-	r.Head("/s/{token}", d.SharesHandler.PublicDownload)
+	publicDownload := d.SharesHandler.PublicDownload(d.WebHandler.ShareUnavailable)
+	r.Get("/s/{token}", publicDownload)
+	r.Head("/s/{token}", publicDownload)
 	native := downloads.NewHandler(d.Issuer, d.FilesHandler)
 	r.Get("/dl/{id}/{ticket}", native.Redeem)
 	r.Head("/dl/{id}/{ticket}", native.Redeem)
@@ -128,6 +133,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Post("/folders", d.FilesHandler.CreateFolder)
 			r.Get("/folders", d.FilesHandler.ListFolders)
 			r.Get("/folders/{id}", d.FilesHandler.GetFolder)
+			r.Get("/folders/{id}/path", d.FilesHandler.FolderPath)
 			r.Patch("/folders/{id}", d.FilesHandler.UpdateFolder)
 			r.Delete("/folders/{id}", d.FilesHandler.DeleteFolder)
 		})

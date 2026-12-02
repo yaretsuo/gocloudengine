@@ -244,3 +244,35 @@ func TestBeta5TrashRestoreAndPublicLinks(t *testing.T) {
 		require.NotEqual(t, last.Items[0]["id"], share["id"])
 	}
 }
+
+func TestBeta5FolderBreadcrumbResolvesOwnerPath(t *testing.T) {
+	s := newRecoveryFixture(t)
+	h := newDBHarness(t, s.db, s.blobs, nil, false)
+	_, token := h.userToken(t, 1<<20)
+	_, other := h.userToken(t, 1<<20)
+	parent := h.createFolder(t, token, "Parent", "")
+	child := h.createFolder(t, token, "Child", parent.ID.String())
+	leaf := h.createFolder(t, token, "Leaf", child.ID.String())
+	call := func(method, path, auth string, value any, expect int) []byte {
+		t.Helper()
+		status, body := h.json(t, method, path, auth, value)
+		require.Equal(t, expect, status, string(body))
+		return body
+	}
+	path := "/api/v1/folders/" + leaf.ID.String() + "/path"
+	call("GET", path, "", nil, 401)
+	call("GET", path, other, nil, 404)
+	crumbs := decodeJSON[[]files.FolderCrumb](t, call("GET", path, token, nil, 200))
+	require.Equal(t, []files.FolderCrumb{
+		{ID: parent.ID, Name: "Parent"}, {ID: child.ID, Name: "Child"}, {ID: leaf.ID, Name: "Leaf"},
+	}, crumbs)
+	destination := h.createFolder(t, token, "Destination", "")
+	call("PATCH", "/api/v1/folders/"+child.ID.String(), token,
+		map[string]string{"parent_id": destination.ID.String(), "name": "Moved"}, 200)
+	crumbs = decodeJSON[[]files.FolderCrumb](t, call("GET", path, token, nil, 200))
+	require.Equal(t, []files.FolderCrumb{
+		{ID: destination.ID, Name: "Destination"}, {ID: child.ID, Name: "Moved"}, {ID: leaf.ID, Name: "Leaf"},
+	}, crumbs)
+	call("DELETE", "/api/v1/folders/"+destination.ID.String(), token, nil, 204)
+	call("GET", path, token, nil, 404)
+}

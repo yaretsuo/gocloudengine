@@ -21,9 +21,10 @@ var templatesFS embed.FS
 var StaticFS embed.FS
 
 var (
-	loginTmpl = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
-	setupTmpl = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
-	indexTmpl = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
+	loginTmpl            = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
+	setupTmpl            = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
+	indexTmpl            = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
+	shareUnavailableTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-unavailable.html"))
 )
 
 // Handler serves the HTML pages of the web UI and the embedded static assets.
@@ -71,4 +72,16 @@ func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 
 type loginData struct {
 	Email string
+}
+
+// ShareUnavailable is the same page for unknown, expired and revoked links.
+func (h *Handler) ShareUnavailable(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if err := shareUnavailableTmpl.Execute(w, nil); err != nil {
+		httpx.LoggerFrom(r.Context()).Error("write unavailable link page", "error", err)
+	}
 }

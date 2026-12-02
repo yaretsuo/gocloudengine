@@ -17,7 +17,7 @@
 
 			<aside id="sidebar" class="sidebar" aria-label="File manager menu">
 				<div class="flex items-center justify-between px-5 py-5">
-					<a href="/" class="flex items-center gap-2.5" aria-label="GoCloudEngine home">
+					<a id="files-home" href="/files" class="flex items-center gap-2.5" aria-label="GoCloudEngine home">
 						<span class="logo-mark"><i data-lucide="cloud"></i></span>
 						<span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
 							GoCloud<span class="text-blue-600 dark:text-blue-400">Engine</span>
@@ -122,6 +122,11 @@
 							<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
 						</section>
 
+						<section id="route-panel" class="route-panel" hidden>
+							<p id="route-message" role="status" tabindex="-1"></p>
+							<button id="route-retry" class="btn btn-secondary" type="button" hidden>Retry</button>
+							<button id="route-home" class="btn btn-secondary" type="button" hidden>Back to files</button>
+						</section>
 						<section id="catalog-panel" class="catalog-panel" aria-labelledby="catalog-heading" hidden>
 							<h1 id="catalog-heading" class="page-title" tabindex="-1"></h1>
 							<p id="trash-quota" class="share-hint" hidden>Deleted files count toward storage until permanent cleanup releases their space.</p>
@@ -341,5 +346,6 @@
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
 	<script src="/static/js/catalog.js"></script>
+	<script src="/static/js/navigation.js"></script>
 </body>
 </html>

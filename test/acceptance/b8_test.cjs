@@ -9,7 +9,7 @@ function ui(){
     let value={epoch:"one",access:"private-access",refresh:"private-refresh"};
     const clicks=[],events=new Map(),status={textContent:"",hidden:true,classList:{toggle(){}}};
     const session={read:()=>value,refresh:async()=>{value={...value,access:"new-access"};return value;}};
-    const location={origin:"http://b8.test",pathname:"/"};
+    const location={origin:"http://b8.test",pathname:"/",replace(path){this.pathname=path;}};
     class BrowserRequest extends Request{
         constructor(input,options){super(typeof input==='string'?new URL(input,location.origin):input,options);}
         clone(){throw new Error("eager Request.clone forbidden");}

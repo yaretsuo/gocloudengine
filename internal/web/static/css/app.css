@@ -1086,3 +1086,14 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 .catalog-row-name:is(button):hover { text-decoration: underline; }
 .catalog-row-meta { margin-top: 4px; color: var(--muted); font-size: .875rem; }
 .preview-details { padding: 16px; color: white; }
+
+.unavailable-page {
+	display: grid;
+	min-height: 100vh;
+	place-items: center;
+	padding: 24px;
+	text-align: center;
+}
+.unavailable-page h1 { font-size: 1.375rem; font-weight: 600; }
+.route-panel { padding-block: 20px; }
+.route-panel .btn { margin-top: 12px; }

@@ -33,6 +33,7 @@ type Repository interface {
 
 	CreateFolder(ctx context.Context, f Folder) (Folder, error)
 	FolderByID(ctx context.Context, ownerID, id uuid.UUID) (Folder, error)
+	FolderPath(ctx context.Context, ownerID, id uuid.UUID) ([]FolderCrumb, error)
 	ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID, after *FolderCursor, limit int) ([]Folder, error)
 	RenameFolder(ctx context.Context, ownerID, id uuid.UUID, name string) (Folder, error)
 	MoveFolder(ctx context.Context, ownerID, id uuid.UUID, parentID *uuid.UUID) (Folder, error)

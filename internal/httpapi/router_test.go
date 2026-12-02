@@ -71,3 +71,33 @@ func TestOTPEnrollmentRequiresAuthentication(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, rec.Code, path)
 	}
 }
+
+func TestClientRoutesRenderOnlyShell(t *testing.T) {
+	router := NewRouter(Deps{
+		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		WebHandler: web.NewHandler(),
+	})
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	for _, path := range []string{"/files", "/folders/" + id, "/files/" + id, "/trash", "/shares"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, path)
+		require.Contains(t, rec.Header().Get("Content-Type"), "text/html")
+		require.Contains(t, rec.Body.String(), "src=\"/static/js/navigation.js\"")
+		require.NotContains(t, rec.Body.String(), id)
+	}
+	for path, status := range map[string]int{
+		"/files/invalid":                  http.StatusNotFound,
+		"/files/" + id + "/extra":         http.StatusNotFound,
+		"/api/v1/files/" + id:             http.StatusUnauthorized,
+		"/api/v1/folders/" + id + "/path": http.StatusUnauthorized,
+		"/api/v1/unknown":                 http.StatusNotFound,
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code, path)
+		require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+	}
+}

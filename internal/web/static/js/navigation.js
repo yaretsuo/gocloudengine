@@ -1,0 +1,196 @@
+"use strict";
+
+let routeRead;
+let renderedEntry;
+let baseView = "files";
+let directFileParent;
+const searches = new Map();
+
+function newRouteEntry(path, from) {
+	const key = crypto.getRandomValues(new Uint32Array(2)).join(".");
+	return { key, path, from };
+}
+
+function navigateTo(path, { trigger, replace = false } = {}) {
+	const route = parseFileRoute(path);
+	if (!route) { return; }
+	const entry = history.state;
+	if (entry?.path === route.path && location.pathname === route.path) {
+		if (renderedEntry === entry.key) {
+			showRouteSearch("");
+			document.getElementById(catalog ? "catalog-heading" : "directory-heading").focus();
+		}
+		else if (route.view !== "file") { return renderRoute(); }
+		else if (!document.getElementById("preview-modal").open) { return renderRoute(trigger); }
+		return;
+	}
+	const from = route.view === "file" && !replace && renderedEntry === entry?.key ? entry.key : null;
+	const next = newRouteEntry(route.path, from);
+	if (replace) { history.replaceState(next, "", route.path); }
+	else { history.pushState(next, "", route.path); }
+	return renderRoute(trigger);
+}
+
+function showRouteSearch(term, debounce = false) {
+	const key = history.state?.key;
+	if (!key || key !== renderedEntry) { return; }
+	searches.delete(key);
+	if (term) {
+		searches.set(key, term);
+		if (searches.size > 32) { searches.delete(searches.keys().next().value); }
+	}
+	showCatalog(term ? "search" : baseView, term, debounce);
+}
+
+function showFolderForAction() {
+	if (baseView === "files") { showRouteSearch(""); }
+	else { void navigateTo("/files"); }
+}
+
+function dismissPreview() {
+	if (!document.getElementById("preview-modal").open) { return; }
+	closePreview();
+	const entry = history.state;
+	if (entry?.from) { history.back(); }
+	else { void navigateTo(directFileParent ? `/folders/${directFileParent}` : "/files", { replace: true }); }
+}
+
+function setRoutePanel(message, { failed = false, retry = false } = {}) {
+	const panel = document.getElementById("route-panel");
+	panel.hidden = !message;
+	const text = document.getElementById("route-message");
+	text.textContent = message;
+	document.getElementById("route-home").hidden = !failed;
+	document.getElementById("route-retry").hidden = !retry;
+	if (failed) { text.focus(); }
+}
+
+function resetRouteView() {
+	renderedEntry = null;
+	directFileParent = null;
+	showCatalog("files");
+	for (const kind of ["file", "folder"]) {
+		listings[kind]?.controller.abort();
+		delete listings[kind];
+		document.getElementById(`${kind}-list`).replaceChildren();
+	}
+	currentFolderId = null;
+	folderPath = [];
+	document.getElementById("file-browser").hidden = true;
+	document.getElementById("new-folder-form").hidden = true;
+	setRouteControls(false);
+}
+
+function setRouteControls(enabled) {
+	for (const id of ["global-search", "new-folder", "upload"]) {
+		document.getElementById(id).disabled = !enabled;
+	}
+}
+
+async function routeMetadata(path, read) {
+	const res = await api(path, { signal: read.controller.signal });
+	if (!res.ok) {
+		const err = new Error("Could not read item metadata");
+		err.status = res.status;
+		throw err;
+	}
+	return res.data;
+}
+
+function routeIsCurrent(read) {
+	return read === routeRead && !read.controller.signal.aborted && getToken() && session.read()?.epoch === read.epoch;
+}
+
+async function renderRoute(trigger, focus = true) {
+	routeRead?.controller.abort();
+	if (!getToken()) { redirectToLogin(); return; }
+	const read = { controller: new AbortController(), epoch: session.read()?.epoch };
+	routeRead = read;
+	const route = parseFileRoute(location.pathname);
+	const entry = history.state;
+	closeItemMenu();
+	closeItemDialog();
+	closeShareModal();
+	closePreview();
+
+	// The catalog under a preview remains current. Back can restore focus and
+	// pagination without fetching the same catalog again.
+	if (entry?.key && entry.key === renderedEntry) { return; }
+	const overlay = route?.view === "file" && entry?.from && entry.from === renderedEntry;
+	if (!overlay) {
+		resetRouteView();
+		setRoutePanel("Loading…");
+	}
+	try {
+		const file = route.view === "file" ? await routeMetadata(`/api/v1/files/${route.id}`, read) : null;
+		if (!routeIsCurrent(read)) { return; }
+		if (!overlay) {
+			const folder = file ? file.folder_id : route.view === "folder" ? route.id : null;
+			const crumbs = folder ? await routeMetadata(`/api/v1/folders/${folder}/path`, read) : [];
+			if (!routeIsCurrent(read)) { return; }
+
+			baseView = route.view === "trash" || route.view === "shares" ? route.view : "files";
+			directFileParent = file ? folder : null;
+			renderedEntry = file ? null : entry?.key;
+			const query = searches.get(renderedEntry) ?? "";
+			setRoutePanel("");
+			setRouteControls(true);
+			showCatalog(query ? "search" : baseView, query);
+			document.getElementById("global-search").value = query;
+
+			if (baseView === "files") {
+				folderPath = crumbs;
+				void loadFolder(folder);
+			}
+			if (focus && !file) {
+				document.getElementById(catalog ? "catalog-heading" : "directory-heading").focus();
+			}
+		}
+		if (file) {
+			const path = CSS.escape(route.path);
+			const control = trigger || document.querySelector(
+				`[data-object-path="${path}"], #file-list [data-id="${route.id}"] .card-open`
+			);
+			await openPreview(file, control);
+		}
+	} catch (error) {
+		if (!routeIsCurrent(read)) { return; }
+		resetRouteView();
+		const item = route?.view === "file" ? "file" : "folder";
+		const missing = error.status === 404;
+		setRoutePanel(missing ? `This ${item} is unavailable.` : `Could not open this ${item}.`, { failed: true, retry: !missing });
+	}
+}
+
+function initNavigation() {
+	const path = parseFileRoute(location.pathname)?.path ?? "/files";
+	const entry = history.state?.path === path && history.state?.key ? history.state : newRouteEntry(path, null);
+	history.replaceState(entry, "", path);
+	window.addEventListener("popstate", () => { void renderRoute(); });
+	window.addEventListener("pageshow", (event) => {
+		if (!event.persisted) { return; }
+		const current = session.read();
+		if (!current?.access) { redirectToLogin(); return; }
+		if (current.epoch !== observedEpoch) {
+			document.getElementById("app").hidden = true;
+			routeRead?.controller.abort();
+			cancelTransfers();
+			// A restored document can receive queued events from the preceding
+			// sign-in. Boot with the current credentials at this same URL.
+			observedEpoch = current.epoch;
+			location.reload();
+			return;
+		}
+		renderedEntry = null;
+		void renderRoute(null, false);
+	});
+	document.getElementById("route-home").addEventListener("click", () => navigateTo("/files", { replace: true }));
+	document.getElementById("route-retry").addEventListener("click", () => renderRoute());
+	document.getElementById("files-home").addEventListener("click", (event) => {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) { return; }
+		event.preventDefault();
+		closeSidebar();
+		void navigateTo("/files");
+	});
+	return renderRoute(null, false);
+}

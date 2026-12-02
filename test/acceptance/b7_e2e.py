@@ -205,7 +205,7 @@ class BackendFixture(unittest.TestCase):
             expect(page.locator("#totp-group")).to_be_visible()
             page.locator("#totp").fill(code)
         page.locator("#login-submit").click()
-        page.wait_for_url((origin or self.url)+"/")
+        page.wait_for_url((origin or self.url)+"/files")
         expect(page.locator("#folder-count")).to_have_text("200" if self.paginated else "0")
 
     paginated = False
