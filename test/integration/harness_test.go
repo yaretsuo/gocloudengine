@@ -13,12 +13,16 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/yaretsuo/gocloudengine/internal/auth"
@@ -61,11 +65,16 @@ func runIntegrationTests(m *testing.M) int {
 	if image == "" {
 		image = "postgres:17-alpine"
 	}
-	container, err := postgres.Run(ctx, image,
+	pg, err := postgres.Run(ctx, image,
 		postgres.WithDatabase("gocloud_integration"),
 		postgres.WithUsername("gocloud"),
 		postgres.WithPassword("gocloud"),
 		postgres.BasicWaitStrategies(),
+		testcontainers.WithHostConfigModifier(func(cfg *container.HostConfig) {
+			cfg.PortBindings = network.PortMap{
+				network.MustParsePort("5432/tcp"): {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "0"}},
+			}
+		}),
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "integration tests need a working Docker daemon: %v\n", err)
@@ -74,18 +83,18 @@ func runIntegrationTests(m *testing.M) int {
 	defer func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stopCancel()
-		if err := container.Terminate(stopCtx); err != nil {
+		if err := pg.Terminate(stopCtx); err != nil {
 			fmt.Fprintf(os.Stderr, "terminate postgres container: %v\n", err)
 		}
 	}()
 
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	dsn, err := pg.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "postgres connection string: %v\n", err)
 		return 1
 	}
 	testDSN = dsn
-	testContainer = container
+	testContainer = pg
 
 	testDB, err = database.Open(ctx, dsn)
 	if err != nil {

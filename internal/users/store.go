@@ -15,6 +15,7 @@ import (
 
 type Store interface {
 	Create(ctx context.Context, email, passwordHash string, quotaBytes int64) (User, error)
+	ResetPassword(ctx context.Context, email, passwordHash string) error
 	ByEmail(ctx context.Context, email string) (User, error)
 	ByID(ctx context.Context, id uuid.UUID) (User, error)
 	Profile(ctx context.Context, id uuid.UUID) (Profile, error)
@@ -149,4 +150,20 @@ func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 	u.OTPSecret = otpSecret.String
 	u.OTPSecretPending = otpPending.String
 	return u, nil
+}
+
+// ResetPassword takes the user row lock as part of UPDATE. The existing
+// security-change trigger advances the session version and revokes refresh
+// tokens atomically, retaining both the active TOTP secret and replay state.
+func (s *PostgresStore) ResetPassword(ctx context.Context, email, passwordHash string) error {
+	var id uuid.UUID
+	err := s.db.QueryRowContext(ctx, `UPDATE users SET password_hash=$2 WHERE email=$1 RETURNING id`, email, passwordHash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperr.NotFound("user not found")
+	}
+	if err != nil {
+		// Do not propagate database error detail that could include a hash.
+		return errors.New("password reset could not be confirmed")
+	}
+	return nil
 }

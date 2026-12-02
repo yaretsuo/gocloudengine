@@ -111,6 +111,9 @@ func NewRouter(d Deps) http.Handler {
 
 			r.Post("/files", d.FilesHandler.Upload)
 			r.Get("/files", d.FilesHandler.List)
+			r.Get("/search", d.FilesHandler.Search)
+			r.Get("/trash", d.FilesHandler.Trash)
+			r.Post("/trash/{kind}/{id}/restore", d.FilesHandler.Restore)
 			r.Get("/files/{id}", d.FilesHandler.Get)
 			r.Get("/files/{id}/content", d.FilesHandler.Download)
 			r.Head("/files/{id}/content", d.FilesHandler.Download)
@@ -119,6 +122,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Delete("/files/{id}", d.FilesHandler.Delete)
 
 			r.Post("/files/{id}/shares", d.SharesHandler.Create)
+			r.Get("/shares", d.SharesHandler.List)
 			r.Delete("/shares/{id}", d.SharesHandler.Revoke)
 
 			r.Post("/folders", d.FilesHandler.CreateFolder)

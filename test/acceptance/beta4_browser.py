@@ -301,7 +301,7 @@ class Beta4(BackendFixture):
         page = self.page
         expect(page.locator("#sidebar-toggle")).to_be_hidden()
         expect(page.locator("#sidebar-close")).to_be_hidden()
-        expect(page.get_by_role("searchbox")).to_have_count(0)
+        expect(page.get_by_role("searchbox")).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         toggle = page.locator("#sidebar-toggle")
@@ -343,6 +343,7 @@ class Beta4(BackendFixture):
         page.keyboard.press("ArrowDown")
         expect(page.get_by_role("menuitem", name="Share", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
+        page.get_by_role("button", name="Create link", exact=True).press("Enter")
         link = page.get_by_role("textbox", name="Public link")
         expect(link).to_be_focused()
         public = page.request.get(link.input_value(), headers={"Range": "bytes=0-7"})

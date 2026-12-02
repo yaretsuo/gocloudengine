@@ -1059,3 +1059,30 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 		transition-duration: 0.001ms !important;
 	}
 }
+
+.catalog-search {
+	flex: 1;
+	max-width: 490px;
+	min-width: 0;
+}
+.catalog-search .input { min-width: 0; width: 100%; }
+.sidebar-link[aria-current="page"] { color: var(--text); background: var(--bg-soft); }
+.catalog-panel { min-width: 0; }
+.catalog-results {
+	list-style: none;
+	padding: 0;
+	margin: 16px 0;
+}
+.catalog-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 0;
+	border-bottom: 1px solid var(--border);
+}
+.catalog-row-detail { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.catalog-row-name { font-weight: 600; }
+.catalog-row-name:is(button) { text-align: left; }
+.catalog-row-name:is(button):hover { text-decoration: underline; }
+.catalog-row-meta { margin-top: 4px; color: var(--muted); font-size: .875rem; }
+.preview-details { padding: 16px; color: white; }

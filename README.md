@@ -2,9 +2,11 @@
 
 # ☁️ GoCloudEngine
 
-**A self-hosted, SaaS-style file storage platform written in Go.**
+**Lightweight. Smooth. Private.**
 
-Upload, organize and share files on your own infrastructure — with a polished web UI,
+A self-hosted file cloud written in Go.
+
+Upload, find, organize, restore and share files on your own infrastructure — with a polished web UI,
 TOTP two-factor authentication, streaming transfers and public share links.
 
 [![Go](https://img.shields.io/github/go-mod/go-version/yaretsuo/gocloudengine?logo=go&logoColor=white&label=Go&color=00ADD8)](https://go.dev)
@@ -36,15 +38,15 @@ TOTP two-factor authentication, streaming transfers and public share links.
 - 🛡️ **Two-factor authentication (TOTP)** — enroll from the UI, confirm a 6-digit code,
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
-  (7 days by default, 90 days max). Anyone with the link can download; no account needed.
+  (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
 - 📤 **Streaming uploads** — confirmed PostgreSQL admission precedes staging; atomic
   no-overwrite publication and journaled finalization preserve blobs on unknown COMMIT.
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
 - 🖼️ **Image and PDF preview** — click a file card to inspect it in a modal without downloading.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before bytes are committed.
-- 🗑️ **Soft delete + background janitor** — deleted files are retained for a configurable
-  window, then hard-deleted together with their blobs; read-only `fsck` audits consistency.
+- 🔎 **Global search** — find active files and folders by name across the account. Results include paths and open the matching object.
+- 🗑️ **Trash and restore** — recover files and folder trees during the configurable retention period. Deleted files count toward quota until the janitor purges them.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
@@ -72,7 +74,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration/activation; seamless mixed-version rollout is not supported.
+and maintenance binaries before migration and activation. Beta 5 requires clean schema 13 on the primary and installs `pg_trgm` in `public`. See [the upgrade notes](docs/BETA5_IMPLEMENTATION.md).
 
 ### 2. Start the stack
 
@@ -127,6 +129,19 @@ make build          # produces bin/app
 `make build` stamps the version from `git describe --tags`. The Docker image is
 multi-stage (exact Go 1.27.4 → distroless Debian 12 nonroot, both pinned by digest) and runs as UID/GID 65532.
 </details>
+
+### Reset a user's password
+
+An operator can reset a password by email. The command reads the new password from stdin, revokes existing sessions and keeps the active TOTP setup.
+
+```bash
+read -r -s -p 'New password: ' gce_new_password
+printf '\n'
+printf '%s\n' "$gce_new_password" | docker compose exec -T app /app user reset-password --email you@example.com --password-stdin
+unset gce_new_password
+```
+
+With a local binary, use `app user reset-password --email you@example.com --password-stdin` and the operator's database configuration.
 
 ### Configuration
 
@@ -218,7 +233,7 @@ make check                  # gofmt, mod verify/tidy, version/action pins
 make lint                   # pinned golangci-lint, explicit B6 baseline; full report retained
 make test-integration POSTGRES=16  # real isolated PostgreSQL, integration tags, cmd/app too
 make test-integration POSTGRES=17
-make test-critical          # 12 barrier-based SQL regressions, each repeated 3 times
+make test-critical          # 13 barrier-based SQL regressions, each repeated 3 times
 make fuzz                  # five bounded fuzz targets, 3 seconds each
 ```
 
@@ -231,10 +246,12 @@ Browser tests (Linux amd64, Python 3.12 or 3.14):
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes --only-binary=:all: -r test/acceptance/requirements.lock
-.venv/bin/python -m playwright install chromium
-# On Ubuntu, install OS libraries with: .venv/bin/python -m playwright install-deps chromium
+.venv/bin/python -m playwright install chromium firefox
+# On Ubuntu, install OS libraries with: .venv/bin/python -m playwright install-deps chromium firefox
 export CHROMIUM_PATH="$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
 make test-browser PYTHON=.venv/bin/python
+GCE_BETA4_BROWSER=firefox .venv/bin/python test/acceptance/beta4_browser.py
+GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_browser.py
 ```
 
 On Arch, `CHROMIUM_PATH=/usr/bin/chromium` uses system Chromium instead. B4/B5 tests use a
@@ -318,8 +335,7 @@ by age. Missing bytes cannot be reconstructed by fsck. See B2/B6 for recovery st
 Default upload maximum is 1 GiB; the supported configured bound is 1 TiB, with matching
 quota/staging/journal/free-space budgets and ingress/deadline settings. Process upload
 budgets do not imply distributed coordination. Folder pages max/default 1000, UI pages
-200; pages are live keyset scans, not a snapshot. Browser downloads/previews still collect
-a full Blob in memory (A18 is not part of B7). Local Put success means file and required
+200. Live keyset pages reflect current data. Browser-native downloads stream directly, PDF preview uses bounded Range reads, and image preview uses a bounded Blob. Local Put success means file and required
 directory entries were fsynced under the filesystem/hardware assumptions in
 [B6](docs/B6_IMPLEMENTATION.md); power-loss guarantees were not tested by cutting power.
 A successful CI alone is not a production-readiness claim.

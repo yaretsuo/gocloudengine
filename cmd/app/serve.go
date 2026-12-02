@@ -130,7 +130,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	if cfg.RefreshFamilyMaxAge > 0 {
 		authSvc = authSvc.WithFamilyLifetime(cfg.RefreshFamilyMaxAge)
 	}
-	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, cfg.MaxUploadBytes, log)
+	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, cfg.MaxUploadBytes, log).WithTrashRetention(cfg.TrashRetention)
 	if pipeline != nil {
 		fileSvc, err = fileSvc.WithUploader(pipeline)
 		if err != nil {

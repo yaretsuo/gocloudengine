@@ -9,7 +9,7 @@ Module: `github.com/yaretsuo/gocloudengine`
 - Multi-user storage with JWT auth, no public registration. Users are created via CLI.
 - PostgreSQL is the only metadata store; file bytes live on the local filesystem behind a
   `Storage` interface. Network storage needs explicit seek, lifetime, publication and maintenance contracts; S3 is not a drop-in adapter.
-- Server-side streaming uploads/downloads and Range support. The browser currently buffers downloads/previews into a Blob (A18 remains separate).
+- Server-side streaming uploads and downloads with Range support. Browser-native downloads stream directly. PDF preview uses bounded Range reads and image preview uses a bounded Blob.
 - Folder tree via `parent_id`, cycle-safe moves.
 - Per-user quota enforced before bytes are committed, with a transactional re-check.
 - Soft delete + background hard delete. Orphan reconciliation via `fsck` command.
@@ -142,12 +142,10 @@ foreign folder.
 
 ### 2.9 Soft delete, janitor, orphans
 
-- `DELETE /files/{id}` sets `deleted_at`; bytes stay on disk for `TRASH_RETENTION` (7d).
-- Janitor ticker (`JANITOR_INTERVAL`, 15m): hard-deletes expired soft-deleted files in
-  batches (`FOR UPDATE SKIP LOCKED`), deleting the object first and the row second; a failed
-  object delete leaves the row for the next run. Then removes empty soft-deleted folders
-  bottom-up, expired refresh-token families and expired share rows. Work is bounded and
-  failed victims do not starve later rows. Age-based temp deletion is disabled.
+- File deletion sets `deleted_at` and records its original path. Folder deletion marks the active subtree with its deleted root ID. The quota retains all file rows until physical cleanup finishes.
+- Restore acquires the owner row lock at READ COMMITTED and validates retention, purge state and destination. The same transaction restores the selected records and revokes their public links.
+- Janitor scans bounded keyset batches and rechecks victims under the owner lock. For files it commits a purge marker for the standalone file or the entire deletion batch before attempting durable unlink. It rechecks the marker and victim before unlinking, then removes the file row. An unlink or SQL failure leaves the marker in force.
+- Empty folders are removed bottom-up, atomically marking their batch root if one remains. Separate bounded cleanup handles expired refresh-token families and public links. See [Beta 5](BETA5_IMPLEMENTATION.md) for retention and upgrade behavior.
 - `app fsck` reports:
   - untracked objects with fresh file/journal reference checks (report only; `--delete-orphans` is rejected),
   - DB rows whose object is missing (`missing`),
@@ -392,14 +390,14 @@ Errors: `{"error":{"code":"not_found","message":"file not found"}}`.
 ```
 GET    /healthz                     liveness (no DB)
 GET    /readyz                      DB ping + storage root writable
-POST   /api/v1/auth/login           {email,password} -> tokens
+POST   /api/v1/auth/login           {email,password,totp_code?} -> tokens
 POST   /api/v1/auth/refresh         {refresh_token} -> rotated tokens
 POST   /api/v1/auth/logout          {refresh_token} -> 204 (idempotent)
 
 GET    /api/v1/me                   {id,email,quota_bytes,used_bytes}
 
 POST   /api/v1/folders              {name,parent_id?}
-GET    /api/v1/folders?parent_id=   list (array, cap 1000 -> 409 beyond)
+GET    /api/v1/folders?parent_id=&limit=&cursor=   keyset pagination
 PATCH  /api/v1/folders/{id}         {name?,parent_id?} (move + cycle check)
 DELETE /api/v1/folders/{id}         recursive soft delete
 
@@ -410,6 +408,11 @@ GET    /api/v1/files/{id}/content   Range-capable stream
 PATCH  /api/v1/files/{id}           {name?,folder_id?}
 DELETE /api/v1/files/{id}           soft delete
 
+GET    /api/v1/search?q=&limit=&cursor=  active file/folder name search
+GET    /api/v1/trash?limit=&cursor=      retained file/folder metadata
+POST   /api/v1/trash/{kind}/{id}/restore  {destination_id?} -> 204
+
+GET    /api/v1/shares?cursor=       active link metadata
 POST   /api/v1/files/{id}/shares    {expires_in_seconds?} -> {id,file_id,token,url,expires_at}
 DELETE /api/v1/shares/{id}          revoke
 
@@ -419,8 +422,12 @@ GET    /s/{token}                   public download (Range, expiry checked, no a
 Status codes: 200/201/204; 400 validation; 401 auth; 403 (not used for ownership — 404);
 404 not found or foreign; 409 cycle/duplicate name; 413 quota/payload; 500 internal.
 
-Keyset pagination: `ORDER BY created_at DESC, id DESC`, cursor is base64url of
-`<unix_micro>:<uuid>`, fetch `limit+1` to compute `next_cursor`. No offset scans.
+Search, Trash and Public links return `{items,next_cursor?}`. Pass the returned opaque cursor to request the next page. Search and Trash default to 50 items, with a maximum of 100. Public links return up to 50 items. Pages use live keyset reads.
+
+- Search accepts a case-insensitive literal substring of 1–255 characters and returns `id`, `kind` (`file` or `folder`), `name`, `path` and ordered `ancestors` (`id`, `name`). Paths with unusually deep ancestry use a `/…` prefix.
+- Trash returns `id`, `kind`, `name`, `original_path`, `deleted_at`, `expires_at` and `restorable`. Expiry is derived from the configured retention period. Tombstones may remain visible until cleanup.
+- Restore accepts an empty body or object for the original parent, `{"destination_id":null}` for root, or an active owned folder ID. It returns 409 `restore_destination_required` when the original parent is unavailable and 409 `conflict` for a duplicate folder name. Same-name files remain separate. Expired, purge-claimed or unrecoverable content returns 410. Unknown, active or foreign IDs and unavailable explicit destinations return 404.
+- Public links return `id`, `file_id`, `file_name`, `created_at` and `expires_at`. Only link creation returns the token and URL.
 
 ## 6. Security checklist
 

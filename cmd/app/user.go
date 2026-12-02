@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -15,8 +16,11 @@ import (
 )
 
 func runUser(args []string) error {
+	if len(args) != 0 && args[0] == "reset-password" {
+		return runResetPassword(args[1:])
+	}
 	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: app user create --email x --password y [--quota-bytes N]")
+		return errors.New("usage: app user <create|reset-password> --email x --password-stdin")
 	}
 
 	fs := newFlagSet("user create")
@@ -68,5 +72,54 @@ func runUser(args []string) error {
 		return err
 	}
 	fmt.Printf("created user %s <%s> quota=%d\n", user.ID, user.Email, user.QuotaBytes)
+	return nil
+}
+
+func runResetPassword(args []string) error {
+	const usage = "usage: app user reset-password --email x --password-stdin"
+	fs := flag.NewFlagSet("user reset-password", flag.ContinueOnError)
+	// Flag errors can quote supplied values. Emit only static usage.
+	fs.SetOutput(io.Discard)
+	email := fs.String("email", "", "user email")
+	fromStdin := fs.Bool("password-stdin", false, "read the new password from stdin")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Println(usage)
+			return err
+		}
+		return errors.New(usage)
+	}
+	if fs.NArg() != 0 || *email == "" || !*fromStdin {
+		return errors.New(usage)
+	}
+	const readLimit = 4096
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, readLimit))
+	if err != nil {
+		return errors.New("could not read password from stdin")
+	}
+	if len(raw) == readLimit {
+		return errors.New("password input is too long")
+	}
+	password := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	if strings.ContainsAny(password, "\r\n") {
+		return errors.New("provide a single password line")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("could not connect to the database")
+	}
+	defer func() { _ = db.Close() }()
+	svc := users.NewService(users.NewPostgresStore(db), cfg.DefaultQuota)
+	if err := svc.ResetPassword(ctx, *email, password); err != nil {
+		return err
+	}
+	fmt.Println("Password reset. Existing sessions were revoked.")
 	return nil
 }

@@ -29,13 +29,14 @@ const (
 )
 
 type Service struct {
-	uploader  UploadWriter
-	repo      Repository
-	tx        database.Transactor
-	storage   storage.Storage
-	maxUpload int64
-	now       func() time.Time
-	log       *slog.Logger
+	trashRetention time.Duration
+	uploader       UploadWriter
+	repo           Repository
+	tx             database.Transactor
+	storage        storage.Storage
+	maxUpload      int64
+	now            func() time.Time
+	log            *slog.Logger
 }
 
 func NewService(repo Repository, tx database.Transactor, store storage.Storage, maxUpload int64, log *slog.Logger) *Service {
@@ -43,12 +44,13 @@ func NewService(repo Repository, tx database.Transactor, store storage.Storage, 
 		log = slog.Default()
 	}
 	return &Service{
-		repo:      repo,
-		tx:        tx,
-		storage:   store,
-		maxUpload: maxUpload,
-		now:       time.Now,
-		log:       log,
+		trashRetention: defaultTrashRetention,
+		repo:           repo,
+		tx:             tx,
+		storage:        store,
+		maxUpload:      maxUpload,
+		now:            time.Now,
+		log:            log,
 	}
 }
 
@@ -183,19 +185,10 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 		}
 	}
 
-	txCtx, cancel := context.WithTimeout(ctx, txTimeout)
-	defer cancel()
-
 	var updated File
-	err := s.tx.WithTx(txCtx, func(ctx context.Context, q database.Querier) error {
-		repo := s.repo.WithTx(q)
+	err := s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
 		var err error
 		if upd.MoveFolder {
-			// Serialize changes to tree membership with folder create, move and
-			// deletion. Uploads lock the same owner row via LockUserQuota.
-			if err := repo.LockOwner(ctx, ownerID); err != nil {
-				return err
-			}
 			if upd.FolderID != nil {
 				owned, err := repo.FolderOwned(ctx, ownerID, *upd.FolderID)
 				if err != nil {
@@ -225,8 +218,10 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 }
 
 func (s *Service) Delete(ctx context.Context, ownerID, id uuid.UUID) error {
-	_, err := s.repo.SoftDeleteFile(ctx, ownerID, id, s.now())
-	return err
+	return s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
+		_, err := repo.SoftDeleteFile(ctx, ownerID, id, s.now())
+		return err
+	})
 }
 
 func DetectMIME(head []byte, name string) string {
@@ -240,4 +235,23 @@ func DetectMIME(head []byte, name string) string {
 		}
 	}
 	return contentType
+}
+
+// Mutations serialize on the same row as upload accounting and the janitor.
+// Read committed gives subsequent statements a fresh snapshot after locking.
+func (s *Service) withOwnerTx(ctx context.Context, owner uuid.UUID, work func(context.Context, Repository) error) error {
+	ctx, cancel := context.WithTimeout(ctx, txTimeout)
+	defer cancel()
+	return s.tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
+		if q != nil {
+			if _, err := q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`); err != nil {
+				return err
+			}
+		}
+		repo := s.repo.WithTx(q)
+		if err := repo.LockOwner(ctx, owner); err != nil {
+			return err
+		}
+		return work(ctx, repo)
+	})
 }

@@ -78,3 +78,19 @@ func ValidatePassword(password string) error {
 	}
 	return nil
 }
+
+// ResetPassword hashes a replacement password for the operator CLI.
+func (s *Service) ResetPassword(ctx context.Context, email, password string) error {
+	email, err := NormalizeEmail(email)
+	if err != nil {
+		return err
+	}
+	if err := ValidatePassword(password); err != nil {
+		return err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	return s.store.ResetPassword(ctx, email, hash)
+}

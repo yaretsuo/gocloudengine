@@ -134,9 +134,9 @@ func TestMigrationLockGoldenVectors(t *testing.T) {
 func TestMigrationHistoricalCatalog(t *testing.T) {
 	catalog, err := migrationCatalog(migrationsFS)
 	require.NoError(t, err)
-	require.Len(t, catalog, 12)
+	require.Len(t, catalog, 13)
 	hash := sha256.New()
-	for _, file := range catalog {
+	for _, file := range catalog[:12] {
 		_, err := fmt.Fprintf(hash, "%s\x00%s\x00%s\x00%s\x00", file.upName, file.up, file.downName, file.down)
 		require.NoError(t, err)
 	}

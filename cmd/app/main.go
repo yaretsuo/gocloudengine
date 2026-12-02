@@ -24,6 +24,7 @@ Usage:
   app serve [flags]                 start the HTTP server
   app migrate <up|down|reset|version>  manage database migrations
   app user create --email x --password-stdin [--quota-bytes N]
+  app user reset-password --email x --password-stdin
   app fsck [--batch N] [--samples N] [--metadata-only]  read-only audit
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics

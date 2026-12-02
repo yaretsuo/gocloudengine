@@ -40,7 +40,16 @@
 					<input id="file-input" type="file" multiple class="visually-hidden" tabindex="-1" aria-hidden="true">
 				</div>
 
-				<nav class="mt-7 flex-1 px-3" aria-label="Account">
+				<nav class="mt-7 flex-1 px-3" aria-label="File and account navigation">
+					<button type="button" class="sidebar-link" data-catalog-view="files" aria-current="page">
+						<i data-lucide="folder"></i><span>My files</span>
+					</button>
+					<button type="button" class="sidebar-link" data-catalog-view="trash">
+						<i data-lucide="trash-2"></i><span>Trash</span>
+					</button>
+					<button type="button" class="sidebar-link" data-catalog-view="shares">
+						<i data-lucide="link-2"></i><span>Public links</span>
+					</button>
 					<p class="sidebar-label">Account</p>
 					<a href="/settings/2fa" class="sidebar-link">
 						<i data-lucide="shield-check"></i>
@@ -71,6 +80,11 @@
 							<i data-lucide="menu"></i>
 						</button>
 
+						<form id="search-form" class="catalog-search" role="search">
+							<input id="global-search" class="input" type="search" aria-label="Search files and folders"
+								placeholder="Search files and folders" maxlength="255" autocomplete="off">
+						</form>
+
 						<div class="ml-auto flex items-center gap-1.5">
 							<button id="theme-toggle" type="button" class="icon-btn h-10 w-10" aria-label="Toggle theme" title="Switch to dark theme">
 								<i data-lucide="sun" class="theme-icon theme-icon-sun"></i>
@@ -97,19 +111,6 @@
 					</div>
 
 					<div class="content-wrap">
-						<nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
-
-						<h1 id="directory-heading" class="page-title mt-2" tabindex="-1">My files</h1>
-
-						<form id="new-folder-form" class="new-folder-form" hidden>
-							<div class="new-folder-form-inner">
-								<i data-lucide="folder-plus" aria-hidden="true"></i>
-								<input id="new-folder-name" class="input" type="text" name="name" placeholder="Folder name" aria-label="Folder name" autocomplete="off" required>
-								<button class="btn btn-primary" type="submit">Create</button>
-								<button id="new-folder-cancel" class="btn btn-secondary" type="button">Cancel</button>
-							</div>
-						</form>
-
 						<section id="upload-panel" class="upload-panel" aria-labelledby="upload-heading" hidden>
 							<div class="upload-panel-head">
 								<h2 id="upload-heading" class="modal-title">Uploads</h2>
@@ -121,28 +122,51 @@
 							<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
 						</section>
 
-						<div class="file-sections">
-							<section id="folder-section" class="file-section" aria-labelledby="folders-heading">
-								<div class="section-head">
-									<h2 id="folders-heading" class="section-title" tabindex="-1">Folders</h2>
-									<span id="folder-count" class="section-count">—</span>
-								</div>
-								<div id="folder-list" class="file-grid"></div>
-								<p id="folder-feedback" class="list-feedback" role="status" hidden></p>
-								<button id="folder-retry" class="btn btn-secondary" type="button" hidden>Retry folders</button>
-								<button id="folder-more" class="btn btn-secondary" type="button" hidden>Show more folders</button>
-							</section>
+						<section id="catalog-panel" class="catalog-panel" aria-labelledby="catalog-heading" hidden>
+							<h1 id="catalog-heading" class="page-title" tabindex="-1"></h1>
+							<p id="trash-quota" class="share-hint" hidden>Deleted files count toward storage until permanent cleanup releases their space.</p>
+							<p id="catalog-feedback" class="list-feedback" role="status" hidden></p>
+							<ul id="catalog-results" class="catalog-results"></ul>
+							<button id="catalog-more" class="btn btn-secondary" type="button" hidden>Show more</button>
+						</section>
+						<div id="file-browser">
+							<nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
 
-							<section id="file-section" class="file-section" aria-labelledby="files-heading">
-								<div class="section-head">
-									<h2 id="files-heading" class="section-title" tabindex="-1">Files</h2>
-									<span id="file-count" class="section-count">—</span>
+							<h1 id="directory-heading" class="page-title mt-2" tabindex="-1">My files</h1>
+
+							<form id="new-folder-form" class="new-folder-form" hidden>
+								<div class="new-folder-form-inner">
+									<i data-lucide="folder-plus" aria-hidden="true"></i>
+									<input id="new-folder-name" class="input" type="text" name="name" placeholder="Folder name" aria-label="Folder name" autocomplete="off" required>
+									<button class="btn btn-primary" type="submit">Create</button>
+									<button id="new-folder-cancel" class="btn btn-secondary" type="button">Cancel</button>
 								</div>
-								<div id="file-list" class="file-grid"></div>
-								<p id="file-feedback" class="list-feedback" role="status" hidden></p>
-								<button id="file-retry" class="btn btn-secondary" type="button" hidden>Retry files</button>
-								<button id="file-more" class="btn btn-secondary" type="button" hidden>Show more files</button>
-							</section>
+							</form>
+
+							<div class="file-sections">
+								<section id="folder-section" class="file-section" aria-labelledby="folders-heading">
+									<div class="section-head">
+										<h2 id="folders-heading" class="section-title" tabindex="-1">Folders</h2>
+										<span id="folder-count" class="section-count">—</span>
+									</div>
+									<div id="folder-list" class="file-grid"></div>
+									<p id="folder-feedback" class="list-feedback" role="status" hidden></p>
+									<button id="folder-retry" class="btn btn-secondary" type="button" hidden>Retry folders</button>
+									<button id="folder-more" class="btn btn-secondary" type="button" hidden>Show more folders</button>
+								</section>
+
+								<section id="file-section" class="file-section" aria-labelledby="files-heading">
+									<div class="section-head">
+										<h2 id="files-heading" class="section-title" tabindex="-1">Files</h2>
+										<span id="file-count" class="section-count">—</span>
+									</div>
+									<div id="file-list" class="file-grid"></div>
+									<p id="file-feedback" class="list-feedback" role="status" hidden></p>
+									<button id="file-retry" class="btn btn-secondary" type="button" hidden>Retry files</button>
+									<button id="file-more" class="btn btn-secondary" type="button" hidden>Show more files</button>
+								</section>
+							</div>
+
 						</div>
 
 						<div id="status" class="status" role="status" aria-live="polite" hidden></div>
@@ -167,7 +191,7 @@
 						<span>Move</span>
 					</button>
 					<div class="context-menu-sep" role="separator" data-file-only></div>
-					<button type="button" class="context-menu-item context-menu-danger" role="menuitem" data-menu-action="delete" data-file-only>
+					<button type="button" class="context-menu-item context-menu-danger" role="menuitem" data-menu-action="delete">
 						<i data-lucide="trash-2"></i>
 						<span>Delete</span>
 					</button>
@@ -185,6 +209,18 @@
 							<span class="field-label">Name</span>
 							<input id="rename-name" class="input" type="text" autocomplete="off" disabled>
 						</label>
+						<label id="share-duration-fields" class="field" hidden>
+							<span class="field-label">Link expires after</span>
+							<select id="share-duration" class="input">
+								<option value="3600">1 hour</option>
+								<option value="86400">1 day</option>
+								<option value="604800" selected>7 days</option>
+								<option value="2592000">30 days</option>
+								<option value="7776000">90 days</option>
+							</select>
+						</label>
+						<p id="restore-description" class="share-hint" hidden></p>
+						<button id="restore-location" class="btn btn-secondary" type="button" hidden>Choose destination</button>
 						<div id="move-fields" hidden>
 							<p class="field-label">Destination</p>
 							<p id="move-path" class="move-path" tabindex="-1"></p>
@@ -223,7 +259,7 @@
 							</button>
 						</div>
 						<p id="share-expires" class="share-expires"></p>
-						<p class="share-hint">Anyone with this link can download the file.</p>
+						<p class="share-hint">Anyone with this link can download the file. Copy the URL before closing this dialog.</p>
 						<p id="share-feedback" class="list-feedback" role="status"></p>
 
 						<div class="modal-actions">
@@ -261,6 +297,7 @@
 								<p class="text-sm">Loading preview…</p>
 							</div>
 							<div id="preview-error" class="max-w-md rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-center text-sm text-red-300" hidden></div>
+							<p id="preview-details" class="preview-details" hidden></p>
 							<img id="preview-image" class="max-h-[85vh] max-w-[90vw] object-contain rounded-lg shadow-2xl" alt="" hidden>
 							<div id="preview-pdf-wrap" class="absolute inset-0 overflow-hidden" aria-label="PDF preview" hidden>
 								<div class="flex h-full flex-col">
@@ -303,5 +340,6 @@
 	<script src="/static/vendor/lucide.min.js"></script>
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
+	<script src="/static/js/catalog.js"></script>
 </body>
 </html>

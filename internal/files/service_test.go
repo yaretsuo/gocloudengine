@@ -20,6 +20,7 @@ import (
 )
 
 type fakeRepo struct {
+	Repository
 	files     map[uuid.UUID]File
 	folders   map[uuid.UUID]Folder
 	quotas    map[uuid.UUID]int64

@@ -4,13 +4,17 @@ package main
 
 import (
 	"context"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 )
@@ -22,7 +26,7 @@ func TestMigrationCLIStateCompatibility(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	c, err := postgres.Run(ctx, image, postgres.WithDatabase("cli_migration"), postgres.WithUsername("cli_test"), postgres.WithPassword("fixture_only"), postgres.BasicWaitStrategies())
+	c, err := postgres.Run(ctx, image, postgres.WithDatabase("cli_migration"), postgres.WithUsername("cli_test"), postgres.WithPassword("fixture_only"), postgres.BasicWaitStrategies(), postgresLoopback)
 	require.NoError(t, err)
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -53,14 +57,20 @@ func TestMigrationCLIStateCompatibility(t *testing.T) {
 		require.Contains(t, strings.TrimSpace(string(output)), message)
 	}
 	run([]string{"up"}, 0, "migrations applied")
-	run([]string{"version"}, 0, "version=12 dirty=false")
+	run([]string{"version"}, 0, "version=13 dirty=false")
 	_, err = db.Exec(`UPDATE schema_migrations SET dirty=true`)
 	require.NoError(t, err)
-	run([]string{"up"}, 1, "dirty database version 12")
-	run([]string{"version"}, 0, "version=12 dirty=true")
+	run([]string{"up"}, 1, "dirty database version 13")
+	run([]string{"version"}, 0, "version=13 dirty=true")
 	_, err = db.Exec(`UPDATE schema_migrations SET version=-1`)
 	require.NoError(t, err)
 	run([]string{"version"}, 1, "dirty database version -1")
 	run([]string{"down"}, 1, "dirty database version -1")
 	run([]string{"force"}, 1, "unknown migrate command")
 }
+
+var postgresLoopback = testcontainers.WithHostConfigModifier(func(cfg *container.HostConfig) {
+	cfg.PortBindings = network.PortMap{
+		network.MustParsePort("5432/tcp"): {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "0"}},
+	}
+})

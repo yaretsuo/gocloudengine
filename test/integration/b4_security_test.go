@@ -351,6 +351,7 @@ func TestB4AuthAPIDisableAndLogoutUsedToken(t *testing.T) {
 func TestB4MigrationPreservesFactorAndInvalidatesLegacySessions(t *testing.T) {
 	s := newRecoveryFixture(t)
 	b4Account(t, s, "")
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 12
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 11
 	require.NoError(t, database.Down(t.Context(), s.db)) // B3 schema 10
 	_, err := s.db.Exec(`UPDATE users SET otp_secret=$2,otp_secret_pending=$2 WHERE id=$1`, s.owner, b4Secret)
@@ -375,6 +376,7 @@ func TestB4MigrationPreservesFactorAndInvalidatesLegacySessions(t *testing.T) {
 	require.Error(t, err)
 	_, err = b4Service(s.db).Login(t.Context(), user.Email, testPassword, b4Code(t, b4Secret, 0), "")
 	require.NoError(t, err)
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 12
 	require.NoError(t, database.Down(t.Context(), s.db))
 	require.NoError(t, database.Down(t.Context(), s.db))
 	var live int

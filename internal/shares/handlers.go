@@ -122,3 +122,20 @@ func (h *Handler) PublicDownload(w http.ResponseWriter, r *http.Request) {
 
 	httpx.ServeDownload(w, r, download.File.Name, download.File.CreatedAt, download.Body)
 }
+
+// List exposes active public-link metadata to the owning account.
+func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	owner, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	page, err := h.svc.List(ctx, owner, r.URL.Query().Get("cursor"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, page)
+}

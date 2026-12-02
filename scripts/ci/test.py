@@ -17,8 +17,9 @@ CRITICAL = [
     "TestB4TOTPConcurrentLoginAndRollback", "TestB4ConcurrentEnrollmentAndSessionRevocation",
     "TestB4RevokeFamilyWaitsForConcurrentRotation", "TestB7JanitorDuringUploadFinalization",
     "TestB6JanitorDeepChainAndBoundedPass", "TestB6DatabaseOutageForbidsDestructiveMaintenance",
+    "TestBeta5RestoreJanitorBarriers",
 ]
-REQUIRED = CRITICAL + ["TestPostgresVersion", "TestUploadMigrationPreservesLegacyFiles",
+REQUIRED = CRITICAL + ["TestPostgresVersion", "TestBeta5SearchSQLAndPagination", "TestBeta5TrashRestoreAndPublicLinks", "TestBeta5LegacyTrashUpgrade", "TestUploadMigrationPreservesLegacyFiles",
                        "TestB6IndexMigrationPreservesExistingRows", "TestProductionServeRolloutAndWorkerLifecycle",
     "TestB71ArchiveExtractionStaysInsideRoot",
     "TestMigrationRunnerLegacyVersions", "TestMigrationRunnerFreshAndReset",

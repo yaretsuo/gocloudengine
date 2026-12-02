@@ -72,7 +72,7 @@ function initTheme() {
 
 function containTab(event) {
 	if (event.key !== "Tab") { return; }
-	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, [tabindex]")]
+	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, select, [tabindex]")]
 		.filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
 	const first = controls[0];
 	const last = controls.at(-1);
@@ -1027,8 +1027,7 @@ async function changePDFZoom(factor) {
 }
 
 async function openPreview(file, trigger) {
-	if (!isPreviewable(file)) { return; }
-
+	const previewable = isPreviewable(file);
 	closePreview();
 
 	const modal = document.getElementById("preview-modal");
@@ -1045,7 +1044,11 @@ async function openPreview(file, trigger) {
 	const spinner = document.getElementById("preview-spinner");
 	const errorEl = document.getElementById("preview-error");
 	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
-	if (spinner) { spinner.hidden = false; }
+	if (spinner) { spinner.hidden = !previewable; }
+	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File details";
+	const details = document.getElementById("preview-details");
+	details.hidden = previewable;
+	details.textContent = previewable ? "" : `${formatSize(file.size)} · ${file.mime} · ${formatDate(file.created_at)}`;
 	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
 	if (img) {
 		img.onerror = () => {
@@ -1059,6 +1062,7 @@ async function openPreview(file, trigger) {
 
 	const closeBtn = document.getElementById("preview-close");
 	if (closeBtn) { closeBtn.focus({ preventScroll: true }); }
+	if (!previewable) { return; }
 
 	const controller = new AbortController();
 	previewRequest = controller;
@@ -1236,22 +1240,6 @@ function closeItemMenu(restoreFocus = false) {
 	if (restoreFocus && trigger.isConnected) { trigger.focus({ preventScroll: true }); }
 }
 
-async function shareFile(file, trigger) {
-	showStatus("Creating share link…");
-	const epoch = session.read()?.epoch;
-	try {
-		const res = await api(`/api/v1/files/${file.id}/shares`, { method: "POST", body: "{}" });
-		if (session.read()?.epoch !== epoch) { return; }
-		if (!res.ok) { throw new Error(errorMessage(res.data)); }
-		const { url, token, expires_at } = res.data || {};
-		const link = url || (token ? `${location.origin}/s/${token}` : "");
-		if (!link) { throw new Error("Empty link"); }
-		openShareModal(file, link, expires_at, trigger);
-	} catch (error) {
-		showStatus(`Share failed: ${errorMessage(error)}`, true);
-	}
-}
-
 function openShareModal(file, url, expiresAt, trigger) {
 	const modal = document.getElementById("share-modal");
 	if (!modal) { return; }
@@ -1313,13 +1301,12 @@ function bindItemMenu() {
 	const modal = document.getElementById("share-modal");
 	if (!menu) { return; }
 
-	menu.addEventListener("click", async (e) => {
+	menu.addEventListener("click", (e) => {
 		const action = e.target.closest("[data-menu-action]:not([hidden])")?.dataset.menuAction;
 		const selection = menuSelection;
 		if (!action || !selection) { return; }
 		closeItemMenu(true);
-		if (action === "download") { await downloadFile(selection.item); }
-		else if (action === "share") { await shareFile(selection.item, selection.trigger); }
+		if (action === "download") { void downloadFile(selection.item); }
 		else { openItemDialog(action, selection); }
 	});
 
@@ -1365,7 +1352,8 @@ function bindItemMenu() {
 /* ---------------- rename, move and delete ---------------- */
 
 let itemAction = null;
-const itemActionLabel = { rename: "Rename", move: "Move", delete: "Delete" };
+const itemActionLabel = { rename: "Rename", move: "Move", delete: "Delete", restore: "Restore",
+	share: "Create link", revoke: "Revoke" };
 
 function openItemDialog(mode, selection) {
 	const dialog = document.getElementById("item-dialog");
@@ -1373,13 +1361,27 @@ function openItemDialog(mode, selection) {
 	itemAction = action;
 	const input = document.getElementById("rename-name");
 	input.value = mode === "rename" ? action.item.name : "";
-	document.getElementById("item-title").textContent = `${itemActionLabel[mode]} ${action.kind}`;
+	document.getElementById("item-title").textContent = mode === "share" ? "Share file"
+		: mode === "revoke" ? "Revoke public link" : `${itemActionLabel[mode]} ${action.kind}`;
 	document.getElementById("item-name").textContent = action.item.name;
 	document.getElementById("item-name").title = action.item.name;
 	document.getElementById("rename-fields").hidden = mode !== "rename";
 	document.getElementById("move-fields").hidden = mode !== "move";
-	document.getElementById("delete-description").hidden = mode !== "delete";
-	dialog.setAttribute("aria-describedby", mode === "delete" ? "item-name delete-description" : "item-name");
+	const description = document.getElementById("delete-description");
+	description.hidden = mode !== "delete" && mode !== "revoke";
+	description.textContent = mode === "revoke" ? "Anyone using this link will lose access to the file."
+		: action.kind === "folder"
+		? "Move this folder and everything inside it to Trash? Public links to its files will stop working."
+		: "Move this file to Trash? Its public links will stop working.";
+	dialog.setAttribute("aria-describedby", description.hidden ? "item-name" : "item-name delete-description");
+	const restore = document.getElementById("restore-description");
+	restore.hidden = mode !== "restore";
+	restore.textContent = action.kind === "folder"
+		? "Restore this folder and the items deleted with it to the original location."
+		: "Restore this file to the original location.";
+	document.getElementById("restore-location").hidden = mode !== "restore";
+	document.getElementById("share-duration-fields").hidden = mode !== "share";
+	document.getElementById("share-duration").value = "604800";
 	setItemError("");
 	updateItemDialog(action);
 	showDialog(dialog);
@@ -1388,6 +1390,8 @@ function openItemDialog(mode, selection) {
 		input.select();
 	} else if (mode === "move") {
 		browseDestination(action, []);
+	} else if (mode === "share") {
+		document.getElementById("share-duration").focus();
 	} else {
 		document.getElementById("item-cancel").focus();
 	}
@@ -1410,8 +1414,11 @@ function setItemError(message) {
 function updateItemDialog(action) {
 	const submit = document.getElementById("item-submit");
 	const isMove = action.mode === "move";
-	submit.textContent = isMove ? "Move here" : itemActionLabel[action.mode];
-	submit.classList.toggle("btn-danger", action.mode === "delete");
+	submit.textContent = isMove ? "Move here" : action.mode === "restore" && action.destination
+		? "Restore here" : itemActionLabel[action.mode];
+	submit.classList.toggle("btn-danger", action.mode === "delete" || action.mode === "revoke");
+	document.getElementById("share-duration").disabled = action.saving || action.mode !== "share";
+	document.getElementById("restore-location").disabled = action.saving;
 	submit.disabled = action.saving || (isMove && (!action.destination || action.source === action.destination.id));
 	document.getElementById("rename-name").disabled = action.saving || action.mode !== "rename";
 	document.getElementById("move-fields").inert = action.saving;
@@ -1420,15 +1427,20 @@ function updateItemDialog(action) {
 }
 
 function browseDestination(action, path) {
+	document.getElementById("move-fields").hidden = false;
+	if (action.mode === "restore") {
+		document.getElementById("restore-location").hidden = true;
+		document.getElementById("restore-description").hidden = true;
+	}
 	action.destination?.controller.abort();
 	action.destination = { path, id: path.at(-1)?.id ?? null, cursor: null, loaded: false, loading: false, controller: new AbortController() };
 	const location = document.getElementById("move-path");
 	location.textContent = ["My files", ...path.map(folder => folder.name)].join(" / ");
-	location.focus();
 	document.getElementById("move-up").hidden = path.length === 0;
 	document.getElementById("move-list").replaceChildren();
 	setItemError("");
 	updateItemDialog(action);
+	location.focus();
 	void loadDestinations(action);
 }
 
@@ -1491,6 +1503,8 @@ async function submitItemAction(event) {
 	if (!action || action.saving) { return; }
 	const { mode, kind, item, source } = action;
 	const target = action.destination?.id ?? null;
+	let path = `/api/v1/${kind}s/${encodeURIComponent(item.id)}`;
+	let method = mode === "delete" ? "DELETE" : "PATCH";
 	let body;
 	if (mode === "rename") {
 		const name = document.getElementById("rename-name").value.trim();
@@ -1499,18 +1513,37 @@ async function submitItemAction(event) {
 	} else if (mode === "move") {
 		if (!action.destination || target === source) { return; }
 		body = { [kind === "folder" ? "parent_id" : "folder_id"]: target };
+	} else if (mode === "restore") {
+		path = `/api/v1/trash/${kind}/${encodeURIComponent(item.id)}/restore`;
+		method = "POST";
+		body = action.destination ? { destination_id: target } : {};
+	} else if (mode === "share") {
+		path += "/shares";
+		method = "POST";
+		body = { expires_in_seconds: Number(document.getElementById("share-duration").value) };
+	} else if (mode === "revoke") {
+		path = `/api/v1/shares/${encodeURIComponent(item.id)}`;
+		method = "DELETE";
 	}
 	const epoch = session.read()?.epoch;
 	action.saving = true;
 	setItemError("");
 	updateItemDialog(action);
 	document.getElementById("item-cancel").focus();
+	let data;
 	try {
-		const res = await api(`/api/v1/${kind}s/${encodeURIComponent(item.id)}`, {
-			method: mode === "delete" ? "DELETE" : "PATCH",
-			body: body && JSON.stringify(body),
-		});
-		if (!res.ok) { throw new Error(errorMessage(res.data)); }
+		const res = await api(path, { method, body: body && JSON.stringify(body) });
+		if (session.read()?.epoch !== epoch) { return; }
+		if (!res.ok) {
+			if (itemAction === action && res.data?.error?.code === "restore_destination_required") {
+				action.saving = false;
+				browseDestination(action, []);
+				setItemError(errorMessage(res.data));
+				return;
+			}
+			throw new Error(errorMessage(res.data));
+		}
+		data = res.data;
 	} catch (error) {
 		if (session.read()?.epoch !== epoch) { return; }
 		const message = `Could not ${mode} ${kind}. ${errorMessage(error)}`;
@@ -1524,7 +1557,26 @@ async function submitItemAction(event) {
 		return;
 	}
 	if (session.read()?.epoch !== epoch) { return; }
-	if (itemAction === action) { closeItemDialog(); }
+	const dialogStillOpen = itemAction === action;
+	if (dialogStillOpen) { closeItemDialog(); }
+	if (mode === "share") {
+		if (dialogStillOpen && data?.url) {
+			openShareModal(item, data.url, data.expires_at, action.trigger);
+		} else {
+			showStatus("Public link created.");
+		}
+		return;
+	}
+	if (mode === "restore" || mode === "revoke") {
+		const view = mode === "restore" ? "trash" : "shares";
+		if (catalog?.view === view) {
+			document.getElementById("catalog-heading").focus();
+			showCatalog(view);
+		}
+		if (mode === "restore") { void loadFolder(currentFolderId); }
+		showStatus(mode === "restore" ? "Item restored." : "Public link revoked.");
+		return;
+	}
 	if (currentFolderId === source || (mode === "move" && currentFolderId === target)) {
 		void reloadListing(kind, currentFolderId, true);
 	}
@@ -1537,6 +1589,7 @@ function bindItemDialog() {
 	bindDialog(document.getElementById("item-dialog"), closeItemDialog);
 	document.getElementById("item-cancel").addEventListener("click", closeItemDialog);
 	document.getElementById("item-form").addEventListener("submit", submitItemAction);
+	document.getElementById("restore-location").addEventListener("click", () => browseDestination(itemAction, []));
 	document.getElementById("move-more").addEventListener("click", () => loadDestinations(itemAction));
 	document.getElementById("move-up").addEventListener("click", () => {
 		browseDestination(itemAction, itemAction.destination.path.slice(0, -1));
@@ -1728,7 +1781,7 @@ function bindIndex() {
 	const sidebarBackdrop = document.getElementById("sidebar-backdrop");
 	const sidebar = document.getElementById("sidebar");
 
-	uploadBtn.addEventListener("click", () => { closeSidebar(); fileInput.click(); });
+	uploadBtn.addEventListener("click", () => { closeSidebar(); showCatalog("files"); fileInput.click(); });
 	document.getElementById("file-list").addEventListener("click", (event) => {
 		if (event.target.closest("[data-open-upload]")) { fileInput.click(); }
 	});
@@ -1756,6 +1809,7 @@ function bindIndex() {
 		};
 		newFolderBtn.addEventListener("click", () => {
 			closeSidebar();
+			showCatalog("files");
 			newFolderForm.hidden = false;
 			newFolderName.focus();
 			refreshIcons();
@@ -1812,11 +1866,13 @@ function bindIndex() {
 
 	if (dropZone) {
 		dropZone.addEventListener("dragenter", (e) => {
+			if (catalog) { return; }
 			e.preventDefault();
 			e.stopPropagation();
 			setDropActive(true);
 		});
 		dropZone.addEventListener("dragover", (e) => {
+			if (catalog) { return; }
 			e.preventDefault();
 			e.stopPropagation();
 			if (e.dataTransfer) { e.dataTransfer.dropEffect = "copy"; }
@@ -1837,6 +1893,7 @@ function bindIndex() {
 			e.stopPropagation();
 			setDropActive(false);
 
+			if (catalog) { return; }
 			const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
 			if (!files.length) { return; }
 
@@ -1852,6 +1909,7 @@ function bindIndex() {
 		});
 	}
 
+	bindBeta5Catalog();
 	bindItemMenu();
 	bindItemDialog();
 	bindPreview();
