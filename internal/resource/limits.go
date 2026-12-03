@@ -19,23 +19,27 @@ type Limits struct {
 	ArgonSlots, ArgonQueue                    int
 }
 
+// UnlimitedQuota is distinct from a limited quota of zero bytes.
+const UnlimitedQuota int64 = -1
+
 func Defaults() Limits {
-	return Limits{Uploads: 8, UploadsPerUser: 2, StagingBytes: 8 << 30, MinFreeBytes: 1 << 30, MinFreeInodes: 1024,
+	return Limits{Uploads: 8, UploadsPerUser: 2, MinFreeBytes: 1 << 30, MinFreeInodes: 1024,
 		Files: 100000, Folders: 10000, Shares: 10000, ArgonSlots: 1, ArgonQueue: 8}
 }
 
 func (l Limits) Validate(maxUpload int64) error {
 	if l.Uploads < 1 || l.Uploads > 10000 || l.UploadsPerUser < 1 || l.UploadsPerUser > l.Uploads ||
-		maxUpload <= 0 || l.StagingBytes < maxUpload || l.MinFreeBytes < 0 || l.MinFreeBytes > math.MaxInt64-l.StagingBytes ||
+		maxUpload < 0 || l.StagingBytes < 0 || (l.StagingBytes > 0 && l.StagingBytes < maxUpload) ||
+		l.MinFreeBytes < 0 || l.MinFreeBytes > math.MaxInt64-max(l.StagingBytes, maxUpload) ||
 		l.MinFreeInodes < 0 || l.MinFreeInodes > math.MaxInt64-int64(l.Uploads)*8 ||
 		l.Files < 1 || l.Folders < 1 || l.Shares < 1 || l.ArgonSlots < 1 || l.ArgonSlots > 16 || l.ArgonQueue < 0 || l.ArgonQueue > 1024 {
-		return fmt.Errorf("invalid resource limits: positive counts, staging >= MAX_UPLOAD_BYTES, bounded slots/queue and nonoverflowing disk reserves required")
+		return fmt.Errorf("invalid resource limits: check staging, disk reserves and concurrency")
 	}
 	return nil
 }
 
-var refusals [10]atomic.Uint64
 var reasons = [...]string{"uploads_global", "uploads_user", "staging", "disk", "inodes", "files", "folders", "shares", "argon_queue", "quota"}
+var refusals [len(reasons)]atomic.Uint64
 
 func CountRejection(reason string) {
 	for i, name := range reasons {
@@ -48,7 +52,18 @@ func CountRejection(reason string) {
 
 func Denied(reason string) error {
 	CountRejection(reason)
-	return apperr.New(http.StatusServiceUnavailable, "resource_"+reason, "resource limit reached; retry later")
+	message := "resource limit reached; retry later"
+	switch reason {
+	case "staging":
+		message = "upload staging capacity is reserved or the file exceeds its budget"
+	case "disk":
+		message = "not enough available disk space for the upload"
+	case "inodes":
+		message = "not enough filesystem inodes for the upload"
+	case "uploads_global", "uploads_user":
+		message = "too many active upload reservations; finish or cancel a transfer"
+	}
+	return apperr.New(http.StatusServiceUnavailable, "resource_"+reason, message)
 }
 
 func Metrics() map[string]float64 {
@@ -64,6 +79,47 @@ type Capacity struct {
 	InodesKnown   bool
 }
 type Probe func() (Capacity, error)
+
+func representableCapacity(n uint64) int64 {
+	if n > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(n)
+}
+
+// AdmitStorage is called while durable admissions are serialized. Charge full
+// payloads, even as they materialize on disk, and allow for block rounding and
+// directory entries in addition to the configured system reserves.
+func (l Limits) AdmitStorage(probe Probe, active, owned, reserved, ownerBytes, requested int64) error {
+	if active >= int64(l.Uploads) {
+		return Denied("uploads_global")
+	}
+	if owned >= int64(l.UploadsPerUser) {
+		return Denied("uploads_user")
+	}
+	if l.StagingBytes > 0 && (reserved > l.StagingBytes || requested > l.StagingBytes-reserved) {
+		return Denied("staging")
+	}
+	c, err := probe()
+	available := representableCapacity(c.Bytes)
+	slack := (active + 1) * (64 << 10)
+	if err != nil || available < l.MinFreeBytes || available-l.MinFreeBytes < slack {
+		return Denied("disk")
+	}
+	if c.InodesKnown && representableCapacity(c.Inodes) < l.MinFreeInodes+(active+1)*8 {
+		return Denied("inodes")
+	}
+	free := available - l.MinFreeBytes - slack
+	if reserved > free || requested > free-reserved {
+		return Denied("disk")
+	}
+	// Reserve some remaining headroom even on a single-account installation.
+	global, perOwner := free-free/10, free-free/5
+	if reserved > global || requested > global-reserved || ownerBytes > perOwner || requested > perOwner-ownerBytes {
+		return Denied("staging")
+	}
+	return nil
+}
 
 // UploadBudget is shared by every writer in one application process. No clock
 // or SQL expiry releases it: Release belongs to the actual returning writer.
@@ -99,18 +155,20 @@ func (b *UploadBudget) Acquire(ctx context.Context, owner string) (func(), error
 	if b.owners[owner] >= b.limits.UploadsPerUser {
 		return nil, Denied("uploads_user")
 	}
-	if b.charge > b.limits.StagingBytes-b.bytes {
+	if b.limits.StagingBytes > 0 && b.charge > b.limits.StagingBytes-b.bytes {
 		return nil, Denied("staging")
 	}
-	c, err := b.probe()
-	if err != nil {
-		return nil, Denied("disk")
-	}
-	if c.Bytes < uint64(b.limits.MinFreeBytes+b.bytes+b.charge) {
-		return nil, Denied("disk")
-	}
-	if c.InodesKnown && c.Inodes < uint64(b.limits.MinFreeInodes+int64(b.active+1)*8) {
-		return nil, Denied("inodes")
+	if b.charge > 0 {
+		// Deployed processes use durable T1 reservations and use this budget
+		// only for request slots. Keep byte admission for standalone callers.
+		c, err := b.probe()
+		free := representableCapacity(c.Bytes) - b.limits.MinFreeBytes
+		if err != nil || free < b.bytes || b.charge > free-b.bytes {
+			return nil, Denied("disk")
+		}
+		if c.InodesKnown && representableCapacity(c.Inodes) < b.limits.MinFreeInodes+int64(b.active+1)*8 {
+			return nil, Denied("inodes")
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -137,10 +195,10 @@ func (b *UploadBudget) Acquire(ctx context.Context, owner string) (func(), error
 // space probes cannot provide an atomic guarantee against other processes.
 func (b *UploadBudget) CheckWrite() error {
 	c, err := b.probe()
-	if err != nil || c.Bytes < uint64(b.limits.MinFreeBytes)+65536 {
+	if err != nil || representableCapacity(c.Bytes)-b.limits.MinFreeBytes < 65536 {
 		return Denied("disk")
 	}
-	if c.InodesKnown && c.Inodes < uint64(b.limits.MinFreeInodes) {
+	if c.InodesKnown && representableCapacity(c.Inodes) < b.limits.MinFreeInodes {
 		return Denied("inodes")
 	}
 	return nil

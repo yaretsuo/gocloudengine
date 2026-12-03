@@ -37,7 +37,7 @@ class Beta4(BackendFixture):
         self.page.on("pageerror", lambda error: errors.append(str(error)))
         self.addCleanup(lambda: self.assertEqual(errors, []))
         self.login()
-        self.token = self.page.evaluate("CloudSession.create().read().access")
+        self.token = self.page.evaluate("session.read().access")
 
     def create_folder(self, name, parent=None):
         status, data = self.request("/api/v1/folders", token=self.token, method="POST",
@@ -223,77 +223,50 @@ class Beta4(BackendFixture):
         self.open_folder("Target")
         expect(self.page.get_by_role("button", name="Nested", exact=True)).to_be_visible()
 
-    def test_upload_batch_navigation_rejection_and_uncertain_outcomes(self):
+    def test_upload_batch_navigation_rejection_and_recovered_response(self):
         source = self.create_folder("Source")
         self.create_folder("Other")
         self.page.reload()
         self.open_folder("Source")
         pending = []
+        pattern = "**/api/v1/upload-sessions/*/parts/*"
 
-        def delay_upload(route):
-            if route.request.method == "POST" and not pending:
-                pending.append((route, route.fetch()))
-            else:
-                route.continue_()
+        def delay_part(route):
+            pending.append((route, route.fetch()))
 
-        self.page.route(FILES, delay_upload)
+        self.page.route(pattern, delay_part, times=1)
         self.page.locator("#file-input").set_input_files([small_file("one.txt"), small_file("two.txt")])
         expect(self.page.locator(".upload-result")).to_have_text([re.compile(r"^(Uploading…|Awaiting server confirmation)$"), "Waiting"])
         self.root()
         self.open_folder("Other")
         expect(self.page.locator("#file-count")).to_have_text("0")
         self.assertEqual(len(pending), 1)
-        route, response = pending[0]
-        self.assertEqual(response.status, 201)
+        route, response = pending.pop()
+        self.assertEqual(response.status, 200)
         route.fulfill(response=response)
-        self.page.unroute(FILES, delay_upload)
-        pending.clear()
         expect(self.page.locator(".upload-result")).to_have_text(["Uploaded", "Uploaded"])
         expect(self.page.locator(".crumb-current")).to_have_text("Other")
         expect(self.page.locator("#file-count")).to_have_text("0")
+        self.page.locator("#upload-dismiss").click()
         self.root()
         self.open_folder("Source")
         expect(self.page.locator("#file-count")).to_have_text("2")
 
         huge = {**small_file("too-large.txt"), "buffer": b"x" * (1048576 + 1)}
-        self.page.locator("#file-input").set_input_files([huge, small_file("skipped.txt")])
-        expect(self.page.locator(".upload-result")).to_have_text([re.compile(r"^Failed\."), "Not started"])
-        expect(self.page.locator("#upload-warning")).to_be_hidden()
-
+        self.page.locator("#file-input").set_input_files([huge, small_file("included.txt")])
+        expect(self.page.locator(".upload-result")).to_have_text(["The file exceeds the server's upload limit.", "Uploaded"])
+        self.page.locator("#upload-dismiss").click()
         requests = []
 
         def lost_reply(route):
-            if route.request.method != "POST":
-                route.continue_()
-                return
             requests.append(route.fetch().status)
             route.abort("connectionreset")
 
-        self.page.route(FILES, lost_reply)
-        self.page.locator("#file-input").set_input_files([small_file("saved.txt"), small_file("not-sent.txt")])
-        expect(self.page.locator(".upload-result")).to_have_text(["Result unknown", "Not started"])
-        expect(self.page.locator("#upload-warning")).to_contain_text("may have been saved")
-        expect(self.page.locator("#file-count")).to_have_text("3")
-        self.assertEqual(requests, [201])
-        self.page.unroute(FILES, lost_reply)
-
-        def stall_upload(route):
-            if route.request.method == "POST":
-                pending.append(route)
-            else:
-                route.continue_()
-
-        self.page.route(FILES, stall_upload)
-        self.page.locator("#file-input").set_input_files([small_file("stop.txt"), small_file("next.txt")])
-        expect(self.page.locator(".upload-result")).to_have_text(["Uploading…", "Waiting"])
-        self.page.locator("#upload-cancel").focus()
-        self.page.keyboard.press("Enter")
-        expect(self.page.locator("#upload-summary")).to_contain_text("Upload stopped.")
-        expect(self.page.locator(".upload-result")).to_have_text(["Result unknown", "Not started"])
-        expect(self.page.locator("#upload-dismiss")).to_be_focused()
-        self.assertEqual(len(pending), 1)
-        pending.pop().abort()
-        expect(self.page.locator("#file-count")).to_have_text("3")
+        self.page.route(pattern, lost_reply, times=1)
+        self.page.locator("#file-input").set_input_files(small_file("saved.txt"))
+        expect(self.page.locator(".upload-result")).to_have_text("Uploaded")
+        expect(self.page.locator("#file-count")).to_have_text("4")
+        self.assertEqual(requests, [200])
         status, _ = self.request(f"/api/v1/files?folder_id={source}", token=self.token)
         self.assertEqual(status, 200)
 

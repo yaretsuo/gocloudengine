@@ -24,5 +24,11 @@ func GuardUploadRollback(ctx context.Context, db *sql.DB) error {
 	if used {
 		return fmt.Errorf("migration rollback refused: upload journal must be preserved after activation; stop writers/workers and follow A02_STAGE7 rollback")
 	}
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE quota_bytes<0)`).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return fmt.Errorf("migration rollback refused: unlimited quotas require schema 15; restore a paired backup for rollback")
+	}
 	return nil
 }

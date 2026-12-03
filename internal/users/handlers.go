@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
 type Handler struct {
@@ -18,11 +19,13 @@ type Handler struct {
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 type meResponse struct {
-	ID         uuid.UUID `json:"id"`
-	Email      string    `json:"email"`
-	QuotaBytes int64     `json:"quota_bytes"`
-	UsedBytes  int64     `json:"used_bytes"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID             uuid.UUID `json:"id"`
+	Email          string    `json:"email"`
+	QuotaBytes     int64     `json:"quota_bytes"`
+	QuotaUnlimited bool      `json:"quota_unlimited"`
+	UsedBytes      int64     `json:"used_bytes"`
+	ReservedBytes  int64     `json:"reserved_bytes"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
@@ -39,10 +42,12 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, meResponse{
-		ID:         p.ID,
-		Email:      p.Email,
-		QuotaBytes: p.QuotaBytes,
-		UsedBytes:  p.UsedBytes,
-		CreatedAt:  p.CreatedAt,
+		ID:             p.ID,
+		Email:          p.Email,
+		QuotaBytes:     max(0, p.QuotaBytes),
+		QuotaUnlimited: p.QuotaBytes == resource.UnlimitedQuota,
+		UsedBytes:      p.UsedBytes,
+		ReservedBytes:  p.ReservedBytes,
+		CreatedAt:      p.CreatedAt,
 	})
 }

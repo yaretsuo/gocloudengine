@@ -1,5 +1,4 @@
-// gocloudengine web UI: vanilla JS, talks to the JSON API with the Bearer
-// access token kept in localStorage.
+// GoCloudEngine web UI. Authenticated requests use same-origin bearer tokens.
 
 const session = CloudSession.create();
 
@@ -229,7 +228,7 @@ async function api(path, options = {}) {
 	let data = null;
 	const text = await res.text();
 	if (text) { try { data = JSON.parse(text); } catch { /* non-JSON body */ } }
-	return { status: res.status, ok: res.ok, data };
+	return { status: res.status, ok: res.ok, data, code: res.headers.get("X-Upload-Error-Code") };
 }
 
 function errorMessage(err) {
@@ -1137,6 +1136,7 @@ async function loadProfile() {
 	const email = res.data.email || "";
 	const used = Number(res.data.used_bytes) || 0;
 	const quota = Number(res.data.quota_bytes) || 0;
+	const unlimited = res.data.quota_unlimited === true;
 	const pct = quota > 0 ? Math.min(100, Math.max(0, (used / quota) * 100)) : 0;
 
 	const emailEl = document.getElementById("profile-email");
@@ -1152,14 +1152,20 @@ async function loadProfile() {
 
 	const storageText = document.getElementById("storage-text");
 	if (storageText) {
+		storageText.hidden = unlimited || quota === 0;
 		storageText.textContent = quota > 0 ? (pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`) : "—";
 	}
 
 	const detail = document.getElementById("storage-detail");
 	if (detail) {
 		detail.textContent = quota > 0
-			? `${formatSize(used)} used of ${formatSize(quota)}`
-			: `${formatSize(used)} used`;
+			? `${transferSize(used)} used of ${transferSize(quota)}`
+			: `${transferSize(used)} used`;
+	}
+	const quotaLabel = document.getElementById("storage-quota");
+	if (quotaLabel) {
+		quotaLabel.hidden = quota > 0;
+		quotaLabel.textContent = unlimited ? "Unlimited quota" : "0 B quota";
 	}
 
 	const fill = document.getElementById("storage-fill");
@@ -1169,9 +1175,11 @@ async function loadProfile() {
 		fill.classList.toggle("is-danger", pct >= 95);
 	}
 	const bar = fill ? fill.parentElement : null;
-	if (bar?.hasAttribute("role") && quota > 0) {
-		bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+	if (bar) {
+		bar.hidden = unlimited || quota === 0;
+		if (!bar.hidden) { bar.setAttribute("aria-valuenow", String(Math.round(pct))); }
 	}
+	return res.data;
 }
 
 /* ---------------- file menu & sharing ---------------- */
@@ -1692,7 +1700,8 @@ function formatDate(value) {
 async function initIndex() {
 	if (!getToken()) { redirectToLogin(); return; }
 	document.getElementById("app").hidden = false;
-	await Promise.all([initNavigation(), loadProfile()]);
+	const [, profile] = await Promise.all([initNavigation(), loadProfile()]);
+	if (profile?.id) { await restoreTransfers(profile.id, session.read()?.epoch); }
 }
 
 function bindIndex() {
@@ -1814,6 +1823,8 @@ async function handleDisableOTP() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+	await session.load();
+	observedEpoch = session.read()?.epoch;
 	document.getElementById("disable-otp")?.addEventListener("click", handleDisableOTP);
 
 	const app = document.getElementById("app");

@@ -57,13 +57,13 @@ func legacyMigrationFixture(t *testing.T, version int) (*sql.DB, uuid.UUID) {
 }
 
 func TestMigrationRunnerLegacyVersions(t *testing.T) {
-	for version := 1; version <= 13; version++ {
+	for version := 1; version <= 14; version++ {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			db, owner := legacyMigrationFixture(t, version)
 			require.NoError(t, database.Up(t.Context(), db))
 			v, dirty, err := database.Version(t.Context(), db)
 			require.NoError(t, err)
-			require.Equal(t, uint(14), v)
+			require.Equal(t, uint(15), v)
 			require.False(t, dirty)
 			var quota int64
 			var secret sql.NullString
@@ -119,8 +119,18 @@ func TestMigrationRunnerFreshAndReset(t *testing.T) {
 	require.NoError(t, database.Up(t.Context(), db))
 }
 
+func TestMigrationPreservesZeroQuota(t *testing.T) {
+	db, owner := legacyMigrationFixture(t, 14)
+	_, err := db.ExecContext(t.Context(), `UPDATE users SET quota_bytes=0 WHERE id=$1`, owner)
+	require.NoError(t, err)
+	require.NoError(t, database.Up(t.Context(), db))
+	var quota int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT quota_bytes FROM users WHERE id=$1`, owner).Scan(&quota))
+	require.Zero(t, quota)
+}
+
 func TestMigrationRunnerDirtyAndInvalidStates(t *testing.T) {
-	for version := -1; version <= 14; version++ {
+	for version := -1; version <= 15; version++ {
 		if version == 0 {
 			continue
 		}
@@ -147,7 +157,7 @@ func TestMigrationRunnerDirtyAndInvalidStates(t *testing.T) {
 			require.Equal(t, 1, count, "dirty must not execute application DDL")
 		})
 	}
-	for _, rows := range []string{"(0,false)", "(-1,false)", "(-2,true)", "(1,false),(2,false)", "(15,false)"} {
+	for _, rows := range []string{"(0,false)", "(-1,false)", "(-2,true)", "(1,false),(2,false)", "(16,false)"} {
 		t.Run(rows, func(t *testing.T) {
 			db, _ := legacyMigrationFixture(t, 0)
 			_, err := db.Exec(`INSERT INTO schema_migrations VALUES` + rows)
@@ -244,7 +254,7 @@ func TestMigrationRunnerConcurrentSerialization(t *testing.T) {
 	require.NoError(t, migrationResult(t, second))
 	v, dirty, err := database.Version(t.Context(), db)
 	require.NoError(t, err)
-	require.Equal(t, uint(14), v)
+	require.Equal(t, uint(15), v)
 	require.False(t, dirty)
 	require.Zero(t, db.Stats().InUse)
 	var locked int

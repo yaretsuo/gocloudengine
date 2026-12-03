@@ -41,7 +41,9 @@ class DirectoryUX(BackendFixture):
 
         def record(request):
             path = urlsplit(request.url)
-            if request.method == "PATCH" or (request.method == "POST" and path.path == "/api/v1/files"):
+            if request.method == "POST" and path.path == "/api/v1/upload-sessions":
+                self.mutations.append((request.method, path.path, {"folder_id": [request.post_data_json["folder_id"] or ""]}))
+            elif request.method == "PATCH":
                 self.mutations.append((request.method, path.path, parse_qs(path.query, keep_blank_values=True)))
 
         self.page.on("request", record)
@@ -254,9 +256,9 @@ class DirectoryUX(BackendFixture):
         with p.expect_response(lambda response: response.request.method == "POST") as response:
             self.external_event(card, "drop")
         self.assertEqual(response.value.status, 404)
-        expect(p.locator(".upload-result")).to_have_text("Failed. folder not found")
+        expect(p.locator(".upload-result")).to_have_text("The upload session or destination is no longer available.")
         expect(hint).to_be_hidden()
-        self.assertEqual(self.mutations, [("POST", "/api/v1/files", {"folder_id": [removed]})])
+        self.assertEqual(self.mutations, [("POST", "/api/v1/upload-sessions", {"folder_id": [removed]})])
 
         self.start_external_drag([("detached.txt", "detached")])
         self.external_event(self.card(disappearing), "dragover")
@@ -347,11 +349,11 @@ class DirectoryUX(BackendFixture):
 
         delete()
         with p.expect_response(lambda response: response.request.method == "POST"
-                               and urlsplit(response.url).path == "/api/v1/files") as denied:
+                               and urlsplit(response.url).path == "/api/v1/upload-sessions") as denied:
             p.locator("#file-input").set_input_files(small_file("over-quota.txt"))
         self.assertEqual(denied.value.status, 413)
         self.assertEqual(denied.value.json()["error"]["code"], "quota_exceeded")
-        expect(p.locator(".upload-result")).to_contain_text("Failed")
+        expect(p.locator(".upload-result")).to_contain_text("does not have enough quota")
         p.get_by_role("button", name="Trash", exact=True).click()
         p.get_by_role("button", name="Restore quota.txt").click()
         p.get_by_role("button", name="Restore", exact=True).click()

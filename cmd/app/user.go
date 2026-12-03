@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 )
 
@@ -19,8 +20,11 @@ func runUser(args []string) error {
 	if len(args) != 0 && args[0] == "reset-password" {
 		return runResetPassword(args[1:])
 	}
+	if len(args) != 0 && args[0] == "set-quota" {
+		return runSetQuota(args[1:])
+	}
 	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: app user <create|reset-password> --email x --password-stdin")
+		return errors.New("usage: app user <create|reset-password|set-quota> --email x")
 	}
 
 	fs := newFlagSet("user create")
@@ -28,6 +32,7 @@ func runUser(args []string) error {
 	password := fs.String("password", "", "password (prefer --password-stdin)")
 	passwordStdin := fs.Bool("password-stdin", false, "read the password from stdin")
 	quota := fs.Int64("quota-bytes", 0, "quota in bytes (0 = DEFAULT_QUOTA_BYTES)")
+	unlimited := fs.Bool("unlimited", false, "create the account with unlimited quota")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -39,6 +44,12 @@ func runUser(args []string) error {
 	}
 	if *password != "" && *passwordStdin {
 		return errors.New("use either --password or --password-stdin, not both")
+	}
+	if *quota < 0 || (*quota != 0 && *unlimited) {
+		return errors.New("choose --quota-bytes with a nonnegative value or --unlimited")
+	}
+	if *unlimited {
+		*quota = resource.UnlimitedQuota
 	}
 
 	pass := *password
@@ -71,8 +82,47 @@ func runUser(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("created user %s <%s> quota=%d\n", user.ID, user.Email, user.QuotaBytes)
+	fmt.Printf("created user %s <%s> quota=%s\n", user.ID, user.Email, formatQuota(user.QuotaBytes))
 	return nil
+}
+
+func runSetQuota(args []string) error {
+	const usage = "usage: app user set-quota --email x (--quota-bytes N | --unlimited)"
+	fs := newFlagSet("user set-quota")
+	email := fs.String("email", "", "user email")
+	quota := fs.Int64("quota-bytes", -1, "limited quota in bytes")
+	unlimited := fs.Bool("unlimited", false, "remove the byte quota")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var quotaSet bool
+	fs.Visit(func(f *flag.Flag) { quotaSet = quotaSet || f.Name == "quota-bytes" })
+	if fs.NArg() != 0 || *email == "" || quotaSet == *unlimited || (quotaSet && *quota < 0) {
+		return errors.New(usage)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("could not connect to the database")
+	}
+	defer func() { _ = db.Close() }()
+	if err := users.SetQuota(ctx, database.NewTransactor(db), *email, *quota); err != nil {
+		return err
+	}
+	fmt.Printf("quota=%s\n", formatQuota(*quota))
+	return nil
+}
+
+func formatQuota(quota int64) string {
+	if quota == resource.UnlimitedQuota {
+		return "unlimited"
+	}
+	return fmt.Sprint(quota)
 }
 
 func runResetPassword(args []string) error {

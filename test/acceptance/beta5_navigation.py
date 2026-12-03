@@ -37,10 +37,9 @@ class Navigation(BackendFixture):
         return json.loads(data)["id"]
 
     def upload(self, file):
-        with self.page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path == "/api/v1/files") as posted:
-            self.page.locator("#file-input").set_input_files(file)
-        self.assertEqual(posted.value.status, 201)
-        return posted.value.json()["id"]
+        self.page.locator("#file-input").set_input_files(file)
+        expect(self.page.locator(".upload-result")).to_have_text("Uploaded")
+        return self.sql(f"SELECT id FROM files WHERE owner_id='{self.owner}' ORDER BY created_at DESC LIMIT 1")
 
     def verify_route(self, path, heading, page=None):
         page = page or self.page

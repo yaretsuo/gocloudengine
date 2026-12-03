@@ -1,36 +1,70 @@
-/* Same-origin session coordination. Never put credentials in notifications/logs. */
+/* Same-origin refresh coordination. Credentials are kept out of localStorage and notifications. */
 (function (root) {
 	"use strict";
+	const epochKey = "gce.session.epoch", lockName = "gce.session.v2";
+	const failure = (code) => Object.assign(new Error(code), { code });
+
+	function credentialStore() {
+		let opening;
+		function open() {
+			if (!opening) {
+				opening = new Promise((resolve, reject) => {
+					const request = root.indexedDB.open("gce-auth", 1);
+					request.onupgradeneeded = () => request.result.createObjectStore("session");
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(failure("credential_storage_unavailable"));
+					request.onblocked = () => reject(failure("credential_storage_unavailable"));
+				});
+			}
+			return opening;
+		}
+		async function transact(mode, operation) {
+			const db = await open();
+			return new Promise((resolve, reject) => {
+				const tx = db.transaction("session", mode);
+				const request = operation(tx.objectStore("session"));
+				tx.oncomplete = () => resolve(request.result);
+				tx.onabort = tx.onerror = () => reject(failure("credential_storage_unavailable"));
+			});
+		}
+		return {
+			get: epoch => transact("readonly", store => store.get(epoch)),
+			set: value => transact("readwrite", store => store.put(value, value.epoch)),
+			remove: epoch => transact("readwrite", store => store.delete(epoch)),
+		};
+	}
+
 	function createSession(options = {}) {
 		const storage = options.storage || root.localStorage;
+		const records = options.records || credentialStore();
 		const locks = options.locks === undefined ? root.navigator.locks : options.locks;
 		const transport = options.fetch || root.fetch.bind(root);
 		const timeout = options.timeout || 15000;
-		const key = "gce.session.v2", epochKey = "gce.session.epoch";
-		// getRandomValues also works on HTTP dev origins where randomUUID and
-		// Web Locks are unavailable. The epoch needs collision-resistant IDs.
-		const random = () => Array.from(root.crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
-		const failure = (code) => Object.assign(new Error(code), { code });
+		const random = () => Array.from(root.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
 		const epoch = () => storage.getItem(epochKey);
-		function read() {
-			try {
-				const value = JSON.parse(storage.getItem(key));
-				return value && value.epoch === epoch() ? value : null;
-			} catch { return null; }
+		let cached, initializing;
+		const read = () => cached && cached.epoch === epoch() ? cached : null;
+
+		async function loadCurrent() {
+			const generation = epoch();
+			cached = generation ? await records.get(generation) : null;
+			return read();
 		}
-		function save(value) {
-			// The independent epoch is an invalidation barrier, including a logout
-			// between this comparison and setItem. Readers validate it again.
+		async function save(value) {
 			if (value.epoch !== epoch()) { throw failure("session_changed"); }
-			storage.setItem(key, JSON.stringify(value));
-			if (value.epoch !== epoch()) { throw failure("session_changed"); }
+			await records.set(value);
+			if (value.epoch !== epoch()) {
+				await records.remove(value.epoch);
+				throw failure("session_changed");
+			}
+			cached = value;
 		}
 		async function exclusive(fn) {
 			if (!locks) { throw failure("refresh_unavailable"); }
 			const controller = new AbortController();
 			const timer = setTimeout(() => controller.abort(), timeout);
 			try {
-				return await locks.request("gce.session.v2", { signal: controller.signal }, async () => {
+				return await locks.request(lockName, { signal: controller.signal }, async () => {
 					clearTimeout(timer);
 					return fn();
 				});
@@ -38,6 +72,26 @@
 				if (error.name === "AbortError") { throw failure("session_busy"); }
 				throw error;
 			} finally { clearTimeout(timer); }
+		}
+		function load() {
+			if (!initializing) {
+				const run = async () => {
+					// Migrate the previous browser cache once under the refresh lock.
+					// Unversioned legacy pairs are already invalidated by the server.
+					let previous;
+					try { previous = JSON.parse(storage.getItem(lockName)); } catch { /* invalid cache */ }
+					storage.removeItem(lockName);
+					storage.removeItem("access_token");
+					storage.removeItem("refresh_token");
+					const current = await loadCurrent();
+					if (!current && previous?.epoch === epoch() && previous.access && previous.refresh) {
+						await save(previous);
+					}
+					return read();
+				};
+				initializing = (locks ? exclusive(run) : run()).catch(() => null);
+			}
+			return initializing;
 		}
 		async function post(path, body) {
 			const controller = new AbortController();
@@ -47,110 +101,74 @@
 					method: "POST", headers: { "Content-Type": "application/json" },
 					body: JSON.stringify(body), signal: controller.signal,
 				});
-				const data = await response.json();
+				const data = response.status === 204 ? null : await response.json();
 				return { ok: response.ok, status: response.status, data };
 			} finally { clearTimeout(timer); }
 		}
-		function invalidate(expectedEpoch) {
-			if (epoch() === expectedEpoch) { storage.setItem(epochKey, random()); }
-		}
-		function retire(value) {
-			if (value && value.refresh) {
-				// Whole-family logout also invalidates a child issued to a closed tab.
-				void post("logout", { refresh_token: value.refresh }).catch(() => {});
-			}
-		}
-		function published(expected) {
-			// Lock ownership and another renderer's localStorage cache updates are
-			// separate notifications. A released lock may still be followed by a
-			// read of the old intent marker. Wait for visibility, never resend it.
-			return new Promise((resolve, reject) => {
-				let settled = false;
-				const finish = (error, value) => {
-					if (settled) { return; }
-					settled = true;
-					clearTimeout(timer);
-					root.removeEventListener("storage", changed);
-					if (error) { reject(error); } else { resolve(value); }
-				};
-				const inspect = () => {
-					try {
-						const value = read();
-						if (!value || value.epoch !== expected.epoch) { finish(failure("session_changed")); }
-						else if (value.status === "ready" && value.access !== expected.access) { finish(null, value); }
-						else if (value.status !== "refreshing") { finish(failure("signin_required")); }
-					} catch { finish(failure("signin_required")); }
-				};
-				const changed = event => {
-					if (event.key === key || event.key === epochKey || event.key === null) { inspect(); }
-				};
-				const timer = setTimeout(() => {
-					inspect(); // A queued/missed notification is not the state itself.
-					finish(failure("signin_required"));
-				}, timeout);
-				root.addEventListener("storage", changed);
-				// Subscribe BEFORE re-reading: ready may already have been published
-				// and its notification delivered before we started waiting.
-				inspect();
-			});
+		async function retire(value) {
+			if (!value) { return; }
+			await Promise.allSettled([
+				records.remove(value.epoch),
+				post("logout", { refresh_token: value.refresh }),
+			]);
 		}
 		async function refresh(expected) {
+			await load();
 			return exclusive(async () => {
-				const current = read(); // MUST read again after acquiring the lock.
+				// IndexedDB's transaction completed before the other tab released
+				// the Web Lock. Read the committed state under this lock.
+				const current = await loadCurrent();
 				if (!expected || !current || current.epoch !== expected.epoch) { throw failure("session_changed"); }
-				if (current.status !== "ready") {
-					if (current.status === "refreshing") {
-						try { return await published(expected); } catch (error) {
-							invalidate(current.epoch); retire(current);
-							throw error;
-						}
-					}
-					invalidate(current.epoch); retire(current);
-					throw failure("signin_required");
-				}
-				if (current.access !== expected.access) { return current; }
-				// Durable intent: on tab death another owner cannot safely retry this
-				// token. Web Locks releases automatically, this marker stays behind.
-				save({ ...current, status: "refreshing" });
 				try {
+					if (current.status !== "ready") { throw failure("signin_required"); }
+					if (current.access !== expected.access) { return current; }
+					await save({ ...current, status: "refreshing" });
 					const result = await post("refresh", { refresh_token: current.refresh });
 					if (!result.ok || !result.data.access_token || !result.data.refresh_token) { throw failure("signin_required"); }
 					const next = { epoch: current.epoch, status: "ready", access: result.data.access_token, refresh: result.data.refresh_token };
-					save(next);
+					await save(next);
 					return next;
-				} catch (error) {
-					invalidate(current.epoch); retire(current);
+				} catch {
+					if (epoch() === current.epoch) { storage.setItem(epochKey, random()); }
+					void retire(current);
 					throw failure("signin_required");
 				}
 			});
 		}
 		async function login(credentials) {
+			await load();
 			const run = async () => {
-				const previous = read();
+				const previous = await loadCurrent();
 				const generation = random();
 				storage.setItem(epochKey, generation);
-				retire(previous);
+				void retire(previous);
 				const result = await post("login", credentials);
-				if (epoch() !== generation) { if (result.ok) { retire({ refresh: result.data.refresh_token }); } throw failure("session_changed"); }
 				if (result.ok) {
-					if (!result.data.access_token || !result.data.refresh_token) { throw failure("signin_required"); }
-					save({ epoch: generation, status: "ready", access: result.data.access_token, refresh: result.data.refresh_token });
+					const value = { epoch: generation, status: "ready", access: result.data.access_token, refresh: result.data.refresh_token };
+					try {
+						if (!value.access || !value.refresh) { throw failure("signin_required"); }
+						await save(value);
+					} catch (error) {
+						void retire(value);
+						throw error;
+					}
 				}
+				if (epoch() !== generation) { throw failure("session_changed"); }
 				return result;
 			};
-			// Without Web Locks there is deliberately NO automatic refresh. Fresh
-			// login remains possible; the epoch also isolates concurrent logins.
 			return locks ? exclusive(run) : run();
 		}
 		async function logout(expected) {
 			const current = read();
 			if (expected && (!current || current.epoch !== expected.epoch)) { return; }
-			storage.setItem(epochKey, random()); // synchronous, never waits for refresh
-			if (current && current.refresh) { try { await post("logout", { refresh_token: current.refresh }); } catch { /* local logout stands */ } }
+			const generation = epoch();
+			storage.setItem(epochKey, random());
+			cached = null;
+			const value = current || (generation && await records.get(generation).catch(() => null));
+			await retire(value);
 		}
-		// Legacy pairs have no epoch/atomicity and server rollout invalidates them.
-		storage.removeItem("access_token"); storage.removeItem("refresh_token");
-		return { read, refresh, login, logout, exclusive };
+		return { read, load, refresh, login, logout, exclusive };
 	}
+
 	root.CloudSession = { create: createSession };
 })(window);

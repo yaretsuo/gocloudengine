@@ -268,6 +268,7 @@ func TestB6FsckLargePostgresScanAndCancellation(t *testing.T) {
 
 func TestB6IndexMigrationPreservesExistingRows(t *testing.T) {
 	s := newRecoveryFixture(t)
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 14
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 13
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 12
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 11
@@ -275,8 +276,8 @@ func TestB6IndexMigrationPreservesExistingRows(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.db.Exec(`INSERT INTO files(owner_id,folder_id,name,size,mime,sha256,storage_key,deleted_at) SELECT $1,md5('upgradefolder'||(i%10000+1))::uuid,'file',0,'text/plain',decode(repeat('00',32),'hex'),'00/00/'||md5('upgradekey'||i)::uuid::text,'2026-01-01' FROM generate_series(1,20000)i`, s.owner)
 	require.NoError(t, err)
-	for _, version := range []uint{14, 13, 12, 11, 14} {
-		if version == 14 {
+	for _, version := range []uint{15, 14, 13, 12, 11, 15} {
+		if version == 15 {
 			require.NoError(t, database.Up(t.Context(), s.db))
 		} else {
 			require.NoError(t, database.Down(t.Context(), s.db))

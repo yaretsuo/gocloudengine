@@ -17,6 +17,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
 KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
+ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
  coalesce(upload_operation_id::text,'') AS upload_operation_id,name,mime,folder_id,created_at,deleted_at
  FROM files ORDER BY id) TO STDOUT WITH CSV HEADER"""
@@ -37,8 +38,30 @@ def safe_name(name):
     return str(path)
 
 
-def storage_hashes(path=None, *, source=None):
+def staging_digest(stream, confirmed, chunk):
+    whole = hashlib.sha256()
+    prefix = bytes(32)
+    while confirmed:
+        part = hashlib.sha256()
+        left = min(chunk, confirmed)
+        confirmed -= left
+        while left:
+            data = stream.read(min(left, 1 << 20))
+            if not data:
+                raise ValueError("truncated confirmed upload prefix")
+            part.update(data)
+            whole.update(data)
+            left -= len(data)
+        prefix = hashlib.sha256(prefix + part.digest()).digest()
+    for data in iter(lambda: stream.read(1 << 20), b""):
+        whole.update(data)
+    return whole.hexdigest(), prefix.hex()
+
+
+def storage_hashes(path=None, *, source=None, prefixes=None):
     result = {}
+    checked = {}
+    prefixes = prefixes or {}
     with tarfile.open(path, "r|*", fileobj=source) as archive:
         for member in archive:
             name = safe_name(member.name)
@@ -48,11 +71,22 @@ def storage_hashes(path=None, *, source=None):
                 raise ValueError("duplicate archive file")
             if member.isfile():
                 with archive.extractfile(member) as source:
-                    result[name] = (member.size, digest(source))
+                    if name in prefixes:
+                        confirmed, chunk, _ = prefixes[name]
+                        full, checked[name] = staging_digest(source, confirmed, chunk)
+                        result[name] = (member.size, full)
+                    else:
+                        result[name] = (member.size, digest(source))
             elif member.islnk() and safe_name(member.linkname) in result:
-                result[name] = result[safe_name(member.linkname)]
+                target = safe_name(member.linkname)
+                result[name] = result[target]
+                if name in prefixes and prefixes[name] == prefixes.get(target):
+                    checked[name] = checked[target]
             else:
                 raise ValueError("unsupported archive entry (symlink/device/unknown hard link)")
+    for name in prefixes.keys() & result.keys():
+        if checked.get(name) != prefixes[name][2]:
+            raise ValueError("invalid confirmed upload prefix: " + name)
     return result
 
 
@@ -61,15 +95,47 @@ def rows(path):
         yield from csv.DictReader(source)
 
 
+def staged_sessions(path, version):
+    stages, prefixes = [], {}
+    for op in rows(path):
+        if ("session_request_id" in op) != (version == 15):
+            raise ValueError("upload journal schema differs from backup manifest")
+        if op["state"] != "pending" or not op.get("session_request_id"):
+            continue
+        confirmed = int(op["confirmed_bytes"])
+        if not confirmed:
+            continue  # Crash can leave no file or an unconfirmed first part.
+        operation, key = op["id"], op["storage_key"]
+        size, chunk = int(op["declared_size"]), int(op["chunk_bytes"])
+        prefix = op["prefix_sha256"].removeprefix("\\x")
+        if not ID.fullmatch(operation) or not KEY.fullmatch(key) or not 0 < confirmed <= size:
+            raise ValueError("invalid pending upload identity or size")
+        if not 1 << 20 <= chunk <= 64 << 20 or not re.fullmatch(r"[0-9a-f]{64}", prefix):
+            raise ValueError("invalid pending upload prefix metadata")
+        stage = f"objects/.tmp/uploads/{operation}/{key.replace('/', '_')}/{operation}"
+        published = f"objects/{key}" if confirmed == size else None
+        stages.append((stage, published, confirmed, confirmed + min(chunk, size - confirmed)))
+        prefixes[stage] = (confirmed, chunk, prefix)
+        if published:
+            prefixes[published] = prefixes[stage]
+    return stages, prefixes
+
+
 def verify(path):
     manifest = json.loads((path / "manifest.json").read_text())
-    if manifest.get("format") != 1 or set(manifest["sha256"]) != set(ARTIFACTS):
+    version = manifest.get("schema_version")
+    if (manifest.get("format"), version) not in ((1, None), (2, 15)) or set(manifest["sha256"]) != set(ARTIFACTS):
         raise ValueError("unsupported/incomplete backup manifest")
     for name in ARTIFACTS:
         with (path / name).open("rb") as source:
             if digest(source) != manifest["sha256"][name]:
                 raise ValueError("artifact SHA-256 mismatch: " + name)
-    blobs = storage_hashes(path / "storage.tar")
+    stages, prefixes = staged_sessions(path / "journal.csv", version)
+    blobs = storage_hashes(path / "storage.tar", prefixes=prefixes)
+    for stage, published, confirmed, maximum in stages:
+        present = blobs.get(stage) or blobs.get(published)
+        if not present or not confirmed <= present[0] <= maximum:
+            raise ValueError("missing or invalid upload staging length: " + stage)
     keys = set()
     references = {}
     for row in rows(path / "files.csv"):
@@ -168,8 +234,9 @@ def backup(deployment, path):
     path.mkdir(mode=0o700, parents=False)
     deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
-    if deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() not in (b"12:false", b"13:false", b"14:false"):
-        raise ValueError("backup requires clean schema 12, 13 or 14, including the upload journal and reservations")
+    schema = deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip()
+    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false"):
+        raise ValueError("backup requires a clean schema between 12 and 15")
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
     with (path / "storage.tar").open("wb") as out:
@@ -184,6 +251,8 @@ def backup(deployment, path):
             checksums[name] = digest(source)
     manifest = {"format": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                 "image": deployment.image, "sha256": checksums}
+    if schema == b"15:false":
+        manifest.update(format=2, schema_version=15)
     (path / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     verify(path)
 

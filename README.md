@@ -24,8 +24,8 @@ TOTP two-factor authentication, streaming transfers and public share links.
 | Light theme | Dark theme |
 |:---:|:---:|
 | ![My files — light theme](docs/screenshots/beta7/files-desktop-light.png) | ![My files — dark theme](docs/screenshots/beta7/files-desktop-dark.png) |
-| **List and selection** | **Upload confirmation** |
-| ![List view with selected files](docs/screenshots/beta7/list-selection.png) | ![Transfer panel awaiting server confirmation](docs/screenshots/beta7/transfers.png) |
+| **List and selection** | **Resumable transfers** |
+| ![List view with selected files](docs/screenshots/beta7/list-selection.png) | ![Paused upload with confirmed bytes and Unlimited quota](docs/screenshots/beta7-final/transfers-paused-desktop-light.png) |
 | **Mobile files** | **Sign in** |
 | ![Mobile files — dark theme](docs/screenshots/beta7/files-mobile-dark.png) | ![Sign in page](docs/screenshots/beta7/fixes/login-desktop-light.png) |
 
@@ -36,21 +36,19 @@ TOTP two-factor authentication, streaming transfers and public share links.
 - 🖥️ **Web UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
   context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
-  background with Web Locks coordination across tabs; unsupported/ambiguous refresh fails closed and requires sign-in.
+  background with Web Locks coordination across tabs. The browser keeps credentials in IndexedDB and requires sign-in after an ambiguous refresh.
 - 🛡️ **Two-factor authentication (TOTP)** — enroll from the UI, confirm a 6-digit code,
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
   (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
-- 📤 **Streaming uploads** — the browser checks the server’s file-size limit before sending. Transfers
-  show progress, measured speed, approximate time remaining and server confirmation.
-  Confirmed PostgreSQL admission precedes staging. Atomic no-overwrite publication and journaled
-  finalization preserve blobs on unknown COMMIT.
+- 📤 **Resumable uploads** — the browser sends 32 MiB parts and resumes from the confirmed byte offset after a connection loss. Transfers shows sent and confirmed bytes, pause, resume, cancel, and server verification.
+  New installations have no fixed per-file size limit by default. Local disk, staging, quota and the A02 journal govern admission. [Large-file settings and acceptance](docs/BETA7_LARGE_FILES.md)
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
 - 🖼️ **Image and PDF preview** — inspect a file in the browser with bounded preview transfers.
 - 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
   JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
-  storage quota enforced before bytes are committed.
+  storage quota enforced before recording a reservation. New accounts default to Unlimited.
 - 🔎 **Global search** — find active files and folders by name. Results show the type, size and path
   with an action to open the containing folder.
 - 🗑️ **Trash and restore** — restore files and folder trees during retention, permanently delete
@@ -107,7 +105,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. Beta 7 requires clean schema 14
+and maintenance binaries before migration and activation. Beta 7 Final requires clean schema 15
 on the primary. [Upgrade notes](docs/BETA7_IMPLEMENTATION.md#переход-на-схему-14)
 
 ### 2. Start the stack
@@ -177,6 +175,16 @@ unset gce_new_password
 
 With a local binary, use `app user reset-password --email you@example.com --password-stdin` and the operator's database configuration.
 
+### Manage storage quotas
+
+```sh
+app user set-quota --email user@example.com --quota-bytes 10737418240
+app user set-quota --email user@example.com --unlimited
+```
+
+Use `user create --unlimited` or `user create --quota-bytes N` to choose a quota during account creation.
+A new limit must cover used bytes, including trash, and active upload reservations. Existing quotas survive upgrades. [Quota commands](docs/BETA7_LARGE_FILES.md#квоты)
+
 ### Configuration
 
 All settings are environment variables, documented in [`.env.example`](.env.example).
@@ -189,11 +197,16 @@ The most important ones:
 | `JWT_SECRET` | — | HS256 signing key, **32+ bytes** (required) |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Absolute HTTP(S) base URL for share links; HTTPS in production; no credentials/query/fragment |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
-| `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of one file in bytes, from 1 byte to 1 TiB |
-| `UPLOAD_STAGING_MAX_BYTES` | `8589934592` | Total bytes available for concurrent upload reservations |
+| `MAX_UPLOAD_BYTES` | `0` | No fixed per-file limit at zero. A positive value caps the file in bytes. |
+| `UPLOAD_STAGING_MAX_BYTES` | `0` | Automatic staging budget based on free disk and reserves. A positive value adds a fixed staging cap. |
+| `UPLOAD_MULTIPART_MAX_BYTES` | `0` | Automatic finite compatibility limit for legacy requests. With unlimited file size, the default is 1 GiB. |
+| `UPLOAD_CHUNK_BYTES` | `33554432` | Part size for new sessions, from 1 to 64 MiB. |
+| `UPLOAD_SESSION_IDLE_TIMEOUT` | `24h` | Time without newly confirmed bytes. |
+| `UPLOAD_SESSION_MAX_AGE` | `168h` | Maximum lifetime of a session. |
+| `UPLOAD_SESSION_VERIFY_TIMEOUT` | `6h` | Maximum time for one attempt at server verification. |
 | `UPLOAD_ROLLOUT_ENABLED` | `false` | Activate journaled uploads and reconciler after the rollout gate |
 | `UPLOAD_JOURNAL_MAX_BYTES` | `0` | Operator-measured journal admission threshold; required when enabling |
-| `DEFAULT_QUOTA_BYTES` | `5368709120` | Default per-user quota |
+| `DEFAULT_QUOTA_BYTES` | `0` | Default quota for new accounts. Zero selects Unlimited. |
 | `ACCESS_TOKEN_TTL` | `15m` | Access token lifetime |
 | `REFRESH_TOKEN_TTL` | `720h` | Refresh token lifetime |
 
@@ -352,32 +365,13 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Migration rollout requires stopped writers and workers and that paired backup. Upgrade Beta 5,
-Beta 6 and early Beta 7 from schema 13 to 14 with `app migrate up`. The migration uses
-non-unique indexes and preserves existing file names. Dirty state, including
-`(-1,true)` after a failed first Down, or an unknown COMMIT requires stopping and
-checking the primary database and actual schema. Do not automatically retry SQL,
-clear dirty, or use Down/Reset as production rollback. There is no Force CLI.
-For an application-only rollback on a clean schema, return to a compatible
-image without changing migration state. Unresolved outcomes require an inspected repair
-plan or paired restore into a fresh recovery target; see [B7.9](docs/B7_IMPLEMENTATION.md#b79--final-acceptance-audit).
+Upgrade to schema 15 with writers and maintenance stopped and a verified paired backup. Run `app migrate up`, then apply the runtime grants in production or lightweight Compose. Existing file names, accounts, quotas and upload tombstones are preserved. A dirty state or an unknown migration result requires inspection on the primary. Rollback restores the matching database and storage backup into a fresh recovery target. [Upgrade and rollback](docs/BETA7_LARGE_FILES.md#обновление-и-копии)
 
-Backup stops writers/maintenance and pairs PostgreSQL metadata/upload journal with blob
-bytes and SHA-256. Target RPO is 24h and initial RTO 4h for <=100 GiB, subject to measured,
-verified off-host backups and restore drills; online uploads are not a consistent backup.
-`app fsck` is read-only, verifies SHA-256 by default and caps samples (`--metadata-only`
-skips hashing); `--delete-orphans` is rejected. Janitor has bounded passes and retries
-failed victims; it does not collect arbitrary untracked blobs or delete active staging
-by age. Missing bytes cannot be reconstructed by fsck. See B2/B6 for recovery steps.
+Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
 
-Set `MAX_UPLOAD_BYTES` in the Compose environment for the application. Each admitted upload
-reserves up to this limit, subject to the live account quota. Size the staging budget for
-the number of simultaneous reservations you intend to admit and leave space for the configured
-disk headroom. Size the PostgreSQL journal separately from measured metadata growth.
-Check the upload rate and ingress timeouts for the selected limit. [Upload sizing](docs/BETA7_IMPLEMENTATION.md#загрузка-файлов-больше-1-гиб)
+The browser uses `/api/v1/upload-sessions`. Old clients can continue to use `POST /api/v1/files` with its finite multipart budget. A positive `MAX_UPLOAD_BYTES` limits both paths. The largest completed upload and download in the local acceptance run was 10 GiB. [Configuration and measured limits](docs/BETA7_LARGE_FILES.md)
 
-Process upload
-budgets do not imply distributed coordination. Folder pages max/default 1000, UI pages
+The supported deployment uses one application instance with local storage. Folder pages max/default 1000, UI pages
 200. Live keyset pages reflect current data. Browser-native downloads stream directly, PDF preview uses bounded Range reads, and image preview uses a bounded Blob. Local Put success means file and required
 directory entries were fsynced under the filesystem/hardware assumptions in
 [B6](docs/B6_IMPLEMENTATION.md); power-loss guarantees were not tested by cutting power.

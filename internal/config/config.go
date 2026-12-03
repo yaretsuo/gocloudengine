@@ -28,6 +28,7 @@ type Config struct {
 	UploadTombstoneRetention                              string
 	UploadEnabled                                         bool
 	UploadPolicy                                          upload.Policy
+	UploadSessions                                        upload.SessionPolicy
 	UploadJournalMaxBytes                                 int64
 	UploadReconcile                                       maintenance.UploadReconcilePolicy
 	UploadMetricsInterval                                 time.Duration
@@ -148,6 +149,19 @@ func Load() (Config, error) {
 	if cfg.UploadPolicy, err = upload.LoadPolicyFromEnv(); err != nil {
 		return Config{}, err
 	}
+	cfg.UploadSessions = upload.DefaultSessionPolicy()
+	if cfg.UploadSessions.ChunkBytes, err = envBytes("UPLOAD_CHUNK_BYTES", cfg.UploadSessions.ChunkBytes); err != nil {
+		return Config{}, err
+	}
+	for key, dst := range map[string]*time.Duration{
+		"UPLOAD_SESSION_IDLE_TIMEOUT":   &cfg.UploadSessions.IdleTimeout,
+		"UPLOAD_SESSION_MAX_AGE":        &cfg.UploadSessions.Lifetime,
+		"UPLOAD_SESSION_VERIFY_TIMEOUT": &cfg.UploadSessions.VerifyTimeout,
+	} {
+		if *dst, err = envDuration(key, *dst); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.UploadJournalMaxBytes, err = envBytes("UPLOAD_JOURNAL_MAX_BYTES", 0); err != nil {
 		return Config{}, err
 	}
@@ -196,10 +210,10 @@ func Load() (Config, error) {
 	if cfg.RefreshFamilyMaxAge, err = envDuration("REFRESH_FAMILY_MAX_AGE", 30*24*time.Hour); err != nil {
 		return Config{}, err
 	}
-	if cfg.MaxUploadBytes, err = envBytes("MAX_UPLOAD_BYTES", 1<<30); err != nil {
+	if cfg.MaxUploadBytes, err = envBytes("MAX_UPLOAD_BYTES", 0); err != nil {
 		return Config{}, err
 	}
-	if cfg.DefaultQuota, err = envBytes("DEFAULT_QUOTA_BYTES", 5<<30); err != nil {
+	if cfg.DefaultQuota, err = envBytes("DEFAULT_QUOTA_BYTES", 0); err != nil {
 		return Config{}, err
 	}
 	if cfg.TrashRetention, err = envDuration("TRASH_RETENTION", 7*24*time.Hour); err != nil {
@@ -227,7 +241,10 @@ func Load() (Config, error) {
 }
 
 func (c Config) validate() error {
-	if err := c.Resources.Validate(c.MaxUploadBytes); err != nil {
+	if err := c.Resources.Validate(0); err != nil {
+		return err
+	}
+	if err := c.UploadSessions.Validate(); err != nil {
 		return err
 	}
 	if c.UnixSocket != "" {
@@ -261,7 +278,11 @@ func (c Config) validate() error {
 		if c.UploadIngressIdle > 0 && c.UploadIngressIdle < c.UploadPolicy.IdleTimeout {
 			return fmt.Errorf("ingress idle timeout is shorter than upload idle policy")
 		}
-		if c.UploadIngressHard > 0 && c.UploadIngressHard < b.Request {
+		partRequest, err := c.UploadPolicy.PartRequestBudget()
+		if err != nil {
+			return err
+		}
+		if c.UploadIngressHard > 0 && c.UploadIngressHard < max(b.Request, partRequest) {
 			return fmt.Errorf("ingress hard timeout is shorter than upload request budget")
 		}
 		if c.StopGracePeriod > 0 {
@@ -293,11 +314,11 @@ func (c Config) validate() error {
 	if c.StorageRoot == "" {
 		return fmt.Errorf("STORAGE_ROOT must not be empty")
 	}
-	if c.MaxUploadBytes <= 0 || c.MaxUploadBytes > upload.MaxSupportedUploadBytes {
-		return fmt.Errorf("MAX_UPLOAD_BYTES must be between 1 byte and 1 TiB")
+	if c.MaxUploadBytes < 0 {
+		return fmt.Errorf("MAX_UPLOAD_BYTES must be nonnegative")
 	}
-	if c.DefaultQuota <= 0 {
-		return fmt.Errorf("DEFAULT_QUOTA_BYTES must be positive")
+	if c.DefaultQuota < 0 {
+		return fmt.Errorf("DEFAULT_QUOTA_BYTES must be nonnegative")
 	}
 	if c.AccessTokenTTL < time.Second || c.AccessTokenTTL > 24*time.Hour || c.RefreshTokenTTL < time.Second || c.RefreshTokenTTL > 365*24*time.Hour {
 		return fmt.Errorf("ACCESS_TOKEN_TTL must be 1s..24h and REFRESH_TOKEN_TTL 1s..8760h")

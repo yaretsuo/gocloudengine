@@ -51,6 +51,8 @@ def small_pdf():
 
 class BackendFixture(unittest.TestCase):
     access_token_ttl = "2s"
+    max_upload_bytes = "1048576"
+    chunk_bytes = "33554432"
 
     @classmethod
     def launch_browser(cls):
@@ -93,7 +95,7 @@ class BackendFixture(unittest.TestCase):
             cls.environment.update(DATABASE_URL=f"postgres://b7:{pg_password}@127.0.0.1:{port}/b7?sslmode=disable",
                 JWT_SECRET=secrets.token_hex(32), APP_ADDR=f"127.0.0.1:{app_port}", PUBLIC_BASE_URL=cls.url,
                 STORAGE_ROOT=str(cls.temp/"storage"), UPLOAD_ROLLOUT_ENABLED="true", UPLOAD_JOURNAL_MAX_BYTES="1073741824",
-                MAX_UPLOAD_BYTES="1048576", ACCESS_TOKEN_TTL=cls.access_token_ttl, STORAGE_MIN_FREE_BYTES="0", STORAGE_MIN_FREE_INODES="0",
+                MAX_UPLOAD_BYTES=cls.max_upload_bytes, UPLOAD_CHUNK_BYTES=cls.chunk_bytes, ACCESS_TOKEN_TTL=cls.access_token_ttl, STORAGE_MIN_FREE_BYTES="0", STORAGE_MIN_FREE_INODES="0",
                 UPLOAD_RECONCILE_INTERVAL="100ms", LOG_FORMAT="json")
             command([str(cls.binary), "migrate", "up"], cwd=cls.temp, env=cls.environment)
             cls.log = cls.cleanup.enter_context((cls.temp/"backend.log").open("w+"))
@@ -125,9 +127,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "14:false":
-                raise RuntimeError("E2E backend schema is not clean version 14")
-            print(f"Real backend schema=14, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "15:false":
+                raise RuntimeError("E2E backend schema is not clean version 15")
+            print(f"Real backend schema=15, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -438,7 +440,7 @@ class RealBackend(BackendFixture):
         self.assertEqual(self.sql("SELECT count(*) FROM refresh_tokens WHERE user_id='"+self.owner+"' AND revoked_at IS NULL;"),"1")
         self.page.evaluate("session.logout()")
         other.wait_for_url(self.url+"/login")
-        self.assertTrue(other.evaluate("CloudSession.create().read()") is None,"logout must clear the other tab")
+        self.assertTrue(other.evaluate("async () => { await session.load(); return session.read() === null; }"), "logout must clear the other tab")
         # Retrying the already-used parent still triggers real server detection.
         status, _ = self.request("/api/v1/auth/refresh",method="POST",data={"refresh_token":old["refresh"]})
         self.assertEqual(status,401)

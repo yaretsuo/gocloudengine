@@ -25,6 +25,7 @@ type CleanupTicket struct {
 type UploadJournalStats struct {
 	Rows, Bytes, Pending, Committed, Aborted, PendingDue, CleanupDue, Overdue int64
 	ReservedBytes                                                             int64
+	DiskReservedBytes                                                         int64
 	PendingLag, CleanupLag                                                    time.Duration
 }
 
@@ -36,7 +37,7 @@ func (r *UploadOperations) DueUploads(ctx context.Context, state UploadState, af
 	var predicate string
 	switch state {
 	case UploadPending:
-		column = "GREATEST(expires_at,reconcile_next_at)"
+		column = "GREATEST(LEAST(expires_at,idle_until),reconcile_next_at)"
 		predicate = "state='pending'"
 	case UploadAborted:
 		column = "cleanup_next_at"
@@ -253,6 +254,7 @@ func (r *UploadOperations) recordUploadCleanup(ctx context.Context, owner, id uu
 			delay = UploadErrorDelay(failures)
 		}
 		_, err = tx.tx.ExecContext(ctx, `UPDATE upload_operations SET
+			disk_reserved_bytes=CASE WHEN $2 THEN NULL ELSE disk_reserved_bytes END,
 			cleanup_attempts=cleanup_attempts+1, cleanup_rechecks=cleanup_rechecks+CASE WHEN $2 THEN 1 ELSE 0 END,
 			cleanup_failures=CASE WHEN $2 THEN 0 ELSE cleanup_failures+1 END,
 			cleanup_last_error_code=NULLIF($3,''), last_checked_at=clock_timestamp(),
@@ -268,13 +270,14 @@ func (r *UploadOperations) UploadJournalStats(ctx context.Context, overdue time.
 	var pendingLag, cleanupLag float64
 	err = r.db.QueryRowContext(ctx, `WITH t AS (SELECT clock_timestamp() AS n)
 		SELECT count(*),pg_total_relation_size('upload_operations'),LEAST(COALESCE(sum(reserved_bytes) FILTER(WHERE state='pending'),0),9223372036854775807)::bigint,
+		LEAST(COALESCE(sum(disk_reserved_bytes),0),9223372036854775807)::bigint,
 		count(*) FILTER(WHERE state='pending'),count(*) FILTER(WHERE state='committed'),count(*) FILTER(WHERE state='aborted'),
-		count(*) FILTER(WHERE state='pending' AND expires_at<=t.n),
+		count(*) FILTER(WHERE state='pending' AND LEAST(expires_at,idle_until)<=t.n),
 		count(*) FILTER(WHERE state='aborted' AND cleanup_next_at<=t.n),
-		count(*) FILTER(WHERE (state='pending' AND expires_at<=t.n-$1::bigint*interval '1 microsecond') OR (state='aborted' AND cleanup_next_at<=t.n-$1::bigint*interval '1 microsecond')),
-		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-expires_at))) FILTER(WHERE state='pending'),0),
+		count(*) FILTER(WHERE (state='pending' AND LEAST(expires_at,idle_until)<=t.n-$1::bigint*interval '1 microsecond') OR (state='aborted' AND cleanup_next_at<=t.n-$1::bigint*interval '1 microsecond')),
+		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-LEAST(expires_at,idle_until)))) FILTER(WHERE state='pending'),0),
 		COALESCE(max(GREATEST(0,extract(epoch FROM t.n-cleanup_next_at))) FILTER(WHERE state='aborted'),0)
-		FROM upload_operations CROSS JOIN t`, overdue.Microseconds()).Scan(&s.Rows, &s.Bytes, &s.ReservedBytes, &s.Pending, &s.Committed, &s.Aborted, &s.PendingDue, &s.CleanupDue, &s.Overdue, &pendingLag, &cleanupLag)
+		FROM upload_operations CROSS JOIN t`, overdue.Microseconds()).Scan(&s.Rows, &s.Bytes, &s.ReservedBytes, &s.DiskReservedBytes, &s.Pending, &s.Committed, &s.Aborted, &s.PendingDue, &s.CleanupDue, &s.Overdue, &pendingLag, &cleanupLag)
 	s.PendingLag = time.Duration(pendingLag * float64(time.Second))
 	s.CleanupLag = time.Duration(cleanupLag * float64(time.Second))
 	return

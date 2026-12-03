@@ -54,7 +54,7 @@ def gated_receipt(upstream, *, drop_response=False, truncated_rejection=None):
                 self.send_error(400)
                 return
             body = self.rfile.read(length) if length else None
-            is_upload = self.command == "POST" and urlsplit(self.path).path == "/api/v1/files"
+            is_upload = self.command == "PUT" and "/parts/" in urlsplit(self.path).path
             if is_upload and truncated_rejection:
                 status, code = truncated_rejection
                 self.send_response(status)
@@ -93,7 +93,7 @@ def gated_receipt(upstream, *, drop_response=False, truncated_rejection=None):
             finally:
                 conn.close()
 
-        do_GET = do_HEAD = do_POST = forward
+        do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = forward
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as server:
         thread = threading.Thread(target=server.serve_forever)
@@ -108,6 +108,8 @@ def gated_receipt(upstream, *, drop_response=False, truncated_rejection=None):
 
 class Beta7(BackendFixture):
     access_token_ttl = "15m"
+    max_upload_bytes = "4194304"
+    chunk_bytes = "1048576"
 
     @classmethod
     def launch_browser(cls):
@@ -184,99 +186,127 @@ class Beta7(BackendFixture):
 
     def test_upload_size_boundaries_and_server_errors(self):
         page = self.page
-        posts = []
-        page.on("request", lambda req: posts.append(req.url) if
-                req.method == "POST" and urlsplit(req.url).path == "/api/v1/files" else None)
-        limit = 1048576
+        parts = []
+        page.on("request", lambda req: parts.append(req.url) if
+                req.method == "PUT" and "/parts/" in req.url else None)
+        limit = int(self.max_upload_bytes)
         sizes = [limit - 1, limit + 1, limit]
         page.locator("#file-input").set_input_files([
             {"name": f"{size}.bin", "buffer": b"m" * size, "mimeType": "application/octet-stream"} for size in sizes
         ])
         rows = page.locator(".upload-result")
-        expect(rows).to_have_text(["Uploaded", "Failed. File exceeds the server limit of 1 MiB.", "Uploaded"])
+        expect(rows).to_have_text(["Uploaded", "The file exceeds the server's upload limit.", "Uploaded"])
         expect(page.locator("#upload-summary")).to_contain_text("2 of 3 uploaded")
-        self.assertEqual(len(posts), 2)
+        self.assertEqual(len(parts), 8)
         status, body = self.request("/api/v1/files", token=self.token)
         self.assertEqual(status, 200)
         actual = {item["size"]: item["sha256"] for item in json.loads(body)["items"]}
         self.assertEqual(actual, {size: hashlib.sha256(b"m" * size).hexdigest() for size in (limit - 1, limit)})
         page.locator("#upload-dismiss").click()
-        statuses = [
-            (413, "quota_exceeded", "Failed. Storage quota exceeded (HTTP 413)."),
-            (503, "resource_staging", "Failed. Staging capacity is unavailable (HTTP 503)."),
-            (503, "upload_capacity", "Failed. The upload journal is at capacity (HTTP 503)."),
-            (503, None, "Result unknown · server unavailable (503)"),
-            (408, None, "Result unknown · server timeout (408)"),
-        ]
-        for status, code, label in statuses:
+        for status, code, label in [
+            (413, "quota_exceeded", "The account does not have enough quota for this file."),
+            (503, "resource_staging", "The server does not have enough staging capacity for this file."),
+            (503, "upload_capacity", "The server's upload journal is full."),
+        ]:
             def refuse(route):
-                route.fulfill(status=status, headers={"X-Upload-Error-Code": code} if code else {}, body="")
-            page.route("**/api/v1/files?*", refuse)
+                if route.request.method == "POST":
+                    route.fulfill(status=status, headers={"X-Upload-Error-Code": code}, body="")
+                else:
+                    route.continue_()
+            pattern = "**/api/v1/upload-sessions"
+            page.route(pattern, refuse)
             try:
                 page.locator("#file-input").set_input_files({"name": "refused.txt", "buffer": b"a", "mimeType": "text/plain"})
                 expect(rows).to_have_text(label)
-                if code:
-                    expect(page.locator("#upload-warning")).to_be_hidden()
-                else:
-                    expect(page.locator("#upload-warning")).to_be_visible()
                 page.locator("#upload-dismiss").click()
             finally:
-                page.unroute("**/api/v1/files?*", refuse)
-        self.assertEqual(len(posts), 2 + len(statuses))
+                page.unroute(pattern, refuse)
+        self.assertEqual(len(parts), 8)
 
-    def test_stalled_upload_and_lost_commit_response(self):
+    def test_lost_part_response_is_resolved_without_retransmitting(self):
         with gated_receipt(self.url, drop_response=True) as (origin, received, release, outcome):
             page = self.page
             page.goto(origin + "/login")
             self.login(origin=origin)
-            page.evaluate("""() => {
-                const send = XMLHttpRequest.prototype.send;
-                XMLHttpRequest.prototype.send = function (body) {
-                    if (!(body instanceof FormData)) { return send.call(this, body); }
-                    window.releaseUpload = () => send.call(this, body);
-                };
-            }""")
             page.locator("#file-input").set_input_files({"name": "received.txt", "buffer": b"payload", "mimeType": "text/plain"})
-            expect(page.locator(".upload-result")).to_have_text("Waiting to send…", timeout=10000)
-            expect(page.locator(".transfer-measure")).to_have_text("0 B sent")
-            page.evaluate("window.releaseUpload()")
             self.assertTrue(received.wait(15))
             expect(page.locator(".upload-result")).to_have_text("Awaiting server confirmation")
             release.set()
-            expect(page.locator(".upload-result")).to_have_text("Result unknown")
-            expect(page.locator("#upload-warning")).to_be_visible()
+            expect(page.locator(".upload-result")).to_have_text("Uploaded")
             expect(page.locator("#file-count")).to_have_text("1")
-            self.assertEqual([status for status, _ in outcome], [201])
+            self.assertEqual([status for status, _ in outcome], [200])
 
-    def test_upload_retains_rejection_when_response_body_is_truncated(self):
-        with gated_receipt(self.url, truncated_rejection=(503, "resource_staging")) as (origin, received, release, _):
-            page = self.page
-            page.goto(origin + "/login")
-            self.login(origin=origin)
-            page.evaluate("""() => {
-                const send = XMLHttpRequest.prototype.send;
-                XMLHttpRequest.prototype.send = function (body) {
-                    if (body instanceof FormData) {
-                        this.addEventListener("readystatechange", () => {
-                            if (this.readyState === XMLHttpRequest.HEADERS_RECEIVED) {
-                                document.documentElement.dataset.rejectionStatus = this.status;
-                            }
-                        });
-                        for (const type of ["load", "error"]) {
-                            this.addEventListener(type, () => { document.documentElement.dataset.rejectionEvent = type; });
-                        }
-                    }
-                    return send.call(this, body);
-                };
-            }""")
-            page.locator("#file-input").set_input_files({"name": "rejected.txt", "buffer": b"payload", "mimeType": "text/plain"})
-            self.assertTrue(received.wait(15))
-            expect(page.locator("html")).to_have_attribute("data-rejection-status", "503")
-            release.set()
-            expect(page.locator(".upload-result")).to_have_text("Failed. Staging capacity is unavailable (HTTP 503).")
-            expect(page.locator("#upload-warning")).to_be_hidden()
-            if ENGINE == "chromium":
-                expect(page.locator("html")).to_have_attribute("data-rejection-event", "error")
+    def test_pause_f5_wrong_file_and_resume(self):
+        page = self.page
+        part = b"p" * (1 << 20)
+        payload = part + b"f" * (512 << 10)
+        original = {"name": "project-archive.bin", "buffer": payload, "mimeType": "application/octet-stream"}
+        pending = []
+        pattern = "**/parts/1048576"
+        page.route(pattern, lambda route: pending.append(route))
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.locator("#file-input").set_input_files(original)
+        page.wait_for_function("() => document.querySelector('.transfer-measure').title.startsWith('1,048,576 of')")
+        row = page.locator(".transfer-row")
+        row.get_by_role("button", name="Pause", exact=True).click()
+        expect(row.locator(".upload-result")).to_have_text("Paused")
+        self.capture("transfers-paused-desktop-light")
+        expect(page.locator("#storage-quota")).to_have_text("Unlimited quota")
+        expect(page.locator(".storage-bar")).to_be_hidden()
+        self.assertFalse(page.evaluate("Object.keys(localStorage).some(k => k === 'gce.session.v2' || k.includes('token'))"))
+        self.assertEqual(self.sql("SELECT count(*) FROM files WHERE owner_id='"+self.owner+"'"), "0")
+        for route in pending:
+            route.abort()
+        page.unroute(pattern)
+        page.reload()
+        expect(row.locator(".upload-result")).to_contain_text("select the original file")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.emulate_media(reduced_motion="reduce")
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).to_have_class("dark")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.capture("transfers-resume-mobile-dark")
+        with page.expect_file_chooser() as picker:
+            row.get_by_role("button", name="Resume", exact=True).click()
+        picker.value.set_files({**original, "buffer": b"q" * len(payload)})
+        expect(row.locator(".upload-result")).to_have_text("The selected file differs from the bytes already saved.")
+        with page.expect_file_chooser() as picker:
+            row.get_by_role("button", name="Resume", exact=True).click()
+        picker.value.set_files(original)
+        expect(row.locator(".upload-result")).to_have_text("Uploaded")
+        self.assertEqual(self.sql("SELECT encode(sha256,'hex') FROM files WHERE owner_id='"+self.owner+"'"), hashlib.sha256(payload).hexdigest())
+
+    def test_offline_transfer_reconnects_to_the_same_session(self):
+        page = self.page
+        pending = []
+        pattern = "**/parts/1048576"
+        page.route(pattern, lambda route: pending.append(route), times=1)
+        payload = b"r" * ((1 << 20) + 71)
+        page.locator("#file-input").set_input_files({"name": "reconnect.bin", "buffer": payload, "mimeType": "application/octet-stream"})
+        page.wait_for_function("() => document.querySelector('.transfer-measure').title.startsWith('1,048,576 of')")
+        original = self.sql("SELECT id FROM upload_operations WHERE owner_id='"+self.owner+"'")
+        self.assertEqual(len(pending), 1)
+        self.context.set_offline(True)
+        pending[0].abort("internetdisconnected")
+        expect(page.locator(".upload-result")).to_have_text("Reconnecting…")
+        self.context.set_offline(False)
+        expect(page.locator(".upload-result")).to_have_text("Uploaded")
+        self.assertEqual(self.sql("SELECT id FROM upload_operations WHERE owner_id='"+self.owner+"'"), original)
+        self.assertEqual(self.sql("SELECT encode(sha256,'hex') FROM files WHERE owner_id='"+self.owner+"'"), hashlib.sha256(payload).hexdigest())
+
+    def test_cancel_during_part(self):
+        page = self.page
+        pending = []
+        page.route("**/parts/0", lambda route: pending.append(route))
+        page.locator("#file-input").set_input_files({"name": "cancelled.bin", "buffer": b"cancel", "mimeType": "application/octet-stream"})
+        row = page.locator(".transfer-row")
+        expect(row.locator(".upload-result")).to_have_text("Uploading…")
+        row.get_by_role("button", name="Cancel", exact=True).click()
+        expect(row.locator(".upload-result")).to_have_text("Cancelled")
+        self.assertEqual(self.sql("SELECT state FROM upload_operations WHERE owner_id='"+self.owner+"'"), "aborted")
+        self.assertEqual(self.sql("SELECT count(*) FROM files WHERE owner_id='"+self.owner+"'"), "0")
+        for route in pending:
+            route.abort()
 
     def test_search_distinguishes_existing_duplicate_paths(self):
         parent = self.folder("asd123")
@@ -358,7 +388,7 @@ class Beta7(BackendFixture):
     def test_list_touch_and_long_names(self):
         name = "Review-" + "long-name-" * 19 + ".txt"
         self.upload(name)
-        context = self.browser.new_context(storage_state=self.context.storage_state(), has_touch=True,
+        context = self.browser.new_context(storage_state=self.context.storage_state(indexed_db=True), has_touch=True,
                                            viewport={"width": 320, "height": 640}, reduced_motion="reduce")
         self.addCleanup(context.close)
         page = context.new_page()
@@ -471,12 +501,12 @@ class Beta7(BackendFixture):
                     }""")
                     expect(self.page.locator(".transfer-measure")).to_contain_text("/s")
                     expect(self.page.locator(".transfer-measure")).to_contain_text("left")
-                self.assertTrue(received.wait(15), "the real backend did not confirm the upload")
+                self.assertTrue(received.wait(15), "the real backend did not confirm the part")
                 status, request_bytes = outcome[0]
-                self.assertEqual(status, 201)
+                self.assertEqual(status, 200)
                 expect(self.page.locator(".upload-result")).to_have_text("Awaiting server confirmation")
-                expect(self.page.get_by_role("progressbar", name="Bytes sent for measured.bin")).to_have_attribute("aria-valuenow", "100")
-                expect(self.page.locator("#upload-summary")).to_contain_text("Uploading")
+                expect(self.page.get_by_role("progressbar", name="Transfer progress for measured.bin")).to_have_attribute("aria-valuenow", "100")
+                expect(self.page.locator("#upload-summary")).to_contain_text("0 of 1 uploaded")
                 self.capture("transfers-desktop-light")
                 self.page.get_by_role("button", name="Collapse transfers").click()
                 self.assertTrue(self.page.locator("#upload-details").evaluate("el => el.inert"))
@@ -486,8 +516,8 @@ class Beta7(BackendFixture):
                 expect(self.page.locator(".upload-result")).to_have_text("Uploaded")
                 count = f"{request_bytes:,}"
                 measure = self.page.locator(".transfer-measure")
-                expect(measure).to_have_attribute("title", f"{count} / {count} B · 100% sent")
-                expect(measure).to_contain_text("KiB · 100% sent")
+                expect(measure).to_have_attribute("title", f"{count} of {count} bytes confirmed")
+                expect(measure).to_contain_text("768 KiB confirmed of 768 KiB")
             finally:
                 if cdp:
                     cdp.detach()

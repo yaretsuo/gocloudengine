@@ -134,7 +134,7 @@ func newHarness(t *testing.T) *harness { return newUploadHarness(t, nil, false) 
 func newUploadHarness(t *testing.T, build uploadBuilder, http2 bool) *harness {
 	return newDBHarness(t, testDB, nil, build, http2)
 }
-func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBuilder, http2 bool) *harness {
+func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBuilder, http2 bool, sessions ...*upload.Sessions) *harness {
 	t.Helper()
 
 	var err error
@@ -165,7 +165,7 @@ func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBu
 	require.NoError(t, err)
 	shareSvc := shares.NewService(shares.NewPostgresRepository(db), fileSvc, "http://integration.test")
 
-	router := httpapi.NewRouter(httpapi.Deps{
+	deps := httpapi.Deps{
 		Log:           log,
 		DB:            db,
 		Storage:       blobs,
@@ -175,7 +175,11 @@ func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBu
 		FilesHandler:  files.NewHandler(fileSvc, writer.MaxUploadBytes()),
 		SharesHandler: shares.NewHandler(shareSvc),
 		WebHandler:    web.NewHandler(),
-	})
+	}
+	if len(sessions) != 0 {
+		deps.UploadSessions = sessions[0]
+	}
+	router := httpapi.NewRouter(deps)
 
 	server := httptest.NewUnstartedServer(router)
 	if http2 {

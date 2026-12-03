@@ -342,6 +342,18 @@ type observedUploadStorage struct {
 func (s observedUploadStorage) PutUpload(ctx context.Context, id storage.UploadIdentity, r io.Reader) (int64, error) {
 	start := time.Now()
 	defer func() { s.m.fs.Add(uint64(time.Since(start))) }()
+	if locker, ok := s.PipelineStorage.(interface {
+		LockUpload(uuid.UUID, bool) (func(), error)
+	}); ok {
+		release, err := locker.LockUpload(id.OperationID, false)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return 0, context.DeadlineExceeded
+	}
 	return s.PipelineStorage.PutUpload(ctx, id, r)
 }
 func (s observedUploadStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error) {

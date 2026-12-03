@@ -24,11 +24,11 @@ backup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backup)
 
 
-def request(url, path, *, data=None, token="", headers=None):
+def request(url, path, *, data=None, token="", headers=None, method=None):
     headers = dict(headers or {})
     if token:
         headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(url + path, data=data, headers=headers)
+    req = urllib.request.Request(url + path, data=data, headers=headers, method=method)
     try:
         # The certificate is generated for this isolated fixture only.
         response = urllib.request.urlopen(req, context=ssl._create_unverified_context(), timeout=10)
@@ -76,7 +76,7 @@ def main():
                 TLS_PEM_FILE=pem, PUBLIC_BASE_URL="https://localhost", HTTPS_BIND="127.0.0.1", HTTPS_PORT="0",
                 INGRESS_SUBNET=subnet + ".0/24", INGRESS_DYNAMIC_RANGE=subnet + ".128/25", PROXY_IP=subnet + ".2",
                 PGDATA_VOLUME=name + "-pg", FILES_VOLUME=name + "-files", UPLOAD_ROLLOUT_ENABLED="true",
-                UPLOAD_JOURNAL_MAX_BYTES="1073741824").items()) + "\n")
+                UPLOAD_JOURNAL_MAX_BYTES="1073741824", UPLOAD_CHUNK_BYTES="1048576").items()) + "\n")
             for suffix in ("-pg", "-files"):
                 subprocess.run(["docker", "volume", "create", name + suffix], check=True, stdout=subprocess.DEVNULL)
             obj = backup.Deployment(env_file)
@@ -131,6 +131,15 @@ def main():
             assert status == 201, body
             file = json.loads(body)
             assert file["sha256"] == hashlib.sha256(payload).hexdigest()
+            part = b"r" * (1 << 20)
+            tail = b"after restore"
+            intent = {"request_id": str(uuid.uuid4()), "name": "drill-resume.bin", "size": len(part) + len(tail)}
+            status, body = request(url, "/api/v1/upload-sessions", data=json.dumps(intent).encode(),
+                                   token=token, headers={"Content-Type": "application/json"})
+            assert status == 201, body
+            session = "/api/v1/upload-sessions/" + json.loads(body)["id"]
+            status, body = request(url, session + "/parts/0", data=part, token=token, method="PUT")
+            assert status == 200 and json.loads(body)["confirmed_bytes"] == len(part)
             # One login already consumed a token; a changing spoofed XFF must
             # not provide a fresh bucket. At least the sixth request is blocked.
             for i in range(6):
@@ -145,6 +154,23 @@ def main():
             status, body = request(target_url, "/api/v1/files/" + file["id"] + "/content", token=token)
             assert status == 200 and body == payload
             assert hashlib.sha256(body).hexdigest() == file["sha256"]
+            status, body = request(target_url, session, token=token)
+            assert status == 200 and json.loads(body)["confirmed_bytes"] == len(part)
+            status, body = request(target_url, session + "/parts/" + str(len(part)), data=tail, token=token, method="PUT")
+            assert status == 200 and json.loads(body)["state"] == "ready"
+            status, _ = request(target_url, session + "/finalize", token=token, method="POST")
+            assert status == 202
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                status, body = request(target_url, session, token=token)
+                state = json.loads(body)
+                if status == 200 and state["state"] == "committed":
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("restored session failed to finalize")
+            status, body = request(target_url, "/api/v1/files/" + state["file_id"] + "/content", token=token)
+            assert status == 200 and hashlib.sha256(body).digest() == hashlib.sha256(part + tail).digest()
             target.compose("stop", "db")
             target.compose("exec", "-T", "app", "/app", "healthcheck")
             try:
@@ -154,7 +180,7 @@ def main():
             else:
                 raise AssertionError("database outage retained readiness")
             wait_status(target_url, "/api/v1/me", 503)
-            print("PASS: TLS-only ingress, XFF rate-limit identity, runtime grants, readiness, paired restore and download SHA-256")
+            print("PASS: TLS-only ingress, XFF rate-limit identity, runtime grants, readiness, paired restore, resumed upload and download SHA-256")
         finally:
             for obj, name in reversed(deployments):
                 obj.compose("down", "--remove-orphans")

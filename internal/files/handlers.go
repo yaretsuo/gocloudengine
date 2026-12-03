@@ -35,12 +35,14 @@ func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) erro
 }
 
 func (h *Handler) uploadLimit() (int64, bool) {
-	limit := h.maxUpload
-	enabled := h.svc.uploader != nil && limit > 0 && limit <= math.MaxInt64-multipartSlack
-	if enabled {
-		limit = min(limit, h.svc.uploader.MaxUploadBytes())
+	if h.svc.uploader == nil {
+		return h.maxUpload, false
 	}
-	return limit, enabled
+	limit := h.svc.uploader.MaxUploadBytes()
+	if h.maxUpload > 0 {
+		limit = min(limit, h.maxUpload)
+	}
+	return limit, limit > 0 && limit <= math.MaxInt64-multipartSlack
 }
 
 // UploadLimits describes the configured per-file ceiling. The pipeline still

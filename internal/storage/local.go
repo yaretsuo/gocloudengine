@@ -164,13 +164,8 @@ func (l *Local) put(ctx context.Context, key, tmp string, r io.Reader) (int64, e
 		return 0, err
 	}
 	// Link has succeeded. Any subsequent failure is NOT proof of absence.
-	for dir := filepath.Dir(filepath.FromSlash(key)); ; dir = filepath.Dir(dir) {
-		if err := l.syncDirectory(dir); err != nil {
-			return written, fmt.Errorf("%w: sync published directory: %w", ErrPublicationUncertain, err)
-		}
-		if dir == "." {
-			break
-		}
+	if err := l.syncDirectoryChain(filepath.Dir(filepath.FromSlash(key))); err != nil {
+		return written, fmt.Errorf("%w: sync published directory: %w", ErrPublicationUncertain, err)
 	}
 	// Both names may survive a process crash between publish and unlink. The
 	// explicit operation cleanup handles either or both names idempotently.
@@ -237,8 +232,7 @@ func (l *Local) publish(tmp, key string) error {
 }
 
 // DeleteUpload removes only this identity's managed attempts and final key.
-// It does not remove journal tombstones or fence a paused writer: callers may
-// explicitly invoke it again if that writer publishes after this pass.
+// The storage lock fences resumable and production multipart writers.
 func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
 	if l.readOnly {
 		return ErrReadOnly
@@ -250,6 +244,11 @@ func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	unlock, err := l.LockUpload(id.OperationID, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// A restored/malformed namespace must not redirect identity cleanup into
 	// another key's shard. The storage root is exclusively managed by the app;
 	// hostile concurrent filesystem mutation is outside that trust contract.

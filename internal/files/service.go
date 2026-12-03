@@ -71,7 +71,8 @@ type UploadWriter interface {
 }
 
 func (s *Service) WithUploader(writer UploadWriter) (*Service, error) {
-	if writer == nil || writer.MaxUploadBytes() <= 0 || s.maxUpload <= 0 || writer.MaxUploadBytes() > s.maxUpload {
+	if writer == nil || writer.MaxUploadBytes() <= 0 || s.maxUpload < 0 ||
+		(s.maxUpload > 0 && writer.MaxUploadBytes() > s.maxUpload) {
 		return nil, fmt.Errorf("upload writer exceeds service size policy")
 	}
 	clone := *s

@@ -240,6 +240,7 @@ func TestBeta5RestoreJanitorBarriers(t *testing.T) {
 
 func TestBeta5LegacyTrashUpgrade(t *testing.T) {
 	s := newRecoveryFixture(t)
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 14
 	require.NoError(t, database.Down(t.Context(), s.db))
 	require.NoError(t, database.Down(t.Context(), s.db))
 	folder, intact, missing := uuid.New(), uuid.New(), uuid.New()

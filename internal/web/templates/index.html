@@ -53,6 +53,7 @@
 							<div id="storage-fill" class="storage-fill"></div>
 						</div>
 						<p id="storage-detail" class="storage-detail">Calculating usage…</p>
+						<p id="storage-quota" class="storage-detail" hidden></p>
 					</div>
 					<div class="sidebar-account">
 						<a href="/settings/2fa" class="account-link">
@@ -103,10 +104,8 @@
 							</div>
 							<p id="upload-summary" class="list-feedback" role="status" aria-live="polite"></p>
 							<div id="upload-details" class="upload-details">
-								<p id="upload-warning" class="list-feedback error" role="alert" hidden>The current file may have been saved. Check the destination before trying again.</p>
 								<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
 								<div class="upload-actions">
-									<button id="upload-cancel" class="btn btn-secondary" type="button" hidden>Stop upload</button>
 									<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
 								</div>
 							</div>

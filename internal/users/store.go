@@ -113,15 +113,15 @@ func (s *PostgresStore) ActivateOTPSecret(ctx context.Context, id uuid.UUID, pen
 func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, error) {
 	const query = `
 		SELECT u.id, u.email, u.quota_bytes, u.created_at,
-		       COALESCE(SUM(f.size), 0)
+		       COALESCE((SELECT sum(size) FROM files WHERE owner_id=u.id), 0),
+		       LEAST(COALESCE((SELECT sum(reserved_bytes) FROM upload_operations
+		                     WHERE owner_id=u.id AND state='pending'),0),9223372036854775807)::bigint
 		FROM users u
-		LEFT JOIN files f ON f.owner_id = u.id
-		WHERE u.id = $1
-		GROUP BY u.id`
+		WHERE u.id = $1`
 
 	var p Profile
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
-		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes,
+		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes, &p.ReservedBytes,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Profile{}, apperr.NotFound("user not found")

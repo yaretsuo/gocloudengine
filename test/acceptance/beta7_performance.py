@@ -64,7 +64,7 @@ class CatalogBenchmark(BackendFixture):
                    '2026-11-24'::timestamptz + i * interval '1 minute'
             FROM generate_series(1, 1000) AS i;
         """)
-        return self.context.storage_state()
+        return self.context.storage_state(indexed_db=True)
 
     def measure(self, state, rate, repetition):
         with self.browser.new_context(storage_state=state, viewport={"width": 1440, "height": 900},
