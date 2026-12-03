@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline upgrade from a built Beta 3 or Beta 5 image, in a disposable Linux VM.
+"""Offline upgrade from a built historical image in a disposable Linux VM.
 
 Requires rootful Docker, OpenSSL and a non-root haproxy system user in the VM.
 Creates new gce-b6-upgrade-* Docker projects and volumes. Stops those projects
@@ -7,7 +7,10 @@ after the drill and leaves their volumes available for inspection.
 """
 import argparse
 from contextlib import ExitStack
+import csv
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -23,7 +26,7 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
-from beta6_load import API, Client, aware_otp, await_next_totp_step, check_transfer, seed_catalog
+from beta6_load import API, BLOCK, MIB, Client, ResumableClient, aware_otp, await_next_totp_step, check_transfer, seed_catalog
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("backup", ROOT / "scripts/backup.py")
@@ -157,7 +160,8 @@ def run(args, root, stack):
     pem.write_bytes((root / "cert.pem").read_bytes() + (root / "key.pem").read_bytes())
     pem.chmod(0o444)  # Host HAProxy starts as root. The temporary source container also reads this mount.
     env = dict(PROD_SECRETS_DIR=root / "secrets", PUBLIC_BASE_URL="https://localhost",
-               UPLOAD_ROLLOUT_ENABLED="true", UPLOAD_JOURNAL_MAX_BYTES="536870912")
+               UPLOAD_ROLLOUT_ENABLED="true", UPLOAD_JOURNAL_MAX_BYTES="536870912",
+               UPLOAD_CHUNK_BYTES=str(MIB), MAX_UPLOAD_BYTES=str(2 << 30))
     name = "gce-b6-upgrade-" + secrets.token_hex(5)
     source_env = root / ".env.source"
     subnet = f"10.237.{secrets.randbelow(254) + 1}"
@@ -201,6 +205,12 @@ def run(args, root, stack):
     trash = client.upload(access, "restore.bin", 4096)
     client.json("file_trash", f"/files/{trash['id']}", method="DELETE", token=access, status=204)
     share = client.json("share", file_path + "/shares", method="POST", token=access, value={}, status=201)
+    session = None
+    if args.schema == 15:
+        resumable = ResumableClient(f"https://localhost:{port}", root / "cert.pem")
+        session = resumable.begin(access, "open-before-upgrade.bin", MIB + 9)
+        path = "/upload-sessions/" + session["id"]
+        session = resumable.put_part(access, path, 0, MIB)
     user["otp"] = client.json("otp_setup", "/auth/otp/setup", method="POST", token=access,
                               value={"password": user["password"]})["otp_secret"]
     client.json("otp_confirm", "/auth/otp/confirm", method="POST", token=access, value={"code": aware_otp(user["otp"])})
@@ -213,10 +223,14 @@ def run(args, root, stack):
     target, target_env, restored, ingress, proxy_log = install_target(root, env, args.target_image, account, stack, args.pg_image)
     timed(summary, "target_restore_s", backup.restore, target, archive)
     assert target.sql(credentials_query) == credentials
-    timed(summary, "migration_13_s", target.compose, "run", "--rm", "--no-deps", "-T", "migrate")
+    timed(summary, "migration_s", target.compose, "run", "--rm", "--no-deps", "-T", "migrate")
     target.compose("run", "--rm", "--no-deps", "-T", "db-grants")
-    assert target.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() == b"13:false"
-    assert target.sql(backup.JOURNAL_SQL) == (archive / "journal.csv").read_bytes()
+    assert target.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() == f"{args.target_schema}:false".encode()
+    assert target.sql(credentials_query) == credentials
+    expected = list(backup.rows(archive / "journal.csv"))
+    actual = list(csv.DictReader(io.StringIO(target.sql(backup.JOURNAL_SQL).decode())))
+    assert len(actual) == len(expected)
+    assert all({field: after[field] for field in before} == before for before, after in zip(expected, actual))
     summary["db_cgroup_after_migration"] = db_memory(target)
     deploy_app(target)
     wait_ready(restored)
@@ -261,7 +275,43 @@ def run(args, root, stack):
     deploy_app(target)
     wait_ready(restored)
     restored.upload(access, "gate-on.bin", 1024)
-    print(json.dumps(dict(result="PASS", original_schema=args.schema, pg_image=args.pg_image,
+    if session:
+        resumed = ResumableClient(f"https://localhost:{restored.port}", root / "cert.pem")
+        path = "/upload-sessions/" + session["id"]
+        state = resumed.json("upload_status", path, token=access)
+        assert state["state"] == "pending" and state["confirmed_bytes"] == MIB
+        assert state["prefix_sha256"] == session["prefix_sha256"]
+        tail = b"continues"
+        resumed.json("resume_tail", f"{path}/parts/{MIB}", method="PUT", token=access, body=tail)
+        saved_session = resumed.finish(access, path)
+        _, body = resumed.call("resumed_sha256", f"{API}/files/{saved_session['id']}/content", token=access, download=True)
+        assert body == (MIB + len(tail), hashlib.sha256(BLOCK + tail).hexdigest())
+
+    if args.rollback:
+        stop(target)
+        rollback_env = root / ".env.rollback"
+        rollback_values = dict(values, COMPOSE_PROJECT_NAME=name + "-rollback",
+                               PGDATA_VOLUME=name + "-rollback-db", FILES_VOLUME=name + "-rollback-files")
+        for key in ("PGDATA_VOLUME", "FILES_VOLUME"):
+            subprocess.run(["docker", "volume", "create", rollback_values[key]], check=True, stdout=subprocess.DEVNULL)
+        rollback_env.write_text("".join(f"{key}={value}\n" for key, value in rollback_values.items()))
+        rollback = backup.Deployment(rollback_env)
+        rollback.command += ["-f", str(override)]
+        stack.callback(stop, rollback)
+        timed(summary, "rollback_s", backup.restore, rollback, archive)
+        assert rollback.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() == f"{args.schema}:false".encode()
+        assert rollback.sql(credentials_query) == credentials
+        rollback.compose("up", "-d", "--wait", "--no-build", "--pull", "never", "app", "proxy")
+        port = rollback.compose("port", "proxy", "8443", capture=True).decode().strip().rsplit(":", 1)[1]
+        reverted = Client(f"https://localhost:{port}", root / "cert.pem")
+        wait_ready(reverted)
+        await_next_totp_step()
+        rollback_access = reverted.login(user)["access_token"]
+        _, body = reverted.call("rollback_sha256", API + file_path + "/content", token=rollback_access, download=True)
+        assert body == (size, saved["sha256"])
+
+    print(json.dumps(dict(result="PASS", original_schema=args.schema, target_schema=args.target_schema,
+                          resumed_open_session=bool(session), rollback=args.rollback, pg_image=args.pg_image,
                           file_bytes=size, catalog_rows=args.catalog_rows, **summary)), flush=True)
 
 
@@ -301,7 +351,9 @@ def wait_metrics(target, client, ingress):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-tag", required=True, help="already built gocloudengine image tag")
-    parser.add_argument("--schema", required=True, type=int, choices=(12, 13))
+    parser.add_argument("--schema", required=True, type=int, choices=(12, 13, 14, 15))
+    parser.add_argument("--target-schema", type=int, choices=(13, 15), default=15)
+    parser.add_argument("--rollback", action="store_true", help="restore the original copy with the old image into new volumes")
     parser.add_argument("--target-image", required=True)
     parser.add_argument("--pg-image", default=json.loads((ROOT / "scripts/ci/images.lock.json").read_text())["postgres16"])
     parser.add_argument("--large", action="store_true", help="transfer and restore one GiB fixture")

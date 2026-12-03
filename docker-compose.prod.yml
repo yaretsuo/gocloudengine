@@ -2,7 +2,7 @@
 name: gocloudengine-prod
 
 x-app: &app
-  image: gocloudengine:${VERSION:?set VERSION to a tested release}
+  image: ${APP_IMAGE:-gocloudengine:${VERSION:?set VERSION to a tested release}}
   build:
     context: .
     args:

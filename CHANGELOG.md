@@ -1,0 +1,10 @@
+# Changelog
+
+## v1.0.0-rc.1
+
+- The release workflow builds a Linux amd64 candidate with a local GHCR tag, checks both deployment profiles and assembles one installer for production and lightweight.
+- Production Compose accepts a digest-pinned application image from `APP_IMAGE`. The versioned local archive works with both profiles.
+- GitHub Actions runs the existing Firefox regressions and retains results alongside Chromium. The JavaScript step includes session and fixture checks.
+- Installation, upgrade, paired recovery and rollback instructions cover schema 15 and the earlier supported source schemas.
+
+RC1 carries forward Beta 7 Final's resumable uploads, Unlimited quota for new accounts, and approved interface. Existing finite quotas, including zero, retain their values. [Release notes](docs/RELEASE_NOTES.md) · [Acceptance](docs/RC1_ACCEPTANCE.md)

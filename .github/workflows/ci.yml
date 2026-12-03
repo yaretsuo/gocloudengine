@@ -85,9 +85,9 @@ jobs:
           retention-days: 14
 
   browser:
-    name: Chromium fixtures and real Go + PostgreSQL E2E
+    name: Browser fixtures and Chromium / Firefox with real Go + PostgreSQL
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,26 +107,21 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r test/acceptance/requirements.lock
       - name: Select official Ubuntu mirror before Playwright APT
         run: sudo python3 scripts/ci/playwright_apt.py
-      - name: Install Chromium system dependencies
+      - name: Install Chromium and Firefox system dependencies
         timeout-minutes: 8
         run: |
           set -euo pipefail
           printf 'Acquire::Retries "2";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\nAPT::Update::Error-Mode "any";\n' |
             sudo tee /etc/apt/apt.conf.d/99gce-playwright >/dev/null
-          python -m playwright install-deps chromium
-      - run: python -m playwright install chromium
+          python -m playwright install-deps chromium firefox
+      - run: python -m playwright install chromium firefox
       - name: Shipped JS upload, bounded preview and PDF transport regressions
         run: |
           NODE="$(python -c 'from playwright._impl._driver import compute_driver_executable; print(compute_driver_executable()[0])')"
-          "$NODE" --check internal/web/static/js/app.js
-          "$NODE" --check internal/web/static/js/catalog.js
-          "$NODE" --check internal/web/static/js/navigation.js
-          "$NODE" --check internal/web/static/js/drag-drop.js
-          "$NODE" --check internal/web/static/js/directory.js
-          "$NODE" --check internal/web/static/js/transfers.js
-          "$NODE" --check internal/web/static/js/thumbnails.js
+          for file in internal/web/static/js/*.js; do "$NODE" --check "$file"; done
           "$NODE" assets/lucide-sprite.cjs --check
-          "$NODE" --test --test-isolation=none --test-concurrency=1 test/acceptance/b8_test.cjs test/acceptance/pdf_test.mjs > artifacts/browser/b8-js.log 2>&1
+          "$NODE" --test --test-isolation=none --test-concurrency=1 \
+            test/acceptance/{browser_fixture,session,b8}_test.cjs test/acceptance/pdf_test.mjs > artifacts/browser/b8-js.log 2>&1
       - name: B4/B5 controlled HTTP fixture tests (not backend E2E)
         run: |
           CHROMIUM_PATH="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
@@ -144,10 +139,19 @@ jobs:
         run: python test/acceptance/beta5_directory.py > artifacts/browser/beta5-directory.log 2>&1
       - name: Beta 7 directory views, bounded thumbnails and browser upload evidence
         run: python test/acceptance/beta7_browser.py > artifacts/browser/beta7.log 2>&1
+      - name: Firefox UI, navigation, drag and drop and pause / resume
+        env:
+          GCE_BETA4_BROWSER: firefox
+          GCE_BETA5_BROWSER: firefox
+          GCE_BETA7_BROWSER: firefox
+        run: |
+          for suite in beta4_browser beta5_browser beta5_navigation beta5_directory beta7_browser; do
+            python "test/acceptance/$suite.py" > "artifacts/browser/firefox-$suite.log" 2>&1
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:
-          name: chromium-evidence
+          name: browser-evidence
           path: artifacts/
           if-no-files-found: error
           retention-days: 14

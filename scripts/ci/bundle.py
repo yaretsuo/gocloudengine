@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a local linux/amd64 image and the lightweight installation kit."""
+"""Package a local linux/amd64 image and the installation kit."""
 import argparse
 import gzip
 import json
@@ -16,14 +16,24 @@ from tools import ROOT
 
 KIT_FILES = (
     "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "docker-compose.prod.yml",
     "docker-compose.lightweight.yml",
+    "deploy/haproxy.cfg",
     "deploy/haproxy.lightweight.cfg",
+    "deploy/production.env.example",
     "deploy/lightweight.env.example",
     "deploy/postgres",
     "scripts/backup.py",
     "scripts/prod-secrets.py",
+    "docs/INSTALL.md",
     "docs/LIGHTWEIGHT.md",
+    "docs/UPGRADE.md",
+    "docs/RELEASE_NOTES.md",
     "docs/BETA6_BENCHMARKS.md",
+    "docs/BETA7_LARGE_FILES.md",
+    "docs/CHUNKED_UPLOAD_DESIGN.md",
     "docs/B2_IMPLEMENTATION.md",
     "docs/A02_STAGE7.md",
 )
@@ -46,8 +56,8 @@ def archive_metadata(path):
 
 
 def build(version, output):
-    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
-        raise ValueError("use a fixed version such as v0.1.0-beta.6")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version):
+        raise ValueError("use a fixed Docker tag such as v1.0.0-rc.1")
     inspect_docker()
     if git("status", "--porcelain"):
         raise ValueError("package the image from a clean checkout")
@@ -74,7 +84,7 @@ def build(version, output):
                 if archive.wait():
                     raise RuntimeError("Docker image export failed")
     subprocess.run(["git", "archive", "--format=tar.gz", "--prefix=gocloudengine/",
-                    "--output=" + str(output / (name + "-lightweight.tar.gz")), revision, *KIT_FILES],
+                    "--output=" + str(output / (name + "-install.tar.gz")), revision, *KIT_FILES],
                    cwd=ROOT, check=True)
     (output / "image.json").write_text(json.dumps({
         "version": version,

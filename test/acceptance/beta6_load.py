@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Beta 6 against a disposable gce-b6* Compose project and loopback TLS."""
+"""Exercise a disposable Beta 6 or RC1 Compose project over loopback TLS."""
 import argparse
 import base64
 from collections import Counter, defaultdict
@@ -142,6 +142,63 @@ class Client:
         return connection
 
 
+class ResumableClient(Client):
+    def begin(self, token, name, size, status=201):
+        return self.json("upload_session", "/upload-sessions", method="POST", token=token,
+                         value={"request_id": str(uuid.uuid4()), "name": name, "size": size}, status=status)
+
+    def put_part(self, token, path, offset, length, pace=0):
+        def data():
+            started = time.monotonic()
+            for position in range(0, length, MIB):
+                block = BLOCK[:min(MIB, length - position)]
+                yield block
+                if pace:
+                    time.sleep(max(0, started + (position + len(block)) / (pace * MIB) - time.monotonic()))
+
+        return self.json("upload_part", f"{path}/parts/{offset}", method="PUT", token=token, body=data(),
+                         headers={"Content-Length": str(length)}, upload_size=length)
+
+    def disconnect_part(self, token, path, offset, length, acknowledged):
+        with self.connect() as connection:
+            connection.putrequest("PUT", f"{API}{path}/parts/{offset}")
+            connection.putheader("Authorization", "Bearer " + token)
+            connection.putheader("Content-Length", str(length))
+            connection.endheaders()
+            connection.send(BLOCK[:128 * 1024])
+        state = self.json("upload_resume", path, token=token)
+        if (state["confirmed_bytes"], state["prefix_sha256"]) != (offset, acknowledged["prefix_sha256"]):
+            raise AssertionError("an incomplete part changed the confirmed prefix")
+
+    def finish(self, token, path):
+        self.json("upload_finalize", path + "/finalize", method="POST", token=token, status=(200, 202))
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            state = self.json("upload_verify", path, token=token)
+            if state["state"] == "committed":
+                return self.json("upload_metadata", "/files/" + state["file_id"], token=token)
+            if state.get("finalize_error") or state["state"] in ("expired", "aborted"):
+                raise AssertionError("server failed to verify the upload")
+            time.sleep(.25)
+        raise TimeoutError("upload finalization timed out")
+
+    def upload(self, token, name, size, *, pace=0):
+        started = time.monotonic()
+        state = self.begin(token, name, size)
+        path = "/upload-sessions/" + state["id"]
+        chunk_size = state["chunk_bytes"]
+        for offset in range(0, size, chunk_size):
+            length = min(chunk_size, size - offset)
+            if size == 1 << 30 and pace and offset == 512 * MIB:
+                self.disconnect_part(token, path, offset, length, state)
+            state = self.put_part(token, path, offset, length, pace)
+            if state["confirmed_bytes"] != offset + length:
+                raise AssertionError("the server did not confirm the whole part")
+        saved = self.finish(token, path)
+        self.samples.add("upload_1g" if size == 1 << 30 else "upload_small", 200, started, size)
+        return saved
+
+
 def multipart(name):
     pre = (
         f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
@@ -190,8 +247,8 @@ def seed_catalog(dc, sql, owner, folder, count):
 def prepare(args, client):
     dc = ["docker", "compose", "--env-file", str(args.env_file), "-f", str(args.compose_file)]
     config = json.loads(subprocess.check_output(dc + ["config", "--format", "json"]))
-    if not config["name"].startswith("gce-b6"):
-        raise ValueError("prepare requires a disposable gce-b6* Compose project")
+    if not config["name"].startswith(("gce-b6", "gce-rc1-")):
+        raise ValueError("prepare requires a disposable gce-b6* or gce-rc1-* Compose project")
     admin = config["services"]["db"]["environment"]["POSTGRES_USER"]
 
     def sql(statement):
@@ -330,22 +387,10 @@ def peak(args, client, fixture):
     await_next_totp_step()
     primary = client.login(fixture["primary"])["access_token"]
     second = client.login(fixture["second"])["access_token"]
-    first = client.hold_upload(primary)
-    other = None
-    try:
-        time.sleep(1)
-        if args.staging_only:
-            result = client.upload(second, "no-staging.bin", 64, status=503)
-            expect_resource(result, "staging")
-        else:
-            expect_resource(client.upload(primary, "same-owner.bin", 64, status=503), "uploads_user")
-            other = client.hold_upload(second)
-            time.sleep(1)
-            expect_resource(client.upload(primary, "over-global.bin", 64, status=503), "uploads_global")
-    finally:
-        first.close()
-        if other:
-            other.close()
+    if args.chunked:
+        peak_sessions(args, client, primary, second)
+    else:
+        peak_multipart(args, client, primary, second)
 
     if not args.staging_only:
         if fixture["legacy"] is None:
@@ -373,6 +418,48 @@ def peak(args, client, fixture):
     print(json.dumps({"peak": "ok", "staging_only": args.staging_only, "samples": client.samples.summary()}), flush=True)
 
 
+def peak_multipart(args, client, primary, second):
+    first = client.hold_upload(primary)
+    other = None
+    try:
+        time.sleep(1)
+        if args.staging_only:
+            result = client.upload(second, "no-staging.bin", 64, status=503)
+            expect_resource(result, "staging")
+        else:
+            expect_resource(client.upload(primary, "same-owner.bin", 64, status=503), "uploads_user")
+            other = client.hold_upload(second)
+            time.sleep(1)
+            expect_resource(client.upload(primary, "over-global.bin", 64, status=503), "uploads_global")
+    finally:
+        first.close()
+        if other:
+            other.close()
+
+
+def peak_sessions(args, client, primary, second):
+    path = "/upload-sessions/"
+    first = client.begin(primary, "paused-first.bin", 1 << 30)
+    other = None
+    try:
+        if args.staging_only:
+            expect_resource(client.begin(second, "no-staging.bin", 64, status=503), "staging")
+        else:
+            expect_resource(client.begin(primary, "same-owner.bin", 64, status=503), "uploads_user")
+            other = client.begin(second, "paused-second.bin", 1 << 30)
+            expect_resource(client.begin(primary, "over-global.bin", 64, status=503), "uploads_global")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                parts = [pool.submit(client.put_part, token, path + state["id"], 0, state["chunk_bytes"], 16)
+                         for token, state in ((primary, first), (second, other))]
+                assert [part.result()["confirmed_bytes"] for part in parts] == [first["chunk_bytes"], other["chunk_bytes"]]
+    finally:
+        client.json("upload_cancel", path + first["id"], method="DELETE", token=primary)
+        if other:
+            client.json("upload_cancel", path + other["id"], method="DELETE", token=second)
+    if args.staging_only:
+        time.sleep(6)  # Allow the lightweight reconciler to reclaim the cancelled reservation.
+
+
 def expect_resource(data, reason):
     if data["error"]["code"] != "resource_" + reason:
         raise AssertionError(f"expected resource_{reason}")
@@ -383,6 +470,7 @@ def main():
     parser.add_argument("--url", required=True)
     parser.add_argument("--ca", type=Path, required=True)
     parser.add_argument("--fixture", type=Path, required=True)
+    parser.add_argument("--chunked", action="store_true", help="use upload sessions with interrupted parts")
     modes = parser.add_subparsers(dest="mode", required=True)
     setup = modes.add_parser("prepare")
     setup.add_argument("--env-file", type=Path, required=True)
@@ -395,7 +483,7 @@ def main():
     burst = modes.add_parser("peak")
     burst.add_argument("--staging-only", action="store_true")
     args = parser.parse_args()
-    client = Client(args.url, args.ca)
+    client = (ResumableClient if args.chunked else Client)(args.url, args.ca)
     if args.mode == "prepare":
         if args.fixture.exists():
             parser.error("fixture already exists")

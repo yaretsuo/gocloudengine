@@ -10,7 +10,7 @@ Upload, find, organize, restore and share files on your own infrastructure — w
 TOTP two-factor authentication, streaming transfers and public share links.
 
 [![Go](https://img.shields.io/github/go-mod/go-version/yaretsuo/gocloudengine?logo=go&logoColor=white&label=Go&color=00ADD8)](https://go.dev)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2F%2017-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 [![CI](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -58,24 +58,17 @@ TOTP two-factor authentication, streaming transfers and public share links.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
-## Lightweight deployment
+## Deployment
 
-Beta 6 provides a Linux amd64 Compose profile with two long-running containers,
-GoCloudEngine and PostgreSQL. HAProxy on the host terminates TLS and reaches the app
-through a Unix socket authenticated by peer UID. Install from the versioned image
-archive or a registry image pinned by digest. [Install and operate](docs/LIGHTWEIGHT.md)
-· [Measured resource limits](docs/BETA6_BENCHMARKS.md)
+The v1.0.0-rc.1 Linux amd64 kit supports the production profile with containerized TLS and the
+lightweight profile with two persistent containers, GoCloudEngine and PostgreSQL.
+Lightweight uses HAProxy on the host and a Unix socket authenticated by peer UID.
+Both profiles accept the versioned archive or a registry image pinned by digest.
+[Installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [Release notes](docs/RELEASE_NOTES.md)
 
-The tested minimum is **768 MiB RAM and 1 vCPU** for the full server with Docker,
-PostgreSQL and host HAProxy. Peak authentication triggered a system OOM on the
-512 MiB VM. The recommended profile is **1 GiB RAM**. [Benchmark results](docs/BETA6_BENCHMARKS.md)
-
-The hardened production Compose with containerized TLS remains available for
-larger hosts. [Production deployment](docs/B2_IMPLEMENTATION.md)
-
-Beta 7 reuses the Beta 6 server profile. The release work covers the web interface,
-transfer feedback and browser performance. [Implementation](docs/BETA7_IMPLEMENTATION.md) ·
-[Browser measurements](docs/BETA7_PERFORMANCE.md)
+Beta 6 confirmed **768 MiB RAM and 1 vCPU** for the entire lightweight server.
+The RC1 acceptance report records the minimum for the candidate with chunked uploads, the
+tested digest and the release decision. [RC1 acceptance](docs/RC1_ACCEPTANCE.md) · [Beta 6 benchmarks](docs/BETA6_BENCHMARKS.md)
 
 In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
 items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
@@ -105,8 +98,8 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. Beta 7 Final requires clean schema 15
-on the primary. [Upgrade notes](docs/BETA7_IMPLEMENTATION.md#переход-на-схему-14)
+and maintenance binaries before migration and activation. RC1 requires clean schema 15
+on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
 
@@ -281,7 +274,7 @@ make check                  # gofmt, mod verify/tidy, version/action pins
 make lint                   # pinned golangci-lint, explicit B6 baseline; full report retained
 make test-integration POSTGRES=16  # real isolated PostgreSQL, integration tags, cmd/app too
 make test-integration POSTGRES=17
-make test-critical          # 13 barrier-based SQL regressions, each repeated 3 times
+make test-critical          # barrier-based SQL regressions, each repeated 3 times
 make fuzz                  # five bounded fuzz targets, 3 seconds each
 ```
 
@@ -310,9 +303,9 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
-The CI Chromium job selects the signed official Ubuntu archive before Playwright first
-invokes APT, then installs OS dependencies and the browser. APT has bounded retries and
-timeouts; any installation failure still fails the job. Browser fixtures and real backend
+The CI browser job selects the signed official Ubuntu archive before Playwright first
+invokes APT, then installs OS dependencies and both browsers. APT has bounded retries and
+timeouts. Browser fixtures and real backend
 E2E remain required. See [CI runner recovery](docs/CI_RUNNER_RECOVERY.md) for the current
 runner incident and Docker restart diagnostics.
 
@@ -327,10 +320,10 @@ make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.4, linux/amd6
 python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 ```
 
-`release.yml` runs on version tags or explicit dispatch, repeats CI, builds/checks the
-binary twice, verifies it equals the container binary, generates SBOM/checksums and runs
-a production TLS/readiness/restore smoke. It saves candidates as Actions artifacts and
-**does not publish a release or registry image**. These workflows reference no publishing secrets.
+`release.yml` runs on version tags or explicit dispatch, repeats CI, compares two binary
+builds, verifies equality with the container binary and runs the production and lightweight
+smoke tests. The Linux amd64 image receives a local GHCR tag. The workflow retains candidates,
+installation kits, SBOMs and checksums as Actions artifacts with read-only permissions.
 For a local uncommitted dry-run use `release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 Both modes require the exact official Go toolchain; `--allow-dirty` does not bypass
@@ -355,8 +348,8 @@ Focused PDF parser/lifecycle regressions run without npm dependencies:
 
 ## Production operations and limits
 
-Use [B2 production deployment](docs/B2_IMPLEMENTATION.md), not the development Compose,
-for public TLS ingress, secrets, DB role separation and hardening. Paired offline backup:
+Use the production or lightweight profile for public TLS ingress, secrets and DB role
+separation. Run these commands for a paired offline backup and recovery. [Installation](docs/INSTALL.md)
 
 ```bash
 python3 scripts/backup.py --env-file .env.prod backup backups/NEW_EMPTY_DIRECTORY
@@ -365,7 +358,7 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Upgrade to schema 15 with writers and maintenance stopped and a verified paired backup. Run `app migrate up`, then apply the runtime grants in production or lightweight Compose. Existing file names, accounts, quotas and upload tombstones are preserved. A dirty state or an unknown migration result requires inspection on the primary. Rollback restores the matching database and storage backup into a fresh recovery target. [Upgrade and rollback](docs/BETA7_LARGE_FILES.md#обновление-и-копии)
+Upgrade to schema 15 with writers and maintenance stopped and a verified paired backup. Run `app migrate up`, then apply the runtime grants in production or lightweight Compose. Existing file names, accounts, quotas and upload tombstones are preserved. A dirty state or an unknown migration result requires inspection on the primary. Rollback restores the matching database and storage backup into a fresh recovery target. [Upgrade and rollback](docs/UPGRADE.md)
 
 Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
 

@@ -65,6 +65,8 @@ def main():
     while True:
         seconds = time.monotonic() - started
         sample = dict(seconds=seconds, host=counters(Path("/proc/meminfo")))
+        with Path("/proc/stat").open() as stat:
+            sample["cpu_ticks"] = [int(field) for field in stat.readline().split()[1:]]
         sample["containers"] = {
             name: dict(memory(path), rss_kib=counters(Path(f"/proc/{pid}/status"))["VmRSS"])
             for name, (pid, path) in containers.items()
