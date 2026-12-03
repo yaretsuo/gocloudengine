@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/yaretsuo/gocloudengine/internal/files"
 )
 
 func TestLoginPageRendersWithTotpField(t *testing.T) {
@@ -128,6 +130,7 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 	for _, path := range []string{
 		"/static/vendor/tailwind.min.css",
 		"/static/vendor/lucide.min.js",
+		"/static/vendor/lucide.svg",
 		"/static/vendor/InterVariable.woff2",
 		"/static/vendor/pdfjs/pdf.min.mjs",
 		"/static/vendor/pdfjs/pdf.worker.min.mjs",
@@ -178,5 +181,18 @@ func TestSetupPageRenders(t *testing.T) {
 	require.Contains(t, body, `id="setup-confirm"`)
 	require.Contains(t, body, `id="setup-confirm-error"`)
 	require.Contains(t, body, "/static/vendor/tailwind.min.css")
-	require.Contains(t, body, "/static/vendor/lucide.min.js")
+	require.Contains(t, body, "/static/vendor/lucide.svg#shield-check")
+}
+
+func TestSharedDownloadPageRendersFileDetails(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/s/sample-token", nil)
+	NewHandler().ShareDownload(rec, req, files.File{Name: "Design <draft> & notes.pdf", Size: 2048})
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "text/html; charset=utf-8", rec.Header().Get("Content-Type"))
+	require.Contains(t, rec.Body.String(), "Design &lt;draft&gt; &amp; notes.pdf")
+	require.Contains(t, rec.Body.String(), "2.0 KiB")
+	require.Contains(t, rec.Body.String(), `href="?download=1"`)
+	require.NotContains(t, rec.Body.String(), "sample-token")
 }

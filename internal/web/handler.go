@@ -6,11 +6,13 @@ package web
 
 import (
 	"embed"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
@@ -24,6 +26,7 @@ var (
 	loginTmpl            = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
 	setupTmpl            = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
 	indexTmpl            = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
+	shareDownloadTmpl    = template.Must(template.ParseFS(templatesFS, "templates/share-download.html"))
 	shareUnavailableTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-unavailable.html"))
 )
 
@@ -72,6 +75,32 @@ func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 
 type loginData struct {
 	Email string
+}
+
+// ShareDownload renders metadata after the share capability has been checked.
+func (h *Handler) ShareDownload(w http.ResponseWriter, r *http.Request, file files.File) {
+	data := struct {
+		Name string
+		Size string
+	}{Name: file.Name, Size: shareSize(file.Size)}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := shareDownloadTmpl.Execute(w, data); err != nil {
+		httpx.LoggerFrom(r.Context()).Error("write shared download page", "error", err)
+	}
+}
+
+func shareSize(bytes int64) string {
+	if bytes < 1024 {
+		return fmt.Sprintf("%d B", bytes)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	size := float64(bytes) / 1024
+	unit := 0
+	for size >= 1024 && unit < len(units)-1 {
+		size /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.1f %s", size, units[unit])
 }
 
 // ShareUnavailable is the same page for unknown, expired and revoked links.

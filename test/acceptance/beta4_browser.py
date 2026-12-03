@@ -238,7 +238,7 @@ class Beta4(BackendFixture):
 
         self.page.route(FILES, delay_upload)
         self.page.locator("#file-input").set_input_files([small_file("one.txt"), small_file("two.txt")])
-        expect(self.page.locator(".upload-result")).to_have_text(["Uploading…", "Waiting"])
+        expect(self.page.locator(".upload-result")).to_have_text([re.compile(r"^(Uploading…|Awaiting server confirmation)$"), "Waiting"])
         self.root()
         self.open_folder("Other")
         expect(self.page.locator("#file-count")).to_have_text("0")

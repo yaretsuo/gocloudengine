@@ -17,6 +17,7 @@ function navigateTo(path, { trigger, replace = false } = {}) {
 	const entry = history.state;
 	if (entry?.path === route.path && location.pathname === route.path) {
 		if (renderedEntry === entry.key) {
+			clearDirectorySelection();
 			showRouteSearch("");
 			document.getElementById(catalog ? "catalog-heading" : "directory-heading").focus();
 		}
@@ -58,6 +59,9 @@ function dismissPreview() {
 function setRoutePanel(message, { failed = false, retry = false } = {}) {
 	const panel = document.getElementById("route-panel");
 	panel.hidden = !message;
+	panel.classList.toggle("is-error", failed);
+	document.getElementById("route-icon").hidden = !failed;
+	document.getElementById("route-skeleton").hidden = failed || !message;
 	const text = document.getElementById("route-message");
 	text.textContent = message;
 	document.getElementById("route-home").hidden = !failed;
@@ -68,6 +72,8 @@ function setRoutePanel(message, { failed = false, retry = false } = {}) {
 function resetRouteView() {
 	renderedEntry = null;
 	directFileParent = null;
+	clearDirectorySelection();
+	thumbnailObserver?.clear();
 	showCatalog("files");
 	for (const kind of ["file", "folder"]) {
 		listings[kind]?.controller.abort();

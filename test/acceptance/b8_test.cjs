@@ -54,7 +54,9 @@ test("logout during ticket issuance cannot start a late native download",async()
 test("closing PDF preview destroys only its task, not an independent native download",async()=>{
     const h=ui(),entered=deferred(),reply=deferred();let ticketSignal,destroyed=0,requests=0;
     const get=h.context.document.getElementById;
-    h.context.document.getElementById=id=>id==='preview-modal'?{hidden:false}:get(id);
+    const attributes = new Map();
+    const dialog = { hidden: false, setAttribute(name, value) { attributes.set(name, value); } };
+    h.context.document.getElementById=id=>id==='preview-modal'?dialog:get(id);
     h.context.document.body.classList={remove(){}};
     h.context.previewTask={destroyed:false,destroy(){this.destroyed=true;destroyed++;return Promise.resolve();}};
     vm.runInContext('previewRequest=new AbortController();activeTransfers.add(previewRequest);pdfLoadingTask=previewTask;pdfDoc={};',h.context);
@@ -62,6 +64,8 @@ test("closing PDF preview destroys only its task, not an independent native down
     const pending=h.context.downloadFile({id:fileID,name:'preview.pdf'});
     await entered.promise;
     h.context.closePreview();
+    assert.equal(dialog.inert, true);
+    assert.equal(attributes.get("aria-hidden"), "true");
     assert.equal(destroyed,1);
     assert.equal(ticketSignal.aborted,false);
     reply.resolve(Response.json({url:`/dl/${fileID}/${'A'.repeat(43)}`}));

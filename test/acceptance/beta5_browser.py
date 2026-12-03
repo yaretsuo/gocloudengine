@@ -37,7 +37,7 @@ class Beta5(BackendFixture):
     def navigate(self, label):
         if self.page.locator("#sidebar-toggle").is_visible():
             self.page.get_by_role("button", name="Open menu").press("Enter")
-        self.page.get_by_role("navigation", name="File and account navigation").get_by_role(
+        self.page.get_by_role("navigation", name="Workspace", exact=True).get_by_role(
             "button", name=label, exact=True
         ).press("Enter")
 

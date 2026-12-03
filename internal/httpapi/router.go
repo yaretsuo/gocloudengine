@@ -86,7 +86,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Mount("/static", http.FileServer(http.FS(web.StaticFS)))
 
 	// Public share links: the opaque token is the capability, no auth header.
-	publicDownload := d.SharesHandler.PublicDownload(d.WebHandler.ShareUnavailable)
+	publicDownload := d.SharesHandler.PublicDownload(d.WebHandler.ShareUnavailable, d.WebHandler.ShareDownload)
 	r.Get("/s/{token}", publicDownload)
 	r.Head("/s/{token}", publicDownload)
 	native := downloads.NewHandler(d.Issuer, d.FilesHandler)

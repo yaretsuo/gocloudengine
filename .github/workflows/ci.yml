@@ -122,6 +122,10 @@ jobs:
           "$NODE" --check internal/web/static/js/catalog.js
           "$NODE" --check internal/web/static/js/navigation.js
           "$NODE" --check internal/web/static/js/drag-drop.js
+          "$NODE" --check internal/web/static/js/directory.js
+          "$NODE" --check internal/web/static/js/transfers.js
+          "$NODE" --check internal/web/static/js/thumbnails.js
+          "$NODE" assets/lucide-sprite.cjs --check
           "$NODE" --test --test-isolation=none --test-concurrency=1 test/acceptance/b8_test.cjs test/acceptance/pdf_test.mjs > artifacts/browser/b8-js.log 2>&1
       - name: B4/B5 controlled HTTP fixture tests (not backend E2E)
         run: |
@@ -138,6 +142,8 @@ jobs:
         run: python test/acceptance/beta5_navigation.py > artifacts/browser/beta5-navigation.log 2>&1
       - name: Beta 5 directory actions and drag and drop
         run: python test/acceptance/beta5_directory.py > artifacts/browser/beta5-directory.log 2>&1
+      - name: Beta 7 directory views, bounded thumbnails and browser upload evidence
+        run: python test/acceptance/beta7_browser.py > artifacts/browser/beta7.log 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:

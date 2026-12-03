@@ -6,11 +6,13 @@ loaded from a third-party CDN at runtime.
 | File | Version | License |
 |---|---|---|
 | `tailwind.min.css` | Tailwind CSS 3.4.17 (built from `tailwind.config.js` + `assets/tailwind.input.css`) | MIT |
-| `lucide.min.js` | Lucide 0.468.0 (UMD build) | ISC (`LUCIDE-LICENSE.txt`) |
+| `lucide.svg`, `lucide.min.js` | Lucide 0.468.0 (runtime SVG sprite and pinned source UMD) | ISC (`LUCIDE-LICENSE.txt`) |
 | `InterVariable.woff2` | Inter 4.1 (variable font) | SIL OFL 1.1 (`INTER-LICENSE.txt`) |
 | `pdfjs/pdf.min.mjs`, `pdfjs/pdf.worker.min.mjs` + resources | PDF.js 6.5.438 | Apache-2.0 (`pdfjs/PDFJS-LICENSE.txt`) |
 
 Rebuild the Tailwind file with `make assets` (requires the Tailwind standalone CLI).
+Rebuild the Lucide sprite with `node assets/lucide-sprite.cjs` and verify it with
+`node assets/lucide-sprite.cjs --check`. The app requests the sprite.
 
 ## Provenance and reproducible rebuilds
 

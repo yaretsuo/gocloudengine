@@ -2,7 +2,6 @@
 // access token kept in localStorage.
 
 const session = CloudSession.create();
-const THEME_KEY = "theme";
 
 let currentFolderId = null; // null = root
 let folderPath = []; // [{ id, name }] from root to the current folder
@@ -19,7 +18,6 @@ let pdfRenderTask = null;
 let pdfRenderId = 0;
 let pdfPageNumber = 1;
 let pdfScale = 1;
-let uploadRequest = null;
 const activeTransfers = new Set();
 const IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_BYTES = 32 * 1024 * 1024;
@@ -36,36 +34,10 @@ window.addEventListener("storage", (event) => {
     }
 });
 
-/* ---------------- theme & icons ---------------- */
+/* ---------------- icons ---------------- */
 
-function refreshIcons() {
-	if (window.lucide && typeof window.lucide.createIcons === "function") {
-		window.lucide.createIcons();
-	}
-}
-
-function applyTheme(dark, persist) {
-	document.documentElement.classList.toggle("dark", dark);
-	if (persist) {
-		try { localStorage.setItem(THEME_KEY, dark ? "dark" : "light"); } catch { /* ignore */ }
-	}
-	document.querySelectorAll("#theme-toggle").forEach((btn) => {
-		btn.setAttribute("aria-pressed", dark ? "true" : "false");
-		btn.setAttribute("title", dark ? "Switch to light theme" : "Switch to dark theme");
-	});
-}
-
-function initTheme() {
-	let stored = null;
-	try { stored = localStorage.getItem(THEME_KEY); } catch { /* ignore */ }
-	applyTheme(stored === "dark", false);
-
-	const toggle = document.getElementById("theme-toggle");
-	if (!toggle) { return; }
-	toggle.addEventListener("click", () => {
-		const dark = !document.documentElement.classList.contains("dark");
-		applyTheme(dark, true);
-	});
+function iconMarkup(name) {
+	return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#${name}"></use></svg>`;
 }
 
 /* ---------------- focus and dialogs ---------------- */
@@ -86,18 +58,27 @@ function containTab(event) {
 function showDialog(dialog) {
 	if (dialog.open) { return; }
 	dialog.hidden = false;
+	dialog.inert = false;
+	dialog.removeAttribute("aria-hidden");
 	dialog.showModal();
 	document.body.classList.add("modal-open");
+}
+
+function focusCurrentView(trigger) {
+	const heading = document.querySelector("#file-browser:not([hidden]) #directory-heading, #catalog-panel:not([hidden]) #catalog-heading, #route-panel:not([hidden]) #route-message");
+	const target = trigger?.isConnected && !trigger.closest("[hidden], [inert]") ? trigger : heading;
+	target?.focus({ preventScroll: true });
 }
 
 function hideDialog(dialog, trigger) {
 	const wasOpen = dialog.open;
 	if (wasOpen) { dialog.close(); }
+	dialog.inert = true;
+	dialog.setAttribute("aria-hidden", "true");
 	dialog.hidden = true;
 	if (wasOpen && !document.querySelector("dialog[open]")) {
 		document.body.classList.remove("modal-open");
-		const focusTarget = trigger?.isConnected ? trigger : document.getElementById("directory-heading");
-		focusTarget?.focus({ preventScroll: true });
+		focusCurrentView(trigger);
 	}
 }
 
@@ -142,7 +123,7 @@ function setSidebarOpen(open) {
 		if (compact && (wasOpen || sidebar.contains(focused))) {
 			toggle.focus();
 		} else if (!compact && (focused === toggle || focused === close)) {
-			document.getElementById("new-folder").focus();
+			document.getElementById("files-home").focus();
 		}
 	}
 }
@@ -209,28 +190,32 @@ async function fetchWithAuth(input, init = {}) {
         return new Request(input,attempt);
     };
     const request = make();
-    const path = new URL(request.url, window.location.origin).pathname;
-    if (new URL(request.url).origin !== window.location.origin) { throw new Error("Cross-origin authenticated request rejected"); }
-    const isPublicAuth = PUBLIC_AUTH_PATHS.has(path);
-    const originalSession = session.read();
-    if (!isPublicAuth && originalSession?.access) { request.headers.set("Authorization", `Bearer ${originalSession.access}`); }
-    checkAbort(request.signal);
-    const response = await fetch(request);
-    if (response.status !== 401 || isPublicAuth) { return response; }
     // Only known replayable sources may be resent; never tee a large body.
     const replayable = bodyFactory || request.body === null || typeof options.body === "string" ||
         options.body instanceof Blob || options.body instanceof URLSearchParams;
-    if (!replayable) { return response; }
-    checkAbort(request.signal);
+    return authenticatedRequest(request.url, request.signal, replayable, (access, retry) => {
+        const attempt = retry ? make() : request;
+        if (access) { attempt.headers.set("Authorization", `Bearer ${access}`); }
+        return fetch(attempt);
+    });
+}
+
+async function authenticatedRequest(url, signal, replayable, send) {
+    const target = new URL(url, window.location.origin);
+    if (target.origin !== window.location.origin) { throw new Error("Cross-origin authenticated request rejected"); }
+    const isPublicAuth = PUBLIC_AUTH_PATHS.has(target.pathname);
+    const originalSession = session.read();
+    checkAbort(signal);
+    const response = await send(isPublicAuth ? null : originalSession?.access, false);
+    if (response.status !== 401 || isPublicAuth || !replayable) { return response; }
+    checkAbort(signal);
     if (session.read()?.epoch !== originalSession?.epoch) { return response; }
     let updated;
-    try { updated = await awaitAbortable(session.refresh(originalSession), request.signal); }
-    catch (error) { checkAbort(request.signal); redirectToLogin(); return response; }
-    checkAbort(request.signal);
+    try { updated = await awaitAbortable(session.refresh(originalSession), signal); }
+    catch (error) { checkAbort(signal); redirectToLogin(); return response; }
+    checkAbort(signal);
     if (session.read()?.epoch !== originalSession?.epoch) { return response; }
-    const retry = make();
-    retry.headers.set("Authorization", `Bearer ${updated.access}`);
-    return fetch(retry); // One auth retry; network/timeout errors are never replayed.
+    return send(updated.access, true); // One auth retry; network/timeout errors are never replayed.
 }
 
 async function api(path, options = {}) {
@@ -274,27 +259,26 @@ function setLoginButtonLabel(label) {
 	if (text) { text.textContent = label; }
 }
 
-function revealTOTPField() {
-	const group = document.getElementById("totp-group");
-	if (!group || !group.classList.contains("hidden")) {
-		return;
+function setLoginStep(twoFactor) {
+	document.getElementById("totp-group").classList.toggle("hidden", !twoFactor);
+	for (const id of ["login-back", "login-instructions", "totp-icon"]) {
+		document.getElementById(id).hidden = !twoFactor;
 	}
-	group.classList.remove("hidden");
-	if (typeof group.animate === "function") {
-		group.animate(
-			[
-				{ opacity: 0, transform: "translateY(-6px)" },
-				{ opacity: 1, transform: "translateY(0)" },
-			],
-			{ duration: 180, easing: "ease-out" },
-		);
+	for (const id of ["login-credentials", "login-help", "login-icon"]) {
+		document.getElementById(id).hidden = twoFactor;
 	}
+	document.getElementById("login-title").textContent = twoFactor ? "Two-factor authentication" : "Sign in";
+	setLoginButtonLabel(twoFactor ? "Verify code" : "Sign in");
 	const field = document.getElementById("totp");
-	if (field) { field.focus(); }
+	field.required = twoFactor;
+	if (twoFactor) { field.focus(); }
 }
 
 async function handleLogin(e) {
 	e.preventDefault();
+	const submit = document.getElementById("login-submit");
+	if (submit.disabled) { return; }
+	const back = document.getElementById("login-back");
 	const errorEl = document.getElementById("login-error");
 	errorEl.hidden = true;
 	const email = document.getElementById("email").value.trim();
@@ -303,8 +287,18 @@ async function handleLogin(e) {
 	const totp = totpField ? totpField.value.trim() : "";
 
 	let res;
-	try { res = await session.login({ email, password, totp_code: totp }); } catch {
-		errorEl.textContent = "Sign in could not complete. Please try again."; errorEl.hidden = false; return;
+	const focusBeforeSubmit = document.activeElement;
+	// Keep the credentials and challenge step paired while a response is pending.
+	submit.disabled = back.disabled = true;
+	try {
+		res = await session.login({ email, password, totp_code: totp });
+	} catch {
+		errorEl.textContent = "Sign in could not complete. Please try again.";
+		errorEl.hidden = false;
+		return;
+	} finally {
+		submit.disabled = back.disabled = false;
+		if (document.activeElement === document.body && focusBeforeSubmit === submit) { submit.focus(); }
 	}
 	if (res.ok) {
 		location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
@@ -317,19 +311,12 @@ async function handleLogin(e) {
 
 	if (res.status === 401 && code === "invalid_otp") {
 		if (!totpVisible) {
-			revealTOTPField();
-			setLoginButtonLabel("Verify code");
-			errorEl.textContent = totp
-				? "That code is not valid. Try the next one."
-				: "Enter the 6-digit code from your authenticator app.";
-			if (totp && totpField) { totpField.select(); }
-		} else if (!totp) {
-			errorEl.textContent = "Enter the 6-digit code from your authenticator app.";
-			if (totpField) { totpField.focus(); }
-		} else {
-			errorEl.textContent = "That code is not valid. Try the next one.";
-			if (totpField) { totpField.focus(); totpField.select(); }
+			setLoginStep(true);
+			if (!totp) { return; }
 		}
+		errorEl.textContent = "That code is not valid. Try the next one.";
+		totpField.focus();
+		totpField.select();
 	} else {
 		errorEl.textContent = errorMessage(res.data) || "Sign in failed";
 	}
@@ -366,21 +353,17 @@ async function handleSetup(e) {
 		errorEl.hidden = false;
 		return;
 	}
-	document.getElementById("qr-container").innerHTML =
-		`<img id="qr" src="data:image/png;base64,${setup.otp_qr_code}" alt="TOTP QR code" width="256" height="256">`;
+	const qr = new Image(256, 256);
+	qr.id = "qr";
+	qr.alt = "TOTP QR code";
+	qr.src = `data:image/png;base64,${setup.otp_qr_code}`;
+	document.getElementById("qr-container").replaceChildren(qr);
 	document.getElementById("secret-value").textContent = setup.otp_secret;
 	document.getElementById("otpauth-url").textContent = setup.otpauth_url;
 
-	const setupForm = document.getElementById("setup-form");
-	if (setupForm) { setupForm.hidden = true; }
-	const step = document.getElementById("setup-step");
-	if (step) {
-		step.hidden = false;
-		step.scrollIntoView({ behavior: "smooth", block: "center" });
-	}
-
-	const codeInput = document.getElementById("setup-code");
-	if (codeInput) { codeInput.focus(); }
+	document.getElementById("setup-form").hidden = true;
+	document.getElementById("setup-step").hidden = false;
+	document.getElementById("setup-code").focus();
 }
 
 async function handleSetupConfirm(e) {
@@ -396,7 +379,9 @@ async function handleSetupConfirm(e) {
 	if (res.ok) {
 		cancelTransfers(); closePreview(); await session.logout();
 		document.getElementById("setup-confirm").hidden = true;
-		document.getElementById("setup-success").hidden = false;
+		const success = document.getElementById("setup-success");
+		success.hidden = false;
+		success.focus();
 	} else {
 		errorEl.textContent = errorMessage(res.data) || "Two-factor confirmation failed";
 		errorEl.hidden = false;
@@ -478,8 +463,9 @@ async function loadCatalogPage(kind, restoreFocus) {
 			return true;
 		});
 		const offset = list?.childElementCount ?? 0;
-		if (kind === "folder") { renderFolders(items); }
-		else { renderFiles(items); }
+		renderCards(kind, items, list);
+		list?.classList.toggle("dense-grid", page.ids.size >= 100);
+		if (!append && items.length) { list?.classList.add("listing-arrival"); }
 
 		firstNewCard = items.length ? list?.children[offset] : null;
 		page.loaded = true;
@@ -491,6 +477,7 @@ async function loadCatalogPage(kind, restoreFocus) {
 		if (listings[kind] === page) {
 			page.loading = false;
 			updateListing(kind, page);
+			list?.dispatchEvent(new Event("listing-change", { bubbles: true }));
 			const active = document.activeElement;
 			if (restoreFocus && active === heading) {
 				list?.querySelector(`[data-id="${CSS.escape(restoreFocus.id)}"] ${restoreFocus.control}`)?.focus({ preventScroll: true });
@@ -516,6 +503,8 @@ function reloadListing(kind, folderId, preserveFocus = false) {
 		document.getElementById(`${kind}s-heading`)?.focus({ preventScroll: true });
 	}
 	listings[kind]?.controller.abort();
+	if (kind === "file") { thumbnailObserver?.clear(); }
+	list?.classList.remove("dense-grid", "listing-arrival");
 	listings[kind] = { folderId, controller: new AbortController(), ids: new Set(), cursor: null, loaded: false, loading: false, error: "" };
 	list?.replaceChildren();
 	setCount(`${kind}-count`, "—");
@@ -550,7 +539,7 @@ function renderBreadcrumbs() {
 		if (index > 0) {
 			const sep = document.createElement("span");
 			sep.className = "crumb-sep";
-			sep.innerHTML = '<i data-lucide="chevron-right"></i>';
+			sep.innerHTML = iconMarkup("chevron-right");
 			nav.appendChild(sep);
 		}
 
@@ -558,7 +547,7 @@ function renderBreadcrumbs() {
 		const btn = document.createElement(current ? "span" : "button");
 		btn.className = "crumb" + (current ? " crumb-current" : "");
 		if (index === 0) {
-			btn.innerHTML = '<i data-lucide="home"></i>';
+			btn.innerHTML = iconMarkup("home");
 			const label = document.createElement("span");
 			label.textContent = part.name;
 			btn.appendChild(label);
@@ -574,7 +563,6 @@ function renderBreadcrumbs() {
 		}
 		nav.appendChild(btn);
 	});
-	refreshIcons();
 }
 
 function setCount(id, count) {
@@ -582,84 +570,51 @@ function setCount(id, count) {
 	if (el) { el.textContent = String(count); }
 }
 
-function addItemMenu(card, item, kind) {
-	const actions = document.createElement("div");
-	actions.className = "file-card-actions";
-	actions.innerHTML = `<button class="icon-btn" type="button" data-action="menu" title="More actions" aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false"><i data-lucide="more-vertical"></i></button>`;
-	const trigger = actions.firstElementChild;
-	trigger.setAttribute("aria-label", `Actions for ${item.name}`);
-	trigger.addEventListener("click", () => openItemMenu(trigger, item, kind));
-	card.appendChild(actions);
-}
+const cardEntries = new WeakMap();
+const selectedEntries = new Map();
+let selectionMode = false;
+let thumbnailObserver;
 
-function renderFolders(items) {
-	const el = document.getElementById("folder-list");
-	if (!el || !items.length) { return; }
-
+function renderCards(kind, items, list) {
+	if (!list || !items.length) { return; }
+	const folder = kind === "folder";
 	const cards = document.createDocumentFragment();
-	for (const f of items) {
+	for (const item of items) {
+		const visual = folder ? { icon: "folder-closed", cls: "icon-folder", label: "Folder" } : fileVisual(item);
+		const previewable = !folder && isPreviewable(item);
 		const card = document.createElement("div");
-		card.className = "file-card folder-card folder-row";
+		card.className = folder ? "file-card folder-card folder-row" : "file-card file-row";
+		card.classList.toggle("file-card-preview", previewable);
 		card.draggable = true;
-		card.dataset.moveKind = "folder";
-		card.dataset.dropFolder = f.id;
-		card.dataset.dropName = f.name;
-		card.dataset.id = f.id;
-		card.innerHTML = `
-			<div class="file-card-top">
-				<span class="file-icon icon-folder"><i data-lucide="folder"></i></span>
-			</div>
-			<div class="file-card-body">
-				<button class="file-name card-open" type="button"></button>
-				<p class="file-meta"><span>Folder</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span></p>
-			</div>`;
-		const name = card.querySelector(".file-name");
-		name.textContent = f.name;
-		name.title = f.name;
-		name.addEventListener("click", () => openFolder(f));
-		addItemMenu(card, f, "folder");
-		cards.appendChild(card);
-	}
-	el.appendChild(cards);
-	refreshIcons();
-}
-
-function renderFiles(items) {
-	const el = document.getElementById("file-list");
-	if (!el || !items.length) { return; }
-
-	const cards = document.createDocumentFragment();
-	for (const f of items) {
-		const visual = fileVisual(f);
-		const previewable = isPreviewable(f);
-		const card = document.createElement("div");
-		card.className = previewable ? "file-card file-row file-card-preview" : "file-card file-row";
-		card.draggable = true;
-		card.dataset.moveKind = "file";
-		card.dataset.id = f.id;
-		card.innerHTML = `
-			<div class="file-card-top">
-				<span class="file-icon ${visual.cls}"><i data-lucide="${visual.icon}"></i></span>
-			</div>
-			<div class="file-card-body">
-				<button class="file-name card-open" type="button"></button>
-				<p class="file-meta">
-					<span>${visual.label}</span><span class="dot"></span><span>${formatSize(f.size)}</span><span class="dot file-date-dot"></span><span class="file-date">${formatDate(f.created_at)}</span>
-				</p>
-			</div>`;
-		const name = card.querySelector(".file-name");
-		name.textContent = f.name;
-		name.title = f.name;
-
-		if (previewable) {
-			name.setAttribute("aria-label", `Preview ${f.name}`);
+		card.dataset.moveKind = kind;
+		card.dataset.id = item.id;
+		if (folder) {
+			card.dataset.dropFolder = item.id;
+			card.dataset.dropName = item.name;
 		}
-		name.addEventListener("click", () => navigateTo(`/files/${f.id}`, { trigger: name }));
-		addItemMenu(card, f, "file");
+		const date = formatDate(item.created_at);
+		card.innerHTML = `
+			<span class="file-icon ${visual.cls}">${iconMarkup(visual.icon)}</span>
+			<div class="file-card-body">
+				<button class="file-name card-open" type="button"></button>
+				<p class="file-meta"><span>${visual.label}</span>${folder ? "" : `<span class="file-size">${formatSize(item.size)}</span>`}<span class="file-date">${date}</span></p>
+			</div>
+			<button class="icon-btn file-card-actions" type="button" data-action="menu" title="More actions"
+				aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">${iconMarkup("ellipsis")}</button>`;
+		const name = card.querySelector(".file-name");
+		name.textContent = item.name;
+		name.title = item.name;
+		if (previewable) { name.setAttribute("aria-label", `Preview ${item.name}`); }
+		card.querySelector("[data-action='menu']").setAttribute("aria-label", `Actions for ${item.name}`);
+		const entry = { item, kind, key: moveKey(kind, item.id) };
+		const selected = selectedEntries.has(entry.key);
+		card.classList.toggle("is-selected", selected);
+		if (selectionMode) { name.setAttribute("aria-pressed", String(selected)); }
+		cardEntries.set(card, entry);
 		cards.appendChild(card);
+		if (kind === "file") { thumbnailObserver?.watch(card, item); }
 	}
-	el.appendChild(cards);
-	refreshIcons();
+	list.appendChild(cards);
 }
 
 function fileVisual(f) {
@@ -901,21 +856,25 @@ async function readPreviewBytes(response, max, signal) {
 }
 
 async function pdfRange(file, begin, end, controller, epoch) {
-    checkAbort(controller.signal);
-    if (session.read()?.epoch !== epoch) { throw abortError(); }
     if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin || end > file.size || end-begin > PDF_RANGE_BYTES) {
         throw new Error("Invalid PDF range");
     }
+    return readFileRange(file, begin, end, controller.signal, epoch);
+}
+
+async function readFileRange(file, begin, end, signal, epoch) {
+    checkAbort(signal);
+    if (session.read()?.epoch !== epoch) { throw abortError(); }
     const response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
-        headers:{Range:`bytes=${begin}-${end-1}`}, signal:controller.signal, cache:"no-store",
+        headers: { Range: `bytes=${begin}-${end-1}` }, signal, cache: "no-store",
     });
     const expected = `bytes ${begin}-${end-1}/${file.size}`;
     if (response.status !== 206 || response.headers.get("Content-Range") !== expected) {
         await response.body?.cancel();
-        throw new Error(response.status === 416 ? "PDF range is no longer available" : "PDF server did not honor the requested range");
+        throw new Error(response.status === 416 ? "File range is no longer available" : "Server did not honor the requested file range");
     }
-    const bytes = await readPreviewBytes(response,end-begin,controller.signal);
-    if (bytes.length !== end-begin) { throw new Error("Truncated PDF range"); }
+    const bytes = await readPreviewBytes(response, end - begin, signal);
+    if (bytes.length !== end - begin) { throw new Error("Truncated file range"); }
     if (session.read()?.epoch !== epoch) { throw abortError(); }
     return bytes;
 }
@@ -1072,6 +1031,8 @@ async function openPreview(file, trigger) {
 	const errorEl = document.getElementById("preview-error");
 	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
 	if (spinner) { spinner.hidden = !previewable; }
+	document.getElementById("preview-download").hidden = isPDF;
+	document.getElementById("pdf-download").hidden = !isPDF;
 	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File details";
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
@@ -1084,7 +1045,6 @@ async function openPreview(file, trigger) {
 		};
 	}
 	updatePDFControls();
-	refreshIcons();
 	showDialog(modal);
 
 	const closeBtn = document.getElementById("preview-close");
@@ -1177,18 +1137,23 @@ async function loadProfile() {
 	const email = res.data.email || "";
 	const used = Number(res.data.used_bytes) || 0;
 	const quota = Number(res.data.quota_bytes) || 0;
+	const pct = quota > 0 ? Math.min(100, Math.max(0, (used / quota) * 100)) : 0;
 
 	const emailEl = document.getElementById("profile-email");
-	if (emailEl) { emailEl.textContent = email || "Account"; }
+	if (emailEl) {
+		emailEl.textContent = email || "Account";
+		emailEl.title = email;
+	}
 
 	const initialEl = document.getElementById("profile-initial");
 	if (initialEl) {
 		initialEl.textContent = (email.trim().charAt(0) || "U").toUpperCase();
-		initialEl.title = email;
 	}
 
 	const storageText = document.getElementById("storage-text");
-	if (storageText) { storageText.textContent = quota > 0 ? `${formatSize(used)} / ${formatSize(quota)}` : formatSize(used); }
+	if (storageText) {
+		storageText.textContent = quota > 0 ? (pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`) : "—";
+	}
 
 	const detail = document.getElementById("storage-detail");
 	if (detail) {
@@ -1197,7 +1162,6 @@ async function loadProfile() {
 			: `${formatSize(used)} used`;
 	}
 
-	const pct = quota > 0 ? Math.min(100, Math.max(0, (used / quota) * 100)) : 0;
 	const fill = document.getElementById("storage-fill");
 	if (fill) {
 		fill.style.width = `${pct.toFixed(1)}%`;
@@ -1205,7 +1169,7 @@ async function loadProfile() {
 		fill.classList.toggle("is-danger", pct >= 95);
 	}
 	const bar = fill ? fill.parentElement : null;
-	if (bar && bar.hasAttribute("role")) {
+	if (bar?.hasAttribute("role") && quota > 0) {
 		bar.setAttribute("aria-valuenow", String(Math.round(pct)));
 	}
 }
@@ -1226,6 +1190,8 @@ function openItemMenu(button, item, kind) {
 	button.setAttribute("aria-expanded", "true");
 
 	menu.hidden = false;
+	menu.inert = false;
+	menu.removeAttribute("aria-hidden");
 	positionItemMenu();
 
 	const firstItem = menu.querySelector(".context-menu-item:not([hidden])");
@@ -1262,7 +1228,10 @@ function closeItemMenu(restoreFocus = false) {
 	if (!menuSelection) { return; }
 	const { trigger } = menuSelection;
 	menuSelection = null;
-	document.getElementById("file-menu").hidden = true;
+	const menu = document.getElementById("file-menu");
+	menu.inert = true;
+	menu.hidden = true;
+	menu.setAttribute("aria-hidden", "true");
 	trigger.setAttribute("aria-expanded", "false");
 	if (restoreFocus && trigger.isConnected) { trigger.focus({ preventScroll: true }); }
 }
@@ -1280,7 +1249,6 @@ function openShareModal(file, url, expiresAt, trigger) {
 		? `Expires ${date.toLocaleString("en")}` : "";
 	document.getElementById("share-copy").classList.remove("is-copied");
 	document.getElementById("share-feedback").textContent = "";
-	refreshIcons();
 	showDialog(modal);
 	input.focus();
 	input.select();
@@ -1390,13 +1358,17 @@ function openItemDialog(mode, selection) {
 	input.value = mode === "rename" ? action.item.name : "";
 	document.getElementById("item-title").textContent = mode === "share" ? "Share file"
 		: mode === "revoke" ? "Revoke public link" : `${itemActionLabel[mode]} ${action.kind}`;
+	if (action.batch) {
+		document.getElementById("item-title").textContent = `${itemActionLabel[mode]} ${action.batch.length} items`;
+	}
 	document.getElementById("item-name").textContent = action.item.name;
 	document.getElementById("item-name").title = action.item.name;
 	document.getElementById("rename-fields").hidden = mode !== "rename";
 	document.getElementById("move-fields").hidden = mode !== "move";
 	const description = document.getElementById("delete-description");
 	description.hidden = mode !== "delete" && mode !== "revoke";
-	description.textContent = mode === "revoke" ? "Anyone using this link will lose access to the file."
+	description.textContent = action.batch ? "Move the selected items to Trash? Public links to these files and files in selected folders will stop working."
+		: mode === "revoke" ? "Anyone using this link will lose access to the file."
 		: action.kind === "folder"
 		? "Move this folder and everything inside it to Trash? Public links to its files will stop working."
 		: "Move this file to Trash? Its public links will stop working.";
@@ -1409,6 +1381,7 @@ function openItemDialog(mode, selection) {
 	document.getElementById("restore-location").hidden = mode !== "restore";
 	document.getElementById("share-duration-fields").hidden = mode !== "share";
 	document.getElementById("share-duration").value = "604800";
+	document.getElementById("item-cancel").textContent = "Cancel";
 	setItemError("");
 	updateItemDialog(action);
 	showDialog(dialog);
@@ -1446,7 +1419,7 @@ function updateItemDialog(action) {
 	submit.classList.toggle("btn-danger", action.mode === "delete" || action.mode === "revoke");
 	document.getElementById("share-duration").disabled = action.saving || action.mode !== "share";
 	document.getElementById("restore-location").disabled = action.saving;
-	submit.disabled = action.saving || (isMove && (!action.destination || action.source === action.destination.id));
+	submit.disabled = action.saving || action.complete || (isMove && (!action.destination || action.source === action.destination.id));
 	document.getElementById("rename-name").disabled = action.saving || action.mode !== "rename";
 	document.getElementById("move-fields").inert = action.saving;
 	document.getElementById("item-cancel").textContent = action.saving ? "Close" : "Cancel";
@@ -1492,7 +1465,8 @@ async function loadDestinations(action) {
 		const items = document.createDocumentFragment();
 		for (const folder of data.items) {
 			// Exclude the moving folder and the route into its descendants.
-			if (action.kind === "folder" && folder.id === action.item.id) { continue; }
+			if (action.kind === "folder" && folder.id === action.item.id ||
+				action.batch && selectedEntries.has(moveKey("folder", folder.id))) { continue; }
 			const entry = document.createElement("li");
 			const open = document.createElement("button");
 			open.type = "button";
@@ -1551,7 +1525,8 @@ function refreshAfterMove(kind, source, destination) {
 async function submitItemAction(event) {
 	event.preventDefault();
 	const action = itemAction;
-	if (!action || action.saving) { return; }
+	if (!action || action.saving || action.complete) { return; }
+	if (action.batch) { return submitDirectoryBatch(action); }
 	const { mode, kind, item, source } = action;
 	const target = action.destination?.id ?? null;
 	let path = `/api/v1/${kind}s/${encodeURIComponent(item.id)}`;
@@ -1669,104 +1644,6 @@ function uploadDestination(target = null) {
 	};
 }
 
-function startUpload(files, destination) {
-	if (!files.length || !destination?.epoch || session.read()?.epoch !== destination.epoch) { return; }
-	void uploadFiles(files, destination).catch(error => showStatus(`Upload failed: ${errorMessage(error)}`, true));
-}
-
-async function uploadFiles(files, { folderId, name: destination, epoch }) {
-	if (uploadRequest) { showStatus("An upload is already running.", true); return; }
-	const controller = new AbortController();
-	const panel = document.getElementById("upload-panel");
-	const list = document.getElementById("upload-results");
-	const summary = document.getElementById("upload-summary");
-	const warning = document.getElementById("upload-warning");
-	const cancel = document.getElementById("upload-cancel");
-	const dismiss = document.getElementById("upload-dismiss");
-	const rows = document.createDocumentFragment();
-	const results = files.map(file => {
-		const row = document.createElement("li");
-		const name = document.createElement("span");
-		name.textContent = file.name;
-		const result = document.createElement("span");
-		result.className = "upload-result";
-		result.textContent = "Waiting";
-		row.append(name, result);
-		rows.appendChild(row);
-		return result;
-	});
-	list.replaceChildren(rows);
-	panel.hidden = false;
-	warning.hidden = true;
-	cancel.hidden = false;
-	dismiss.hidden = true;
-	uploadRequest = controller;
-	activeTransfers.add(controller);
-	let attempted = 0;
-	let uploaded = 0;
-	let unknown = false;
-	const query = new URLSearchParams({ folder_id: folderId || "" });
-	try {
-		for (const file of files) {
-			if (controller.signal.aborted || session.read()?.epoch !== epoch) { break; }
-			const result = results[attempted++];
-			summary.textContent = `Uploading ${attempted} of ${files.length} to ${destination}…`;
-			result.textContent = "Uploading…";
-			try {
-				const res = await api(`/api/v1/files?${query}`, {
-					method: "POST",
-					signal: controller.signal,
-					bodyFactory: () => {
-						const body = new FormData();
-						body.append("file", file);
-						return body;
-					},
-				});
-				if (res.status === 201 && res.data?.id) {
-					uploaded++;
-					result.textContent = "Uploaded";
-					continue;
-				}
-				if (uploadRejected(res)) {
-					result.textContent = `Failed. ${errorMessage(res.data)}`;
-					result.classList.add("error");
-					break;
-				}
-			} catch {
-				// With no definitive response, the server may have committed the file.
-			}
-			unknown = true;
-			result.textContent = "Result unknown";
-			result.classList.add("error");
-			break;
-		}
-	} finally {
-		for (const result of results.slice(attempted)) { result.textContent = "Not started"; }
-		const stopped = controller.signal.aborted ? "Upload stopped. " : "";
-		summary.textContent = `${stopped}${uploaded} of ${files.length} uploaded to ${destination}.`;
-		warning.hidden = !unknown;
-		const focused = document.activeElement === cancel;
-		cancel.hidden = true;
-		dismiss.hidden = false;
-		if (focused) { dismiss.focus({ preventScroll: true }); }
-		activeTransfers.delete(controller);
-		uploadRequest = null;
-	}
-	if ((uploaded || unknown) && session.read()?.epoch === epoch) {
-		void reloadListing("file", folderId, true);
-		void loadProfile();
-	}
-}
-
-function uploadRejected(response) {
-	const code = response.data?.error?.code;
-	if (typeof code !== "string") { return false; }
-	if (response.status === 503) {
-		return code === "upload_unavailable" || code === "upload_capacity" || code.startsWith("resource_");
-	}
-	return response.status >= 400 && response.status < 500 && response.status !== 408;
-}
-
 async function downloadFile(f) {
     const controller=new AbortController(), epoch=session.read()?.epoch;
     activeTransfers.add(controller);
@@ -1801,11 +1678,13 @@ function formatSize(bytes) {
 	return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
+const fileDateFormat = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric" });
+
 function formatDate(value) {
 	if (!value) { return ""; }
 	const date = new Date(value);
 	if (Number.isNaN(date.getTime())) { return ""; }
-	return date.toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
+	return fileDateFormat.format(date);
 }
 
 /* ---------------- index page wiring ---------------- */
@@ -1817,6 +1696,7 @@ async function initIndex() {
 }
 
 function bindIndex() {
+	bindDirectoryItems();
 	for (const kind of ["folder", "file"]) {
 		for (const action of ["more", "retry"]) {
 			document.getElementById(`${kind}-${action}`).addEventListener("click", () => loadCatalogPage(kind));
@@ -1824,16 +1704,7 @@ function bindIndex() {
 	}
 	const fileInput = document.getElementById("file-input");
 	const uploadBtn = document.getElementById("upload");
-	document.getElementById("upload-cancel").addEventListener("click", () => {
-		if (!uploadRequest || uploadRequest.signal.aborted) { return; }
-		document.getElementById("upload-summary").textContent = "Stopping upload…";
-		uploadRequest.abort();
-	});
-	document.getElementById("upload-dismiss").addEventListener("click", () => {
-		document.getElementById("upload-panel").hidden = true;
-		document.getElementById("directory-heading").focus({ preventScroll: true });
-		document.getElementById("upload-results").replaceChildren();
-	});
+	bindTransfers();
 	const newFolderBtn = document.getElementById("new-folder");
 	const newFolderForm = document.getElementById("new-folder-form");
 	const newFolderName = document.getElementById("new-folder-name");
@@ -1866,7 +1737,6 @@ function bindIndex() {
 		folderTrigger = trigger;
 		newFolderForm.hidden = false;
 		newFolderName.focus();
-		refreshIcons();
 	};
 	const closeForm = () => {
 		const focused = newFolderForm.contains(document.activeElement);
@@ -1945,8 +1815,6 @@ async function handleDisableOTP() {
 
 document.addEventListener("DOMContentLoaded", async () => {
 	document.getElementById("disable-otp")?.addEventListener("click", handleDisableOTP);
-	initTheme();
-	refreshIcons();
 
 	const app = document.getElementById("app");
 	if (app) {
@@ -1959,6 +1827,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 	const loginForm = document.getElementById("login-form");
 	if (loginForm) {
 		loginForm.addEventListener("submit", handleLogin);
+		document.getElementById("login-back").addEventListener("click", () => {
+			setLoginStep(false);
+			document.getElementById("login-error").hidden = true;
+			document.getElementById("totp").value = "";
+			const password = document.getElementById("password");
+			password.value = "";
+			password.focus();
+		});
 		return;
 	}
 

@@ -1,120 +1,73 @@
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="en">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>Sign in — GoCloudEngine</title>
-
 	<script src="/static/js/theme-init.js"></script>
-
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="h-full bg-slate-50 font-sans text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
-	<main class="login-page">
-		<button id="theme-toggle" type="button" class="icon-btn login-theme" aria-label="Toggle theme" title="Switch to dark theme">
-			<i data-lucide="sun" class="theme-icon theme-icon-sun"></i>
-			<i data-lucide="moon" class="theme-icon theme-icon-moon"></i>
+<body class="entry-page">
+	<header class="entry-header">
+		<div class="brand">
+			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
+			<span>GoCloudEngine</span>
+		</div>
+		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
 		</button>
+	</header>
 
-		<div class="login-shell">
-			<section class="login-brand-panel" aria-label="GoCloudEngine">
-				<div class="relative z-10 flex items-center gap-3">
-					<span class="logo-mark logo-mark-invert"><i data-lucide="cloud"></i></span>
-					<span class="text-[17px] font-semibold tracking-tight text-white">
-						GoCloud<span class="text-blue-100">Engine</span>
-					</span>
-				</div>
+	<main class="entry-main">
+		<section class="auth-card" aria-labelledby="login-title">
+			<div class="auth-heading">
+				<span class="modal-icon" id="login-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#key-round"></use></svg></span>
+				<span class="modal-icon" id="totp-icon" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg></span>
+				<h1 id="login-title" class="page-title">Sign in</h1>
+				<p id="login-instructions" class="muted" hidden>Enter the 6-digit code from your authenticator app.</p>
+			</div>
 
-				<div class="relative z-10 my-10">
-					<h1 class="max-w-sm text-3xl font-bold leading-tight tracking-tight text-white">
-						All your files.<br>One calm place.
-					</h1>
-					<p class="mt-4 max-w-sm text-sm leading-relaxed text-blue-100/90">
-						Fast, secure and private storage for your whole team — hosted on your own infrastructure.
-					</p>
-
-					<ul class="mt-8 space-y-4">
-						<li class="login-feature">
-							<span class="login-feature-icon"><i data-lucide="lock"></i></span>
-							<div>
-								<p class="text-sm font-semibold text-white">Private by default</p>
-								<p class="text-xs text-blue-100/80">Your data never leaves your server.</p>
-							</div>
-						</li>
-						<li class="login-feature">
-							<span class="login-feature-icon"><i data-lucide="shield-check"></i></span>
-							<div>
-								<p class="text-sm font-semibold text-white">Two-factor ready</p>
-								<p class="text-xs text-blue-100/80">Protect your account with TOTP.</p>
-							</div>
-						</li>
-						<li class="login-feature">
-							<span class="login-feature-icon"><i data-lucide="folder-open"></i></span>
-							<div>
-								<p class="text-sm font-semibold text-white">Any file, organized</p>
-								<p class="text-xs text-blue-100/80">Folders, uploads and quick downloads.</p>
-							</div>
-						</li>
-					</ul>
-				</div>
-
-				<p class="relative z-10 text-xs text-blue-100/70">Self-hosted file storage</p>
-			</section>
-
-			<section class="login-form-panel">
-				<div class="mb-8">
-					<div class="mb-6 flex items-center gap-2.5 lg:hidden">
-						<span class="logo-mark"><i data-lucide="cloud"></i></span>
-						<span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
-							GoCloud<span class="text-blue-600 dark:text-blue-400">Engine</span>
-						</span>
-					</div>
-					<h2 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Welcome back</h2>
-					<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to your workspace.</p>
-				</div>
-
-				<form id="login-form" method="post" action="/login">
+			<form id="login-form" method="post" action="/login">
+				<div id="login-credentials">
 					<label class="field">
 						<span class="field-label">Email</span>
-						<div class="input-icon-wrap">
-							<i data-lucide="mail" class="input-icon" aria-hidden="true"></i>
+						<span class="input-icon-wrap">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#mail"></use></svg>
 							<input class="input with-icon" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" placeholder="you@example.com" required>
-						</div>
+						</span>
 					</label>
 
 					<label class="field">
 						<span class="field-label">Password</span>
-						<div class="input-icon-wrap">
-							<i data-lucide="key-round" class="input-icon" aria-hidden="true"></i>
-							<input class="input with-icon" type="password" name="password" id="password" autocomplete="current-password" placeholder="Enter your password" required>
-						</div>
+						<span class="input-icon-wrap">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#lock-keyhole"></use></svg>
+							<input class="input with-icon" type="password" name="password" id="password" autocomplete="current-password" required>
+						</span>
 					</label>
+				</div>
 
-					<div id="totp-group" class="hidden">
-						<label class="field">
-							<span class="field-label">Two-factor code</span>
-							<div class="input-icon-wrap">
-								<i data-lucide="shield-check" class="input-icon" aria-hidden="true"></i>
-								<input class="input with-icon" type="text" name="totp" id="totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code" maxlength="6" pattern="[0-9]{6}">
-							</div>
-						</label>
-					</div>
+				<div id="totp-group" class="hidden">
+					<label class="field">
+						<span class="field-label">Two-factor code</span>
+						<input class="input input-code" type="text" name="totp" id="totp" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="6" pattern="[0-9]{6}" aria-describedby="login-instructions">
+					</label>
+				</div>
 
-					<div id="login-error" class="alert alert-error" hidden></div>
+				<p id="login-error" class="alert alert-error" role="alert" hidden></p>
 
-					<button id="login-submit" class="btn btn-primary login-submit" type="submit">
-						<span>Sign in</span>
-						<i data-lucide="arrow-right"></i>
-					</button>
-				</form>
+				<button id="login-submit" class="btn btn-primary btn-block" type="submit">
+					<span>Sign in</span>
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-right"></use></svg>
+				</button>
+				<button id="login-back" class="btn btn-ghost btn-block" type="button" hidden>Back to sign in</button>
+			</form>
 
-				<p class="auth-alt">No account yet? Ask your administrator or create one via the CLI.</p>
-			</section>
-		</div>
+			<p id="login-help" class="auth-help muted">Need an account? Contact your administrator.</p>
+		</section>
 	</main>
 
-	<script src="/static/vendor/lucide.min.js"></script>
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
 </body>

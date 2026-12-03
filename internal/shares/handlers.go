@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
@@ -103,7 +104,7 @@ func (h *Handler) Revoke(w http.ResponseWriter, r *http.Request) {
 
 // PublicDownload is unauthenticated: the token is the only capability. Expiry is
 // enforced by the service/repository before any bytes are opened.
-func (h *Handler) PublicDownload(unavailable http.HandlerFunc) http.HandlerFunc {
+func (h *Handler) PublicDownload(unavailable http.HandlerFunc, landing func(http.ResponseWriter, *http.Request, files.File)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 		download, err := h.svc.Open(ctx, chi.URLParam(r, "token"))
@@ -122,17 +123,30 @@ func (h *Handler) PublicDownload(unavailable http.HandlerFunc) http.HandlerFunc 
 		}
 		defer download.Body.Close()
 
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Accept, Sec-Fetch-Mode, Range")
+		if showDownloadPage(r) {
+			landing(w, r, download.File)
+			return
+		}
+
 		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": download.File.Name})
 		if disposition == "" {
 			disposition = "attachment"
 		}
 		w.Header().Set("Content-Type", download.File.MIME)
 		w.Header().Set("Content-Disposition", disposition)
-		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-SHA256", hex.EncodeToString(download.File.SHA256))
 
 		httpx.ServeDownload(w, r, download.File.Name, download.File.CreatedAt, download.Body)
 	}
+}
+
+// Ordinary browser navigation gets the download page. Direct clients and
+// explicit downloads keep the original attachment response, including Range.
+func showDownloadPage(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+		r.Header.Get("Range") == "" && r.URL.Query().Get("download") != "1" && acceptsSharePage(r)
 }
 
 // Require an explicit HTML preference. Script clients with a wildcard or an

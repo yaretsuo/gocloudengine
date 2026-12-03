@@ -23,26 +23,31 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 | Light theme | Dark theme |
 |:---:|:---:|
-| ![My files — light theme](docs/screenshots/my-files-light.png) | ![My files — dark theme](docs/screenshots/my-files-dark.png) |
-| **File actions** | **Public share link** |
-| ![File context menu](docs/screenshots/context-menu.png) | ![Share link modal](docs/screenshots/share-modal.png) |
-| **Drag & drop upload** | **Sign in** |
-| ![Drag and drop upload](docs/screenshots/drag-and-drop.png) | ![Sign in page](docs/screenshots/login-light.png) |
+| ![My files — light theme](docs/screenshots/beta7/files-desktop-light.png) | ![My files — dark theme](docs/screenshots/beta7/files-desktop-dark.png) |
+| **List and selection** | **Upload confirmation** |
+| ![List view with selected files](docs/screenshots/beta7/list-selection.png) | ![Transfer panel awaiting server confirmation](docs/screenshots/beta7/transfers.png) |
+| **Mobile files** | **Sign in** |
+| ![Mobile files — dark theme](docs/screenshots/beta7/files-mobile-dark.png) | ![Sign in page](docs/screenshots/beta7/login-desktop-light.png) |
+
+[Beta 6 and Beta 7 comparison](docs/BETA7_DESIGN_SYSTEM.md#screenshots)
 
 ## ✨ Features
 
-- 🖥️ **Web UI with dark / light theme** — responsive layout, breadcrumbs, context menus,
-  drag & drop upload and a clean file browser. Theme choice is remembered locally.
+- 🖥️ **Web UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
+  context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
   background with Web Locks coordination across tabs; unsupported/ambiguous refresh fails closed and requires sign-in.
 - 🛡️ **Two-factor authentication (TOTP)** — enroll from the UI, confirm a 6-digit code,
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
   (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
-- 📤 **Streaming uploads** — confirmed PostgreSQL admission precedes staging; atomic
-  no-overwrite publication and journaled finalization preserve blobs on unknown COMMIT.
+- 📤 **Streaming uploads** — the transfer panel reports bytes sent and waits for server confirmation.
+  Confirmed PostgreSQL admission precedes staging. Atomic no-overwrite publication and journaled
+  finalization preserve blobs on unknown COMMIT.
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
-- 🖼️ **Image and PDF preview** — click a file card to inspect it in a modal without downloading.
+- 🖼️ **Image and PDF preview** — inspect a file in the browser with bounded preview transfers.
+- 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
+  JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before bytes are committed.
 - 🔎 **Global search** — find active files and folders by name across the account. Results include paths and open the matching object.
@@ -60,10 +65,18 @@ archive or a registry image pinned by digest. [Install and operate](docs/LIGHTWE
 
 The tested minimum is **768 MiB RAM and 1 vCPU** for the full server with Docker,
 PostgreSQL and host HAProxy. Peak authentication triggered a system OOM on the
-512 MiB VM. [Benchmark results](docs/BETA6_BENCHMARKS.md)
+512 MiB VM. The recommended profile is **1 GiB RAM**. [Benchmark results](docs/BETA6_BENCHMARKS.md)
 
 The hardened production Compose with containerized TLS remains available for
 larger hosts. [Production deployment](docs/B2_IMPLEMENTATION.md)
+
+Beta 7 reuses the Beta 6 server profile. The release work covers the web interface,
+transfer feedback and browser performance. [Implementation](docs/BETA7_IMPLEMENTATION.md) ·
+[Browser measurements](docs/BETA7_PERFORMANCE.md)
+
+In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
+items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
+global search and Escape closes the active menu, dialog or selection.
 
 ## 🚀 Development Quick Start
 
@@ -267,6 +280,9 @@ export CHROMIUM_PATH="$(.venv/bin/python -c 'from playwright.sync_api import syn
 make test-browser PYTHON=.venv/bin/python
 GCE_BETA4_BROWSER=firefox .venv/bin/python test/acceptance/beta4_browser.py
 GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_browser.py
+GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_navigation.py
+GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_directory.py
+GCE_BETA7_BROWSER=firefox .venv/bin/python test/acceptance/beta7_browser.py
 ```
 
 On Arch, `CHROMIUM_PATH=/usr/bin/chromium` uses system Chromium instead. B4/B5 tests use a

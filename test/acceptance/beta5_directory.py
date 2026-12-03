@@ -189,7 +189,7 @@ class DirectoryUX(BackendFixture):
 
         for theme in ("light", "dark"):
             if theme == "dark":
-                p.get_by_role("button", name="Toggle theme").click()
+                p.get_by_role("button", name="Dark theme", exact=True).click()
                 expect(p.locator("html")).to_have_class(re.compile("dark"))
                 p.emulate_media(reduced_motion="reduce")
             normal_background = card.evaluate("node => getComputedStyle(node).backgroundColor")
@@ -203,9 +203,10 @@ class DirectoryUX(BackendFixture):
             expect(card).to_have_css("outline-color", hint.evaluate("node => getComputedStyle(node).borderTopColor"))
             seconds = card.evaluate("node => parseFloat(getComputedStyle(node).transitionDuration)")
             if theme == "light":
-                self.assertAlmostEqual(seconds, 0.16, places=2)
+                self.assertGreaterEqual(seconds, 0.10)
+                self.assertLessEqual(seconds, 0.15)
             else:
-                self.assertLess(seconds, 0.12)
+                self.assertEqual(seconds, 0)
             self.external_event(card, "dragleave")
             expect(hint).to_be_hidden()
             expect(card).not_to_have_class(re.compile("drop-target"))
@@ -274,8 +275,10 @@ class DirectoryUX(BackendFixture):
         p = self.page
         p.set_viewport_size({"width": 390, "height": 844})
         empty = p.locator("#directory-empty")
-        actions = p.get_by_role("group", name="Empty folder actions", exact=True)
+        actions = self.directory
         expect(empty).to_be_visible()
+        expect(p.get_by_role("button", name="New folder", exact=True)).to_have_count(1)
+        expect(p.get_by_role("button", name="Upload files", exact=True)).to_have_count(1)
         self.assertTrue(p.locator("#sidebar").evaluate("el => el.inert"))
         self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         actions.get_by_role("button", name="New folder", exact=True).press("Enter")

@@ -251,6 +251,16 @@ class Navigation(BackendFixture):
         self.assertEqual(partial.status, 206)
         self.assertEqual(partial.body(), file["buffer"][:2])
 
+        landing = p.goto(link)
+        self.assertEqual(landing.status, 200)
+        self.assertIn("text/html", landing.headers["content-type"])
+        self.assertIn("no-store", landing.headers["cache-control"])
+        self.assertNotIn(share["token"], landing.text())
+        expect(p.get_by_role("heading", name=file["name"], exact=True)).to_be_visible()
+        with p.expect_download() as downloading:
+            p.get_by_role("link", name="Download file", exact=True).click()
+        self.assertEqual(downloading.value.path().read_bytes(), file["buffer"])
+
         status, _ = self.request(f"/api/v1/shares/{share['id']}", token=token, method="DELETE")
         self.assertEqual(status, 204)
         self.assertEqual(p.request.head(link, headers=headers).status, 404)

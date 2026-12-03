@@ -7,7 +7,11 @@ let searchTimer;
 
 function showCatalog(view, query = "", debounce = false) {
 	clearTimeout(searchTimer);
-	if (view !== "files") { cancelDirectoryDrag(); }
+	if (view !== "files") {
+		cancelDirectoryDrag();
+		clearDirectorySelection();
+	}
+	thumbnailObserver?.setVisible(view === "files");
 	catalog?.controller.abort();
 	catalog = view === "files" ? null : {
 		view, query, controller: new AbortController(), epoch: session.read()?.epoch,
@@ -15,6 +19,7 @@ function showCatalog(view, query = "", debounce = false) {
 	};
 	const panel = document.getElementById("catalog-panel");
 	panel.hidden = !catalog;
+	document.getElementById("sidebar-actions").hidden = !catalog;
 	document.getElementById("file-browser").hidden = Boolean(catalog);
 	document.getElementById("trash-quota").hidden = view !== "trash";
 	for (const control of document.querySelectorAll("[data-catalog-view]")) {
@@ -24,6 +29,7 @@ function showCatalog(view, query = "", debounce = false) {
 	if (view !== "search") { document.getElementById("global-search").value = ""; }
 	const list = document.getElementById("catalog-results");
 	list.replaceChildren();
+	list.classList.remove("listing-arrival");
 	if (!catalog) { return; }
 	document.getElementById("catalog-heading").textContent = catalogTitles[view];
 	document.getElementById("catalog-more").hidden = true;
@@ -49,6 +55,7 @@ function setCatalogFeedback(message, error = false, busy = false) {
 	feedback.textContent = message;
 	feedback.hidden = !message;
 	feedback.classList.toggle("error", error);
+	feedback.classList.toggle("is-empty", Boolean(message) && !error && !busy);
 	document.getElementById("catalog-results").setAttribute("aria-busy", String(busy));
 }
 
@@ -69,14 +76,17 @@ async function loadCatalogResults(request) {
 		if (!response.ok) { throw new Error(errorMessage(response.data)); }
 		if (!Array.isArray(response.data?.items)) { throw new Error("Invalid list response"); }
 		let firstNew;
+		const rows = document.createDocumentFragment();
 		for (const item of response.data.items) {
 			const key = `${item.kind || "share"}:${item.id}`;
 			if (request.seen.has(key)) { continue; }
 			request.seen.add(key);
 			const row = catalogRow(request.view, item);
-			list.appendChild(row);
+			rows.appendChild(row);
 			firstNew ||= row;
 		}
+		list.appendChild(rows);
+		if (firstNew && !request.loaded) { list.classList.add("listing-arrival"); }
 		request.loaded = true;
 		request.cursor = response.data.next_cursor || null;
 		more.textContent = "Show more";
@@ -111,6 +121,9 @@ function catalogButton(label, className, action) {
 function catalogRow(view, item) {
 	const row = document.createElement("li");
 	row.className = "catalog-row";
+	const icon = document.createElement("span");
+	icon.className = "catalog-icon";
+	icon.innerHTML = iconMarkup(view === "shares" ? "link-2" : item.kind === "folder" ? "folder-closed" : "file");
 	const detail = document.createElement("div");
 	detail.className = "catalog-row-detail";
 	const name = document.createElement("p");
@@ -119,7 +132,7 @@ function catalogRow(view, item) {
 	const meta = document.createElement("p");
 	meta.className = "catalog-row-meta";
 	const label = item.kind === "folder" ? "Folder" : "File";
-	row.appendChild(detail);
+	row.append(icon, detail);
 	detail.append(name, meta);
 
 	if (view === "search") {
