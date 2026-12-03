@@ -9,6 +9,12 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // register the "pgx" database/sql driver
 )
 
+// Default database/sql limits used by the regular server and operator CLI.
+const (
+	DefaultMaxOpenConns = 20
+	DefaultMaxIdleConns = 10
+)
+
 // Open creates a database/sql pool backed by the pgx stdlib driver and verifies
 // connectivity before returning.
 func Open(ctx context.Context, dsn string) (*sql.DB, error) {
@@ -17,8 +23,8 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 
-	db.SetMaxOpenConns(20)
-	db.SetMaxIdleConns(10)
+	db.SetMaxOpenConns(DefaultMaxOpenConns)
+	db.SetMaxIdleConns(DefaultMaxIdleConns)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -37,9 +38,26 @@ func HashPassword(password string) (string, error) {
 // VerifyPassword compares password with an argon2id PHC string in constant time.
 // A malformed hash is an error; a mismatch is (false, nil).
 func VerifyPassword(encoded, password string) (bool, error) {
+	return verifyPassword(encoded, password, false)
+}
+
+// VerifyPasswordWithReclaim collects unused heap before and after a stored
+// hash that requires more memory than the current policy. The caller must
+// hold its password slot until this function returns.
+func VerifyPasswordWithReclaim(encoded, password string) (bool, error) {
+	return verifyPassword(encoded, password, true)
+}
+
+func verifyPassword(encoded, password string, reclaim bool) (bool, error) {
 	params, salt, want, err := parsePHC(encoded)
 	if err != nil {
 		return false, err
+	}
+	if reclaim && params.memory > argonMemory {
+		// In the small cgroup, a single large Argon2 allocation can overlap
+		// with resident, unreachable heap from earlier password checks.
+		debug.FreeOSMemory()
+		defer debug.FreeOSMemory()
 	}
 	got := argon2.IDKey([]byte(password), salt, params.iterations, params.memory, params.parallelism, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil

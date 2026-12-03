@@ -1,0 +1,193 @@
+# Linux amd64, rootful Docker, host TLS proxy via an authenticated Unix socket.
+name: gocloudengine-lightweight
+
+x-sandbox: &sandbox
+  platform: linux/amd64
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pull_policy: never
+  logging:
+    driver: json-file
+    options: {max-size: "5m", max-file: "2"}
+
+x-app: &app
+  <<: *sandbox
+  image: ${APP_IMAGE:?set a versioned app image and load or pull it first}
+  user: "65532:65532"
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
+  cpus: "1.0"
+  mem_limit: 352m
+  memswap_limit: 352m
+  pids_limit: 64
+  stop_grace_period: 1m
+
+x-db-ops: &db-ops
+  <<: *sandbox
+  image: ${PG_IMAGE:-postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139}
+  cpus: "0.5"
+  mem_limit: 64m
+  memswap_limit: 64m
+  pids_limit: 24
+  user: "65532:65532"
+
+x-db-admin: &db-admin
+  <<: *db-ops
+  entrypoint: [sh, /opt/gce/roles.sh]
+  environment:
+    PGHOST: db
+    PGDATABASE: gocloudengine
+    PGUSER: ${DB_ADMIN_USER:-postgres}
+  secrets: [db_admin_password, runtime_password, migration_password]
+  volumes:
+    - ./deploy/postgres/roles.sh:/opt/gce/roles.sh:ro
+    - ./deploy/postgres/roles.sql:/opt/gce/roles.sql:ro
+  networks: [database]
+  depends_on:
+    db: {condition: service_healthy}
+
+services:
+  db:
+    <<: *sandbox
+    image: ${PG_IMAGE:-postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139}
+    user: "70:70"
+    command: [postgres, -c, config_file=/etc/postgresql/gce-lightweight.conf]
+    environment:
+      POSTGRES_USER: ${DB_ADMIN_USER:-postgres}
+      POSTGRES_DB: gocloudengine
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [db_admin_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/lightweight.conf:/etc/postgresql/gce-lightweight.conf:ro
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=8m,uid=70,gid=70,mode=0770
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    networks: [database]
+    cpus: "0.75"
+    mem_limit: 112m
+    memswap_limit: 112m
+    pids_limit: 64
+    shm_size: 32m
+    stop_grace_period: 1m
+    healthcheck:
+      # TCP skips the initdb temporary server, which is Unix-socket only.
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d gocloudengine']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  db-bootstrap:
+    <<: *db-admin
+
+  migrate:
+    <<: *app
+    command: [migrate, up]
+    environment:
+      GOMAXPROCS: "1"
+      DATABASE_URL_FILE: /run/secrets/migration_dsn
+    secrets: [migration_dsn]
+    networks: [database]
+    depends_on:
+      db-bootstrap: {condition: service_completed_successfully}
+    healthcheck: {disable: true}
+
+  db-grants:
+    <<: *db-admin
+    depends_on:
+      db-bootstrap: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+
+  app:
+    <<: *app
+    environment:
+      APP_ENV: production
+      APP_UNIX_SOCKET: /run/gce/backend.sock
+      TRUST_PROXY: "true"
+      TRUSTED_PROXY_UID: ${TLS_PROXY_UID:?set the numeric host HAProxy worker UID}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set an HTTPS public URL}
+      DATABASE_URL_FILE: /run/secrets/runtime_dsn
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      STORAGE_ROOT: /data
+      METRICS_ENABLED: "true"
+      LOG_FORMAT: json
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 304MiB
+      DB_MAX_OPEN_CONNS: "6"
+      DB_MAX_IDLE_CONNS: "2"
+      REFRESH_FAMILY_MAX_AGE: ${REFRESH_FAMILY_MAX_AGE:-720h}
+      APP_STOP_GRACE_PERIOD: 1m
+      SHUTDOWN_TIMEOUT: 15s
+      UPLOAD_ROLLOUT_ENABLED: ${UPLOAD_ROLLOUT_ENABLED:-false}
+      UPLOAD_JOURNAL_MAX_BYTES: ${UPLOAD_JOURNAL_MAX_BYTES:-0}
+      UPLOAD_INGRESS_IDLE_TIMEOUT: 2m
+      UPLOAD_INGRESS_HARD_TIMEOUT: 0s
+      UPLOAD_MAX_CONCURRENT: "2"
+      UPLOAD_MAX_CONCURRENT_PER_USER: "1"
+      UPLOAD_RECONCILE_INTERVAL: 5s
+      UPLOAD_RECONCILE_CONCURRENCY: "2"
+      UPLOAD_FINALIZE_MARGIN: ${UPLOAD_FINALIZE_MARGIN:-15s}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-1073741824}
+      UPLOAD_STAGING_MAX_BYTES: ${UPLOAD_STAGING_MAX_BYTES:-2147483648}
+      STORAGE_MIN_FREE_BYTES: ${STORAGE_MIN_FREE_BYTES:-1073741824}
+      STORAGE_MIN_FREE_INODES: ${STORAGE_MIN_FREE_INODES:-1024}
+      MAX_FILES_PER_USER: ${MAX_FILES_PER_USER:-100000}
+      MAX_FOLDERS_PER_USER: ${MAX_FOLDERS_PER_USER:-10000}
+      MAX_SHARES_PER_USER: ${MAX_SHARES_PER_USER:-10000}
+      ARGON2_MAX_CONCURRENT: "1"
+      ARGON2_QUEUE_SIZE: "2"
+      ARGON2_RECLAIM_HEAP: "true"
+    secrets: [runtime_dsn, jwt_secret]
+    volumes:
+      - files:/data
+      - type: bind
+        source: ${INGRESS_DIR:?prepare the dedicated host socket directory}
+        target: /run/gce
+        bind: {create_host_path: false}
+    networks: [database]
+    depends_on:
+      db-grants: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, /app, healthcheck, --ready]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  storage-tool:
+    <<: *db-ops
+    profiles: [ops]
+    entrypoint: [sh]
+    network_mode: none
+    volumes: [files:/data]
+
+networks:
+  database:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+volumes:
+  pgdata:
+    name: ${PGDATA_VOLUME:?set the PostgreSQL volume name}
+    external: true
+  files:
+    name: ${FILES_VOLUME:?set the storage volume name}
+    external: true
+
+secrets:
+  db_admin_password:
+    file: ${PROD_SECRETS_DIR:?set a protected secrets directory}/db_admin_password
+  runtime_password:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/runtime_password
+  migration_password:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/migration_password
+  runtime_dsn:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/runtime_dsn
+  migration_dsn:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/migration_dsn
+  jwt_secret:
+    file: ${PROD_SECRETS_DIR:?set PROD_SECRETS_DIR}/jwt_secret

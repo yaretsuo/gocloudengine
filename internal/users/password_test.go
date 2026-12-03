@@ -1,10 +1,12 @@
 package users
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/argon2"
 )
 
 func TestHashAndVerifyPassword(t *testing.T) {
@@ -17,6 +19,20 @@ func TestHashAndVerifyPassword(t *testing.T) {
 	require.True(t, ok)
 
 	ok, err = VerifyPassword(hash, "wrong")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+func TestVerifyPasswordWithReclaimSupportsLargerWorkFactor(t *testing.T) {
+	const password = "legacy test password"
+	salt := []byte("go-cloud-test-salt")
+	key := argon2.IDKey([]byte(password), salt, 1, 66560, 1, 32)
+	format := base64.RawStdEncoding
+	phc := "$argon2id$v=19$m=66560,t=1,p=1$" + format.EncodeToString(salt) + "$" + format.EncodeToString(key)
+	ok, err := VerifyPasswordWithReclaim(phc, password)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = VerifyPasswordWithReclaim(phc, "wrong")
 	require.NoError(t, err)
 	require.False(t, ok)
 }

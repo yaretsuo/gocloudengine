@@ -45,6 +45,7 @@ type Service struct {
 	familyMaxAge time.Duration
 	now          func() time.Time
 	passwords    *resource.Pool
+	verifyHash   func(encoded, password string) (bool, error)
 }
 
 var defaultPasswordPool = func() *resource.Pool { p, _ := resource.NewPool(1, 8); return p }()
@@ -55,9 +56,17 @@ func (s *Service) WithPasswordPool(pool *resource.Pool) *Service {
 	return &clone
 }
 
-func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issuer *TokenIssuer, refreshTTL time.Duration) *Service {
+// WithPasswordHeapReclaim enables synchronous heap reclaim for heavier PHCs.
+func (s *Service) WithPasswordHeapReclaim() *Service {
+	clone := *s
+	clone.verifyHash = users.VerifyPasswordWithReclaim
+	return &clone
+}
+
+// NewService constructs the authentication service with its default password pool.
+func NewService(store UserStore, tokens TokenStore, tx database.Transactor, issuer *TokenIssuer, refreshTTL time.Duration) *Service {
 	return &Service{
-		users:        users,
+		users:        store,
 		tokens:       tokens,
 		tx:           tx,
 		issuer:       issuer,
@@ -65,6 +74,7 @@ func NewService(users UserStore, tokens TokenStore, tx database.Transactor, issu
 		familyMaxAge: 30 * 24 * time.Hour,
 		now:          time.Now,
 		passwords:    defaultPasswordPool,
+		verifyHash:   users.VerifyPassword,
 	}
 }
 
@@ -128,7 +138,7 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 	if err != nil {
 		if apperr.IsNotFound(err) {
 			// Equalize timing with the existing-user path.
-			if err := s.passwords.Do(ctx, func() error { _, e := users.VerifyPassword(users.DummyPasswordHash(), password); return e }); err != nil {
+			if err := s.passwords.Do(ctx, func() error { _, e := s.verifyHash(users.DummyPasswordHash(), password); return e }); err != nil {
 				return users.User{}, err
 			}
 			return users.User{}, apperr.Unauthorized("invalid email or password")
@@ -144,7 +154,7 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 
 func (s *Service) verifyUserPassword(ctx context.Context, user users.User, password string) error {
 	var ok bool
-	err := s.passwords.Do(ctx, func() error { var e error; ok, e = users.VerifyPassword(user.PasswordHash, password); return e })
+	err := s.passwords.Do(ctx, func() error { var e error; ok, e = s.verifyHash(user.PasswordHash, password); return e })
 	if err != nil {
 		return fmt.Errorf("verify password: %w", err)
 	}

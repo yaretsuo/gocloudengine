@@ -37,13 +37,16 @@ func (h *trackedHandlers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // all handlers (including bounded independent T3) and background jobs. A stuck
 // filesystem syscall can delay joining; forcibly closing shared dependencies
 // under a live task would not be a safe substitute.
-func serveManaged(ctx context.Context, listener net.Listener, handler http.Handler, jobs []func(context.Context), stopAdmission func(), grace time.Duration, log *slog.Logger) error {
+func serveManaged(ctx context.Context, listener net.Listener, handler http.Handler, connContext func(context.Context, net.Conn) context.Context, jobs []func(context.Context), stopAdmission func(), grace time.Duration, log *slog.Logger) error {
 	requests, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
 	workers, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
 	h := &trackedHandlers{next: handler}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return requests }}
+	server := &http.Server{
+		Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
+		BaseContext: func(net.Listener) context.Context { return requests }, ConnContext: connContext,
+	}
 	var wg sync.WaitGroup
 	for _, job := range jobs {
 		wg.Add(1)

@@ -10,6 +10,32 @@ import (
 )
 
 type verifiedProxyKey struct{}
+type unixPeerKey struct{}
+type unixPeer uint8
+
+const (
+	tcpPeer unixPeer = iota
+	unixOther
+	unixLocal
+	unixProxy
+)
+
+// WithUnixPeer records the local or TLS proxy identity checked by ConnContext.
+func WithUnixPeer(ctx context.Context, local, proxy bool) context.Context {
+	peer := unixOther
+	switch {
+	case local:
+		peer = unixLocal
+	case proxy:
+		peer = unixProxy
+	}
+	return context.WithValue(ctx, unixPeerKey{}, peer)
+}
+
+func unixPeerFrom(ctx context.Context) unixPeer {
+	peer, _ := ctx.Value(unixPeerKey{}).(unixPeer)
+	return peer
+}
 
 // ParseTrustedProxies accepts exact IPs and CIDRs, never hostnames. Trusting
 // every address would make a direct caller a proxy and is rejected.
@@ -55,7 +81,8 @@ func RealIP(enabled bool, proxies ...netip.Prefix) func(http.Handler) http.Handl
 				host = r.RemoteAddr
 			}
 			peer, err := netip.ParseAddr(host)
-			if enabled && err == nil && trusted(peer) {
+			proxyPeer := enabled && (unixPeerFrom(r.Context()) == unixProxy || (err == nil && trusted(peer)))
+			if proxyPeer {
 				// Walk toward the client from the socket peer; the first
 				// untrusted hop is the identity. Never skip malformed hops or
 				// fall back to the independently spoofable X-Real-IP.
@@ -88,6 +115,9 @@ func RealIP(enabled bool, proxies ...netip.Prefix) func(http.Handler) http.Handl
 			r.Header.Del("X-Forwarded-For")
 			r.Header.Del("X-Real-IP")
 			r.Header.Del("Forwarded")
+			if !proxyPeer {
+				r.Header.Del("X-Forwarded-Proto")
+			}
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -97,8 +127,20 @@ func RealIP(enabled bool, proxies ...netip.Prefix) func(http.Handler) http.Handl
 // that can reach the private app network. Local operational probes remain usable.
 func RequireTLSIngress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer := unixPeerFrom(r.Context())
+		if peer == unixOther {
+			http.Error(w, "TLS ingress required", http.StatusForbidden)
+			return
+		}
 		switch r.URL.Path {
-		case "/healthz", "/readyz", "/metrics":
+		case "/metrics":
+			if peer == unixProxy {
+				http.NotFound(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		case "/healthz", "/readyz":
 			next.ServeHTTP(w, r)
 			return
 		}

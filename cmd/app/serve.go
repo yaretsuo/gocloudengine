@@ -49,7 +49,7 @@ func runServe(args []string) error {
 }
 
 // A supplied listener lets integration tests exercise the production composition
-// without a port-reservation race. Production passes nil and binds cfg.Addr.
+// without a port-reservation race. Production passes nil and binds the configured listener.
 func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
 	log := newLogger(cfg)
 	slog.SetDefault(log)
@@ -60,6 +60,10 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 	defer db.Close()
+	if cfg.DBMaxOpen > 0 {
+		db.SetMaxOpenConns(cfg.DBMaxOpen)
+		db.SetMaxIdleConns(cfg.DBMaxIdle)
+	}
 	if cfg.Production {
 		checkCtx, stopCheck := context.WithTimeout(ctx, 5*time.Second)
 		err = database.CheckRuntimeRole(checkCtx, db)
@@ -127,6 +131,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 
 	userSvc := users.NewService(userStore, cfg.DefaultQuota)
 	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL).WithPasswordPool(passwordPool)
+	if cfg.ArgonHeapReclaim {
+		authSvc = authSvc.WithPasswordHeapReclaim()
+	}
 	if cfg.RefreshFamilyMaxAge > 0 {
 		authSvc = authSvc.WithFamilyLifetime(cfg.RefreshFamilyMaxAge)
 	}
@@ -201,7 +208,16 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		UploadReady:       uploadReady,
 	})
 
-	if listener == nil {
+	var connContext func(context.Context, net.Conn) context.Context
+	if listener == nil && cfg.UnixSocket != "" {
+		unixListener, dir, e := listenUnixIngress(cfg.UnixSocket)
+		if e != nil {
+			return fmt.Errorf("unix ingress: %w", e)
+		}
+		defer func() { _ = dir.Close() }()
+		listener = unixListener
+		connContext = unixProxyContext(cfg.ProxyUID)
+	} else if listener == nil {
 		listener, err = net.Listen("tcp", cfg.Addr)
 	}
 	if err != nil {
@@ -234,7 +250,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		}
 	}
 	log.Info("server listening", "addr", listener.Addr().String(), "upload_protocol_enabled", cfg.UploadEnabled)
-	return serveManaged(ctx, listener, router, jobs, stopAdmission, cfg.ShutdownTimeout, log)
+	return serveManaged(ctx, listener, router, connContext, jobs, stopAdmission, cfg.ShutdownTimeout, log)
 }
 
 func newLogger(cfg config.Config) *slog.Logger {

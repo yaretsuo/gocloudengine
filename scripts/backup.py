@@ -37,9 +37,9 @@ def safe_name(name):
     return str(path)
 
 
-def storage_hashes(path):
+def storage_hashes(path=None, *, source=None):
     result = {}
-    with tarfile.open(path, "r|*") as archive:
+    with tarfile.open(path, "r|*", fileobj=source) as archive:
         for member in archive:
             name = safe_name(member.name)
             if member.isdir():
@@ -58,7 +58,7 @@ def storage_hashes(path):
 
 def rows(path):
     with path.open(newline="") as source:
-        return list(csv.DictReader(source))
+        yield from csv.DictReader(source)
 
 
 def verify(path):
@@ -70,12 +70,9 @@ def verify(path):
             if digest(source) != manifest["sha256"][name]:
                 raise ValueError("artifact SHA-256 mismatch: " + name)
     blobs = storage_hashes(path / "storage.tar")
-    files, journal = rows(path / "files.csv"), rows(path / "journal.csv")
-    operations = {row["id"]: row for row in journal}
-    if len(operations) != len(journal):
-        raise ValueError("duplicate upload operation")
     keys = set()
-    for row in files:
+    references = {}
+    for row in rows(path / "files.csv"):
         key = row["storage_key"]
         if not KEY.fullmatch(key) or key in keys:
             raise ValueError("invalid or duplicate storage key")
@@ -83,32 +80,44 @@ def verify(path):
         expected = (int(row["size"]), row["sha256"].lower())
         if blobs.get("objects/" + key) != expected:
             raise ValueError("missing/corrupt blob for file " + row["id"])
-        if row["upload_operation_id"]:
-            op = operations.get(row["upload_operation_id"])
-            if not op or op["state"] != "committed" or any(
-                op[field] != row[other] for field, other in (
-                    ("file_id", "id"), ("owner_id", "owner_id"), ("storage_key", "storage_key"), ("size", "size"))
-            ) or op["sha256"].removeprefix("\\x").lower() != row["sha256"].lower():
+        operation = row["upload_operation_id"]
+        if operation:
+            if operation in references:
                 raise ValueError("file/upload journal invariant violation")
-    referenced = {row["storage_key"] for row in files}
-    for op in journal:
+            references[operation] = (row["id"], row["owner_id"], key, row["size"], expected[1])
+    operations = set()
+    for op in rows(path / "journal.csv"):
+        operation = op["id"]
+        if operation in operations:
+            raise ValueError("duplicate upload operation")
+        operations.add(operation)
         if op["state"] not in ("pending", "committed", "aborted"):
             raise ValueError("invalid upload state")
-        if op["state"] != "committed" and op["storage_key"] in referenced:
+        expected = references.pop(operation, None)
+        if expected is not None:
+            identity = (op["file_id"], op["owner_id"], op["storage_key"], op["size"], op["sha256"].removeprefix("\\x").lower())
+            if op["state"] != "committed" or identity != expected:
+                raise ValueError("file/upload journal invariant violation")
+        if op["state"] != "committed" and op["storage_key"] in keys:
             raise ValueError("noncommitted upload referenced by files")
+    if references:
+        raise ValueError("file/upload journal invariant violation")
     return blobs
 
 
 class Deployment:
-    def __init__(self, env_file):
-        self.command = ["docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / "docker-compose.prod.yml")]
+    def __init__(self, env_file, profile="production"):
+        filename = {"production": "docker-compose.prod.yml", "lightweight": "docker-compose.lightweight.yml"}[profile]
+        self.command = ["docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / filename)]
         config = json.loads(self.compose("config", "--format", "json", capture=True))
         self.project = config["name"]
         self.admin_user = config["services"]["db"]["environment"]["POSTGRES_USER"]
         self.image = config["services"]["app"]["image"]
+        self.stop_services = ("proxy", "app") if "proxy" in config["services"] else ("app",)
 
     def compose(self, *args, capture=False, source=None, out=None):
-        return subprocess.run(self.command + list(args), check=True, stdin=source,
+        return subprocess.run(self.command + list(args), check=True,
+                              stdin=subprocess.DEVNULL if source is None else source,
                               stdout=subprocess.PIPE if capture else out).stdout
 
     def admin(self, *args, capture=False, source=None, out=None):
@@ -139,11 +148,25 @@ class Deployment:
         return self.compose("run", "--rm", "--no-deps", "-T", "storage-tool", "-ec", command,
                             source=source, out=out, capture=capture)
 
+    def restored_storage_hashes(self):
+        args = self.command + ["run", "--rm", "--no-deps", "-T", "storage-tool", "-ec", "tar -C /data -cf - ."]
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as process:
+            try:
+                hashes = storage_hashes(source=process.stdout)
+                while process.stdout.read(1 << 20):
+                    pass  # Drain trailing tar padding and check the producer's exit status.
+            finally:
+                process.stdout.close()
+            status = process.wait()
+            if status:
+                raise subprocess.CalledProcessError(status, args)
+        return hashes
+
 
 def backup(deployment, path):
     # mkdir(exist_ok=False) prevents overwriting a known-good backup.
     path.mkdir(mode=0o700, parents=False)
-    deployment.compose("stop", "proxy", "app")
+    deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
     if deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() not in (b"12:false", b"13:false"):
         raise ValueError("backup requires clean schema 12 or 13, including the upload journal and reservations")
@@ -187,22 +210,17 @@ def restore(deployment, path):
     for filename, query in (("files.csv", FILES_SQL), ("journal.csv", JOURNAL_SQL)):
         if deployment.sql(query) != (path / filename).read_bytes():
             raise ValueError("restored metadata differs: " + filename)
-    # Re-read the actual restored bytes, including staging, rather than trusting
-    # that extracting a valid archive implies a successful volume restore.
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="gce-restore-") as temp:
-        archive = Path(temp) / "restored.tar"
-        with archive.open("wb") as out:
-            deployment.storage("tar -C /data -cf - .", out=out)
-        if storage_hashes(archive) != expected:
-            raise ValueError("restored storage SHA-256/size differs")
+    # Hash a fresh tar stream from the restored volume, including staging.
+    if deployment.restored_storage_hashes() != expected:
+        raise ValueError("restored storage SHA-256/size differs")
     deployment.compose("run", "--rm", "--no-deps", "app", "fsck")
     deployment.assert_quiescent()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env.prod")
+    parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--profile", choices=("production", "lightweight"), default="production")
     parser.add_argument("command", choices=("backup", "verify", "restore"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -210,9 +228,10 @@ def main():
     if args.command == "verify":
         verify(args.directory)
     else:
-        deployment = Deployment(args.env_file)
+        default_env = ".env.lightweight" if args.profile == "lightweight" else ".env.prod"
+        deployment = Deployment(args.env_file or ROOT / default_env, args.profile)
         (backup if args.command == "backup" else restore)(deployment, args.directory)
-    print("Verified. Writers remain offline; start app/proxy only after the recovery checklist.")
+    print("Verified. Start writers after completing the recovery checklist.")
 
 
 if __name__ == "__main__":

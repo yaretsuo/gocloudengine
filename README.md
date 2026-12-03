@@ -50,7 +50,22 @@ TOTP two-factor authentication, streaming transfers and public share links.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
-## 🚀 Quick Start
+## Lightweight deployment
+
+Beta 6 provides a Linux amd64 Compose profile with two long-running containers,
+GoCloudEngine and PostgreSQL. HAProxy on the host terminates TLS and reaches the app
+through a Unix socket authenticated by peer UID. Install from the versioned image
+archive or a registry image pinned by digest. [Install and operate](docs/LIGHTWEIGHT.md)
+· [Measured resource limits](docs/BETA6_BENCHMARKS.md)
+
+The tested minimum is **768 MiB RAM and 1 vCPU** for the full server with Docker,
+PostgreSQL and host HAProxy. Peak authentication triggered a system OOM on the
+512 MiB VM. [Benchmark results](docs/BETA6_BENCHMARKS.md)
+
+The hardened production Compose with containerized TLS remains available for
+larger hosts. [Production deployment](docs/B2_IMPLEMENTATION.md)
+
+## 🚀 Development Quick Start
 
 ### Prerequisites
 
@@ -314,13 +329,13 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Migration rollout requires stopped writers/workers and that paired backup. Clean
-schemas 1–11 advance to 12 with `app migrate up`; clean 12 is a no-op. The existing
-24 SQL files and `schema_migrations` format are preserved. Dirty state, including
+Migration rollout requires stopped writers/workers and that paired backup. Beta 3
+upgrades from schema 12 to 13 with `app migrate up`. Beta 5 already uses schema 13.
+Dirty state, including
 `(-1,true)` after a failed first Down, or an unknown COMMIT requires stopping and
 checking the primary database and actual schema. Do not automatically retry SQL,
 clear dirty, or use Down/Reset as production rollback. There is no Force CLI.
-For an application-only rollback on clean schema 12, return to the previous compatible
+For an application-only rollback on a clean schema, return to a compatible
 image without changing migration state. Unresolved outcomes require an inspected repair
 plan or paired restore into a fresh recovery target; see [B7.9](docs/B7_IMPLEMENTATION.md#b79--final-acceptance-audit).
 
