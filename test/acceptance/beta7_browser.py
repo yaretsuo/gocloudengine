@@ -278,17 +278,17 @@ class Beta7(BackendFixture):
 
     def test_offline_transfer_reconnects_to_the_same_session(self):
         page = self.page
-        pending = []
-        pattern = "**/parts/1048576"
-        page.route(pattern, lambda route: pending.append(route), times=1)
+
+        def disconnect(route):
+            self.context.set_offline(True)
+            route.abort("internetdisconnected")
+
+        page.route("**/parts/1048576", disconnect, times=1)
         payload = b"r" * ((1 << 20) + 71)
         page.locator("#file-input").set_input_files({"name": "reconnect.bin", "buffer": payload, "mimeType": "application/octet-stream"})
-        page.wait_for_function("() => document.querySelector('.transfer-measure').title.startsWith('1,048,576 of')")
-        original = self.sql("SELECT id FROM upload_operations WHERE owner_id='"+self.owner+"'")
-        self.assertEqual(len(pending), 1)
-        self.context.set_offline(True)
-        pending[0].abort("internetdisconnected")
         expect(page.locator(".upload-result")).to_have_text("Reconnecting…")
+        original = self.sql("SELECT id FROM upload_operations WHERE owner_id='"+self.owner+"' AND confirmed_bytes=1048576")
+        self.assertTrue(original)
         self.context.set_offline(False)
         expect(page.locator(".upload-result")).to_have_text("Uploaded")
         self.assertEqual(self.sql("SELECT id FROM upload_operations WHERE owner_id='"+self.owner+"'"), original)
