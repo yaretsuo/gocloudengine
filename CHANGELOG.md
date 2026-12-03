@@ -6,5 +6,6 @@
 - Production Compose accepts a digest-pinned application image from `APP_IMAGE`. The versioned local archive works with both profiles.
 - GitHub Actions runs the existing Firefox regressions and retains results alongside Chromium. The JavaScript step includes session and fixture checks.
 - Installation, upgrade, paired recovery and rollback instructions cover schema 15 and the earlier supported source schemas.
+- The lightweight installation sets the parent directory's search permission for the HAProxy group, including when setup uses a restrictive umask.
 
 RC1 carries forward Beta 7 Final's resumable uploads, Unlimited quota for new accounts, and approved interface. Existing finite quotas, including zero, retain their values. [Release notes](docs/RELEASE_NOTES.md) · [Acceptance](docs/RC1_ACCEPTANCE.md)

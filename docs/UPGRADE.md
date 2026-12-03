@@ -29,10 +29,10 @@ RC1 использует схему PostgreSQL 15. Пути обновления
 3. Примените миграции с ролью мигратора и выдайте ограниченные права runtime. Убедитесь, что на primary выведено `version=15 dirty=false`.
 
    ```sh
-   gce run --rm --no-deps -T db-bootstrap
-   gce run --rm --no-deps -T migrate
-   gce run --rm --no-deps -T db-grants
-   gce run --rm --no-deps -T migrate migrate version
+   gce run --rm --no-deps -T db-bootstrap </dev/null
+   gce run --rm --no-deps -T migrate </dev/null
+   gce run --rm --no-deps -T db-grants </dev/null
+   gce run --rm --no-deps -T migrate migrate version </dev/null
    gce up -d --wait --no-build --no-deps app
    gce exec -T app /app healthcheck --ready
    ```
