@@ -2,18 +2,21 @@
 """Beta 7 transfer and directory behavior against the built app and isolated PostgreSQL."""
 import base64
 from contextlib import contextmanager
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import struct
 import threading
+import time
 import unittest
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
-from b7_e2e import BackendFixture
+from b7_e2e import BackendFixture, totp
 
 ENGINE = os.environ.get("GCE_BETA7_BROWSER", "chromium")
 THUMBNAIL = base64.b64decode(
@@ -34,7 +37,7 @@ def image_with_thumbnail():
 
 
 @contextmanager
-def gated_receipt(upstream):
+def gated_receipt(upstream, *, drop_response=False, truncated_rejection=None):
     target = urlsplit(upstream)
     assert target.scheme == "http" and target.hostname == "127.0.0.1"
     received, release = threading.Event(), threading.Event()
@@ -51,16 +54,31 @@ def gated_receipt(upstream):
                 self.send_error(400)
                 return
             body = self.rfile.read(length) if length else None
+            is_upload = self.command == "POST" and urlsplit(self.path).path == "/api/v1/files"
+            if is_upload and truncated_rejection:
+                status, code = truncated_rejection
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "64")
+                self.send_header("X-Upload-Error-Code", code)
+                self.end_headers()
+                self.wfile.write(b"{")
+                self.wfile.flush()
+                received.set()
+                release.wait(25)
+                return
             headers = {key: value for key, value in self.headers.items() if key.lower() not in hop}
             conn = http.client.HTTPConnection(target.hostname, target.port, timeout=15)
             try:
                 conn.request(self.command, self.path, body, headers)
                 with conn.getresponse() as response:
                     output = response.read()
-                    if self.command == "POST" and urlsplit(self.path).path == "/api/v1/files":
+                    if is_upload:
                         outcome.append((response.status, length))
                         received.set()
                         if not release.wait(25):
+                            return
+                        if drop_response:
                             return
                     self.send_response(response.status)
                     for key, value in response.getheaders():
@@ -113,6 +131,229 @@ class Beta7(BackendFixture):
         self.page.locator("#file-input").set_input_files({"name": name, "buffer": body, "mimeType": mime})
         expect(self.page.locator("#upload-summary")).to_contain_text("1 of 1 uploaded")
         self.page.locator("#upload-dismiss").click()
+
+    def capture(self, name, page=None):
+        destination = os.environ.get("GCE_BETA7_FIX_SCREENSHOTS")
+        if destination:
+            output = Path(destination)
+            output.mkdir(parents=True, exist_ok=True)
+            (page or self.page).screenshot(path=output / f"{name}.png", animations="disabled")
+
+    def test_minimal_login_and_totp(self):
+        with self.browser.new_context() as context:
+            page = context.new_page()
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.goto(self.url + "/login")
+            expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+            expect(page.locator("#email")).to_have_attribute("autocomplete", "username")
+            expect(page.locator("#password")).to_have_attribute("autocomplete", "current-password")
+            self.capture("login-desktop-light", page)
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.locator("#theme-toggle").click()
+            expect(page.locator("html")).to_have_class("dark")
+            page.reload()
+            expect(page.locator("html")).to_have_class("dark")
+            self.capture("login-mobile-dark", page)
+            page.locator("#email").fill(self.email)
+            page.locator("#password").fill("invalid-fixture-password")
+            page.locator("#login-submit").click()
+            expect(page.get_by_role("alert")).to_be_visible()
+
+            otp = {"password": self.password}
+            status, body = self.request("/api/v1/auth/otp/setup", token=self.token, method="POST", data=otp)
+            self.assertEqual(status, 200, body)
+            secret = json.loads(body)["otp_secret"]
+            status, body = self.request("/api/v1/auth/otp/confirm", token=self.token, method="POST",
+                                        data={"code": totp(secret, int(time.time()) // 30 - 1)})
+            self.assertEqual(status, 200, body)
+            page.locator("#password").fill(self.password)
+            page.locator("#login-submit").click()
+            field = page.locator("#totp")
+            expect(page.get_by_role("heading", name="Two-factor authentication")).to_be_visible()
+            expect(field).to_be_focused()
+            expect(field).to_have_attribute("autocomplete", "one-time-code")
+            self.capture("totp-mobile-dark", page)
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.locator("#theme-toggle").click()
+            self.capture("totp-desktop-light", page)
+            page.set_viewport_size({"width": 320, "height": 640})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
+            field.fill(totp(secret, int(time.time()) // 30))
+            field.press("Enter")
+            page.wait_for_url(self.url + "/files")
+
+    def test_upload_size_boundaries_and_server_errors(self):
+        page = self.page
+        posts = []
+        page.on("request", lambda req: posts.append(req.url) if
+                req.method == "POST" and urlsplit(req.url).path == "/api/v1/files" else None)
+        limit = 1048576
+        sizes = [limit - 1, limit + 1, limit]
+        page.locator("#file-input").set_input_files([
+            {"name": f"{size}.bin", "buffer": b"m" * size, "mimeType": "application/octet-stream"} for size in sizes
+        ])
+        rows = page.locator(".upload-result")
+        expect(rows).to_have_text(["Uploaded", "Failed. File exceeds the server limit of 1 MiB.", "Uploaded"])
+        expect(page.locator("#upload-summary")).to_contain_text("2 of 3 uploaded")
+        self.assertEqual(len(posts), 2)
+        status, body = self.request("/api/v1/files", token=self.token)
+        self.assertEqual(status, 200)
+        actual = {item["size"]: item["sha256"] for item in json.loads(body)["items"]}
+        self.assertEqual(actual, {size: hashlib.sha256(b"m" * size).hexdigest() for size in (limit - 1, limit)})
+        page.locator("#upload-dismiss").click()
+        statuses = [
+            (413, "quota_exceeded", "Failed. Storage quota exceeded (HTTP 413)."),
+            (503, "resource_staging", "Failed. Staging capacity is unavailable (HTTP 503)."),
+            (503, "upload_capacity", "Failed. The upload journal is at capacity (HTTP 503)."),
+            (503, None, "Result unknown · server unavailable (503)"),
+            (408, None, "Result unknown · server timeout (408)"),
+        ]
+        for status, code, label in statuses:
+            def refuse(route):
+                route.fulfill(status=status, headers={"X-Upload-Error-Code": code} if code else {}, body="")
+            page.route("**/api/v1/files?*", refuse)
+            try:
+                page.locator("#file-input").set_input_files({"name": "refused.txt", "buffer": b"a", "mimeType": "text/plain"})
+                expect(rows).to_have_text(label)
+                if code:
+                    expect(page.locator("#upload-warning")).to_be_hidden()
+                else:
+                    expect(page.locator("#upload-warning")).to_be_visible()
+                page.locator("#upload-dismiss").click()
+            finally:
+                page.unroute("**/api/v1/files?*", refuse)
+        self.assertEqual(len(posts), 2 + len(statuses))
+
+    def test_stalled_upload_and_lost_commit_response(self):
+        with gated_receipt(self.url, drop_response=True) as (origin, received, release, outcome):
+            page = self.page
+            page.goto(origin + "/login")
+            self.login(origin=origin)
+            page.evaluate("""() => {
+                const send = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.send = function (body) {
+                    if (!(body instanceof FormData)) { return send.call(this, body); }
+                    window.releaseUpload = () => send.call(this, body);
+                };
+            }""")
+            page.locator("#file-input").set_input_files({"name": "received.txt", "buffer": b"payload", "mimeType": "text/plain"})
+            expect(page.locator(".upload-result")).to_have_text("Waiting to send…", timeout=10000)
+            expect(page.locator(".transfer-measure")).to_have_text("0 B sent")
+            page.evaluate("window.releaseUpload()")
+            self.assertTrue(received.wait(15))
+            expect(page.locator(".upload-result")).to_have_text("Awaiting server confirmation")
+            release.set()
+            expect(page.locator(".upload-result")).to_have_text("Result unknown")
+            expect(page.locator("#upload-warning")).to_be_visible()
+            expect(page.locator("#file-count")).to_have_text("1")
+            self.assertEqual([status for status, _ in outcome], [201])
+
+    def test_upload_retains_rejection_when_response_body_is_truncated(self):
+        with gated_receipt(self.url, truncated_rejection=(503, "resource_staging")) as (origin, received, release, _):
+            page = self.page
+            page.goto(origin + "/login")
+            self.login(origin=origin)
+            page.evaluate("""() => {
+                const send = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.send = function (body) {
+                    if (body instanceof FormData) {
+                        this.addEventListener("readystatechange", () => {
+                            if (this.readyState === XMLHttpRequest.HEADERS_RECEIVED) {
+                                document.documentElement.dataset.rejectionStatus = this.status;
+                            }
+                        });
+                        for (const type of ["load", "error"]) {
+                            this.addEventListener(type, () => { document.documentElement.dataset.rejectionEvent = type; });
+                        }
+                    }
+                    return send.call(this, body);
+                };
+            }""")
+            page.locator("#file-input").set_input_files({"name": "rejected.txt", "buffer": b"payload", "mimeType": "text/plain"})
+            self.assertTrue(received.wait(15))
+            expect(page.locator("html")).to_have_attribute("data-rejection-status", "503")
+            release.set()
+            expect(page.locator(".upload-result")).to_have_text("Failed. Staging capacity is unavailable (HTTP 503).")
+            expect(page.locator("#upload-warning")).to_be_hidden()
+            if ENGINE == "chromium":
+                expect(page.locator("html")).to_have_attribute("data-rejection-event", "error")
+
+    def test_search_distinguishes_existing_duplicate_paths(self):
+        parent = self.folder("asd123")
+        self.sql(f"""
+            INSERT INTO files (owner_id,folder_id,name,mime,size,sha256,storage_key)
+            SELECT '{self.owner}','{parent}','tux.png','image/png',size,
+                   decode(repeat('00',32),'hex'),gen_random_uuid()::text
+            FROM (VALUES (1024),(3072)) as fixture(size)
+        """)
+        page = self.page
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.get_by_role("searchbox").fill("tux")
+        rows = page.locator("#catalog-results li")
+        expect(page.locator("#search-count")).to_have_text("2 results")
+        expect(rows.filter(has_text="Image · 1 KiB")).to_contain_text("/asd123/tux.png")
+        expect(rows.filter(has_text="Image · 3 KiB")).to_contain_text("/asd123/tux.png")
+        expect(page.locator("#catalog-results use[href$='#image']")).to_have_count(2)
+        ids = rows.locator("button[data-object-path]").evaluate_all("(nodes) => nodes.map(n => n.getAttribute('aria-label'))")
+        self.assertTrue(all("file ID" in label for label in ids))
+        self.assertEqual(len(set(ids)), 2)
+        self.capture("search-desktop-light")
+        rows.first.get_by_role("button", name="Open containing folder for tux.png").click()
+        page.wait_for_url(f"{self.url}/folders/{parent}")
+        expect(page.get_by_role("heading", name="asd123")).to_be_visible()
+        page.go_back()
+        expect(rows).to_have_count(2)
+
+    def test_permanent_trash_mobile_and_restart(self):
+        page = self.page
+        for name in ("handoff.txt", "review-notes.txt", "scratch.txt", "obsolete.txt"):
+            self.upload(name)
+        _, body = self.request("/api/v1/files", token=self.token)
+        items = {item["name"]: item["id"] for item in json.loads(body)["items"]}
+        for file in items.values():
+            self.assertEqual(self.request(f"/api/v1/files/{file}", token=self.token, method="DELETE")[0], 204)
+        target = items["handoff.txt"]
+        key = self.sql(f"SELECT storage_key FROM files WHERE id='{target}'")
+        blob_dir = (self.temp / "storage" / "objects" / key).parent
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.goto(self.url + "/trash")
+        action = page.get_by_role("button", name="Delete permanently: handoff.txt", exact=True)
+        action.press("Enter")
+        expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(action).to_be_focused()
+        mode = blob_dir.stat().st_mode & 0o777
+        blob_dir.chmod(0o500)   # Keep the isolated fixture pending until the server restarts.
+        try:
+            action.press("Enter")
+            page.locator("#trash-confirm").click()
+            expect(page.get_by_text("Cleaning up", exact=True)).to_be_visible()
+            self.capture("trash-cleanup-desktop-light")
+            self.server.terminate()
+            self.server.wait(timeout=40)
+            self.assertEqual(self.sql(f"SELECT purge_started FROM files WHERE id='{target}'"), "t")
+        finally:
+            blob_dir.chmod(mode)
+        self.restart_server()
+        page.reload()
+        expect(page.get_by_text("handoff.txt", exact=True)).to_have_count(0)
+        expect(page.locator("#catalog-results li")).to_have_count(3)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.locator("#theme-toggle").click()
+        page.get_by_role("button", name="Select loaded").click()
+        page.get_by_role("checkbox", name="Select obsolete.txt", exact=True).uncheck()
+        expect(page.get_by_role("button", name="Delete selected (2)", exact=True)).to_be_visible()
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
+        self.capture("trash-mobile-dark")
+        page.get_by_role("button", name="Delete selected (2)", exact=True).press("Enter")
+        page.locator("#trash-confirm").click()
+        expect(page.locator("#catalog-results li")).to_have_count(1)
+        page.get_by_role("button", name="Empty trash", exact=True).click()
+        expect(page.get_by_role("dialog", name="Empty trash?")).to_be_visible()
+        page.locator("#trash-confirm").click()
+        expect(page.get_by_text("Trash is empty.", exact=True)).to_be_visible()
+        expect(page.locator("#storage-detail")).to_contain_text("0 B used", timeout=12000)
+        self.assertEqual(json.loads(self.request("/api/v1/me", token=self.token)[1])["used_bytes"], 0)
 
     def test_list_touch_and_long_names(self):
         name = "Review-" + "long-name-" * 19 + ".txt"
@@ -211,6 +452,7 @@ class Beta7(BackendFixture):
 
     def test_upload_progress_is_distinct_from_commit_confirmation(self):
         with gated_receipt(self.url) as (origin, received, release, outcome):
+            self.page.set_viewport_size({"width": 1440, "height": 900})
             self.page.goto(origin + "/login")
             self.login(origin=origin)
             cdp = self.context.new_cdp_session(self.page) if ENGINE == "chromium" else None
@@ -228,12 +470,14 @@ class Beta7(BackendFixture):
                         return percent > 0 && percent < 100;
                     }""")
                     expect(self.page.locator(".transfer-measure")).to_contain_text("/s")
+                    expect(self.page.locator(".transfer-measure")).to_contain_text("left")
                 self.assertTrue(received.wait(15), "the real backend did not confirm the upload")
                 status, request_bytes = outcome[0]
                 self.assertEqual(status, 201)
                 expect(self.page.locator(".upload-result")).to_have_text("Awaiting server confirmation")
                 expect(self.page.get_by_role("progressbar", name="Bytes sent for measured.bin")).to_have_attribute("aria-valuenow", "100")
                 expect(self.page.locator("#upload-summary")).to_contain_text("Uploading")
+                self.capture("transfers-desktop-light")
                 self.page.get_by_role("button", name="Collapse transfers").click()
                 self.assertTrue(self.page.locator("#upload-details").evaluate("el => el.inert"))
                 release.set()
@@ -241,7 +485,9 @@ class Beta7(BackendFixture):
                 self.page.get_by_role("button", name="Expand transfers").click()
                 expect(self.page.locator(".upload-result")).to_have_text("Uploaded")
                 count = f"{request_bytes:,}"
-                expect(self.page.locator(".transfer-measure")).to_have_text(f"{count} / {count} B · 100% sent")
+                measure = self.page.locator(".transfer-measure")
+                expect(measure).to_have_attribute("title", f"{count} / {count} B · 100% sent")
+                expect(measure).to_contain_text("KiB · 100% sent")
             finally:
                 if cdp:
                     cdp.detach()

@@ -117,6 +117,7 @@ async function renderRoute(trigger, focus = true) {
 	const entry = history.state;
 	closeItemMenu();
 	closeItemDialog();
+	closeTrashDialog();
 	closeShareModal();
 	closePreview();
 

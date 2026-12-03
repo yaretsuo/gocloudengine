@@ -249,6 +249,7 @@ func TestProductionCapacityAndLegacyWriterFailClosed(t *testing.T) {
 	r := h.call(t, http.MethodPost, "/api/v1/files", token, buf, ct)
 	require.Equal(t, 503, r.Status, string(r.Body))
 	require.Equal(t, "upload_capacity", errorCode(t, r.Body))
+	require.Equal(t, "upload_capacity", r.Header.Get("X-Upload-Error-Code"))
 	var n int
 	require.NoError(t, h.db.QueryRow(`SELECT count(*) FROM upload_operations WHERE owner_id=$1`, u.ID).Scan(&n))
 	require.Zero(t, n)

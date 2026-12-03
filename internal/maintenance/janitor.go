@@ -16,6 +16,7 @@ import (
 const (
 	defaultBatch = 100
 	runTimeout   = 10 * time.Minute
+	wakeDelay    = 2 * time.Second
 )
 
 // Stats reports what one pass removed.
@@ -50,6 +51,7 @@ type Service struct {
 	tokens                                                     TokenCleaner
 	retention                                                  time.Duration
 	batch                                                      int
+	wake                                                       chan struct{}
 	now                                                        func() time.Time
 	log                                                        *slog.Logger
 	lastAttempt                                                atomic.Int64
@@ -82,29 +84,68 @@ func New(store Store, tx database.Transactor, blobs storage.Storage, tokens Toke
 		tokens:     tokens,
 		retention:  retention,
 		batch:      defaultBatch,
+		wake:       make(chan struct{}, 1),
 		fileBudget: 1000, folderBudget: 1000,
 		now: time.Now,
 		log: log,
 	}
 }
 
-// Run performs an immediate pass and then one pass per interval until ctx is
-// cancelled. Failures are logged, never fatal: the next tick retries.
+// Wake coalesces requests after their purge fences have committed.
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run handles retention and explicit purge requests with the same bounded worker.
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
-	s.runOnceLogged(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var next <-chan time.Time
+	schedule := func() {
+		if next == nil {
+			next = time.After(wakeDelay)
+		}
+	}
+	retries := 2
+	run := func(checkQueue bool) {
+		stats := s.runOnceLogged(ctx)
+		if !checkQueue {
+			return
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		pending, err := s.store.EarlyPurgePending(queryCtx, s.now().Add(-s.retention))
+		cancel()
+		if err != nil || !pending {
+			return
+		}
+		if stats.Files+stats.Folders > 0 {
+			schedule()
+		} else if retries > 0 {
+			retries--
+			schedule()
+		}
+	}
+	run(true)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.runOnceLogged(ctx)
+			run(false)
+		case <-s.wake:
+			retries = 2
+			schedule()
+		case <-next:
+			next = nil
+			run(true)
 		}
 	}
 }
 
-func (s *Service) runOnceLogged(ctx context.Context) {
+func (s *Service) runOnceLogged(ctx context.Context) Stats {
 	s.lastAttempt.Store(time.Now().Unix())
 	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
@@ -113,7 +154,7 @@ func (s *Service) runOnceLogged(ctx context.Context) {
 	if err != nil {
 		s.passErrors.Add(1)
 		s.log.Error("janitor pass failed", "error", err, "stats", stats)
-		return
+		return stats
 	}
 	s.lastSuccess.Store(time.Now().Unix())
 	if stats.Any() {
@@ -125,6 +166,7 @@ func (s *Service) runOnceLogged(ctx context.Context) {
 			"temp_files", stats.TempFiles,
 		)
 	}
+	return stats
 }
 
 // RunOnce executes every cleanup step. One failing step does not prevent the

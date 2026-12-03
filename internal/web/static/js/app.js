@@ -261,10 +261,10 @@ function setLoginButtonLabel(label) {
 
 function setLoginStep(twoFactor) {
 	document.getElementById("totp-group").classList.toggle("hidden", !twoFactor);
-	for (const id of ["login-back", "login-instructions", "totp-icon"]) {
+	for (const id of ["login-back", "login-instructions"]) {
 		document.getElementById(id).hidden = !twoFactor;
 	}
-	for (const id of ["login-credentials", "login-help", "login-icon"]) {
+	for (const id of ["login-credentials", "login-help"]) {
 		document.getElementById(id).hidden = twoFactor;
 	}
 	document.getElementById("login-title").textContent = twoFactor ? "Two-factor authentication" : "Sign in";

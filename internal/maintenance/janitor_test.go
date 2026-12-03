@@ -266,3 +266,4 @@ func TestZeroStatsIsNotLoggedAsWork(t *testing.T) {
 }
 
 func (s *fakeStore) OldestTrash(context.Context, time.Time) (*time.Time, error) { return nil, nil }
+func (s *fakeStore) EarlyPurgePending(context.Context, time.Time) (bool, error) { return false, nil }

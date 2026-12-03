@@ -23,9 +23,12 @@ type Repository interface {
 	ListTrash(context.Context, uuid.UUID, objectCursor, int) ([]TrashItem, error)
 	TrashRecord(context.Context, uuid.UUID, uuid.UUID, string) (trashRecord, error)
 	RestoreTrash(ctx context.Context, owner, id uuid.UUID, kind string, dest, root *uuid.UUID) error
+	QueueTrashPurge(context.Context, uuid.UUID, []TrashTarget) (int64, error)
+	TrashPurgePending(context.Context, uuid.UUID) (bool, error)
 
 	CreateFile(ctx context.Context, f File) (File, error)
 	FileByID(ctx context.Context, ownerID, id uuid.UUID) (File, error)
+	FileNameTaken(ctx context.Context, owner uuid.UUID, folder *uuid.UUID, name string, except uuid.UUID) (bool, error)
 	ListFiles(ctx context.Context, ownerID uuid.UUID, folderID *uuid.UUID, after *Cursor, limit int) ([]File, error)
 	RenameFile(ctx context.Context, ownerID, id uuid.UUID, name string) (File, error)
 	MoveFile(ctx context.Context, ownerID, id uuid.UUID, folderID *uuid.UUID) (File, error)

@@ -320,7 +320,8 @@ class DirectoryUX(BackendFixture):
         self.assertTrue(all(method == "POST" and query.get("folder_id") == [content]
                             for method, _, query in self.mutations))
         entries = self.call(f"/api/v1/files?folder_id={content}")["items"]
-        self.assertEqual(sum(item["name"] == "same.txt" for item in entries), 3)
+        self.assertEqual(sorted(item["name"] for item in entries if item["name"].startswith("same")),
+                         ["same (1).txt", "same (2).txt", "same.txt"])
 
 
     def test_quota_display_restore_and_actual_janitor(self):

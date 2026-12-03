@@ -86,7 +86,7 @@ func TestUploadMigrationPreservesLegacyFiles(t *testing.T) {
 	require.NoError(t, database.Up(t.Context(), db))
 	version, dirty, err := database.Version(t.Context(), db)
 	require.NoError(t, err)
-	require.Equal(t, uint(13), version)
+	require.Equal(t, uint(14), version)
 	require.False(t, dirty)
 	var linked uuid.NullUUID
 	require.NoError(t, db.QueryRow(`SELECT upload_operation_id FROM files WHERE id=$1`, file).Scan(&linked))

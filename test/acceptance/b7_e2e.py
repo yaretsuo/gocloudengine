@@ -125,9 +125,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "13:false":
-                raise RuntimeError("E2E backend schema is not clean version 13")
-            print(f"Real backend schema=13, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "14:false":
+                raise RuntimeError("E2E backend schema is not clean version 14")
+            print(f"Real backend schema=14, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -156,11 +156,10 @@ class BackendFixture(unittest.TestCase):
         with response:
             return response.status, response.read()
 
-    def setUp(self):
-        # Independent process/limiter state per scenario; production limits stay
-        # enabled. PostgreSQL and user accounts remain real and isolated.
-        self.server.terminate()
-        self.server.wait(timeout=40)
+    def restart_server(self):
+        if self.server.poll() is None:
+            self.server.terminate()
+            self.server.wait(timeout=40)
         for evidence in self.download_reports:
             evidence.write(server_stopped=True)
         type(self).server = subprocess.Popen([str(self.binary), "serve"], cwd=self.temp, env=self.environment,
@@ -175,6 +174,11 @@ class BackendFixture(unittest.TestCase):
             if self.server.poll() is not None or time.monotonic()>deadline:
                 raise RuntimeError("backend restart readiness failed")
             time.sleep(.1)
+
+    def setUp(self):
+        # Independent process/limiter state per scenario; production limits stay
+        # enabled. PostgreSQL and user accounts remain real and isolated.
+        self.restart_server()
         self.email = "b7-"+uuid.uuid4().hex+"@example.invalid"
         self.password = secrets.token_hex(20)
         command([str(self.binary), "user", "create", "--email", self.email, "--password-stdin"],

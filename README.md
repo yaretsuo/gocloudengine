@@ -27,7 +27,7 @@ TOTP two-factor authentication, streaming transfers and public share links.
 | **List and selection** | **Upload confirmation** |
 | ![List view with selected files](docs/screenshots/beta7/list-selection.png) | ![Transfer panel awaiting server confirmation](docs/screenshots/beta7/transfers.png) |
 | **Mobile files** | **Sign in** |
-| ![Mobile files — dark theme](docs/screenshots/beta7/files-mobile-dark.png) | ![Sign in page](docs/screenshots/beta7/login-desktop-light.png) |
+| ![Mobile files — dark theme](docs/screenshots/beta7/files-mobile-dark.png) | ![Sign in page](docs/screenshots/beta7/fixes/login-desktop-light.png) |
 
 [Beta 6 and Beta 7 comparison](docs/BETA7_DESIGN_SYSTEM.md#screenshots)
 
@@ -41,7 +41,8 @@ TOTP two-factor authentication, streaming transfers and public share links.
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
   (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
-- 📤 **Streaming uploads** — the transfer panel reports bytes sent and waits for server confirmation.
+- 📤 **Streaming uploads** — the browser checks the server’s file-size limit before sending. Transfers
+  show progress, measured speed, approximate time remaining and server confirmation.
   Confirmed PostgreSQL admission precedes staging. Atomic no-overwrite publication and journaled
   finalization preserve blobs on unknown COMMIT.
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
@@ -50,8 +51,12 @@ TOTP two-factor authentication, streaming transfers and public share links.
   JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before bytes are committed.
-- 🔎 **Global search** — find active files and folders by name across the account. Results include paths and open the matching object.
-- 🗑️ **Trash and restore** — recover files and folder trees during the configurable retention period. Deleted files count toward quota until the janitor purges them.
+- 🔎 **Global search** — find active files and folders by name. Results show the type, size and path
+  with an action to open the containing folder.
+- 🗑️ **Trash and restore** — restore files and folder trees during retention, permanently delete
+  selected items or empty Trash. Storage is released as the janitor removes the data.
+- **File names** — uploads that conflict with an existing file are saved with a numbered suffix.
+  Existing duplicates remain accessible by their own IDs.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
@@ -102,7 +107,8 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. Beta 5 requires clean schema 13 on the primary and installs `pg_trgm` in `public`. See [the upgrade notes](docs/BETA5_IMPLEMENTATION.md).
+and maintenance binaries before migration and activation. Beta 7 requires clean schema 14
+on the primary. [Upgrade notes](docs/BETA7_IMPLEMENTATION.md#переход-на-схему-14)
 
 ### 2. Start the stack
 
@@ -183,7 +189,8 @@ The most important ones:
 | `JWT_SECRET` | — | HS256 signing key, **32+ bytes** (required) |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Absolute HTTP(S) base URL for share links; HTTPS in production; no credentials/query/fragment |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
-| `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of a single upload: 1 byte..1 TiB; staging budget must cover it |
+| `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of one file in bytes, from 1 byte to 1 TiB |
+| `UPLOAD_STAGING_MAX_BYTES` | `8589934592` | Total bytes available for concurrent upload reservations |
 | `UPLOAD_ROLLOUT_ENABLED` | `false` | Activate journaled uploads and reconciler after the rollout gate |
 | `UPLOAD_JOURNAL_MAX_BYTES` | `0` | Operator-measured journal admission threshold; required when enabling |
 | `DEFAULT_QUOTA_BYTES` | `5368709120` | Default per-user quota |
@@ -345,9 +352,9 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Migration rollout requires stopped writers/workers and that paired backup. Beta 3
-upgrades from schema 12 to 13 with `app migrate up`. Beta 5 already uses schema 13.
-Dirty state, including
+Migration rollout requires stopped writers and workers and that paired backup. Upgrade Beta 5,
+Beta 6 and early Beta 7 from schema 13 to 14 with `app migrate up`. The migration uses
+non-unique indexes and preserves existing file names. Dirty state, including
 `(-1,true)` after a failed first Down, or an unknown COMMIT requires stopping and
 checking the primary database and actual schema. Do not automatically retry SQL,
 clear dirty, or use Down/Reset as production rollback. There is no Force CLI.
@@ -363,8 +370,13 @@ skips hashing); `--delete-orphans` is rejected. Janitor has bounded passes and r
 failed victims; it does not collect arbitrary untracked blobs or delete active staging
 by age. Missing bytes cannot be reconstructed by fsck. See B2/B6 for recovery steps.
 
-Default upload maximum is 1 GiB; the supported configured bound is 1 TiB, with matching
-quota/staging/journal/free-space budgets and ingress/deadline settings. Process upload
+Set `MAX_UPLOAD_BYTES` in the Compose environment for the application. Each admitted upload
+reserves up to this limit, subject to the live account quota. Size the staging budget for
+the number of simultaneous reservations you intend to admit and leave space for the configured
+disk headroom. Size the PostgreSQL journal separately from measured metadata growth.
+Check the upload rate and ingress timeouts for the selected limit. [Upload sizing](docs/BETA7_IMPLEMENTATION.md#загрузка-файлов-больше-1-гиб)
+
+Process upload
 budgets do not imply distributed coordination. Folder pages max/default 1000, UI pages
 200. Live keyset pages reflect current data. Browser-native downloads stream directly, PDF preview uses bounded Range reads, and image preview uses a bounded Blob. Local Put success means file and required
 directory entries were fsynced under the filesystem/hardware assumptions in

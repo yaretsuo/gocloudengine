@@ -20,6 +20,7 @@ CRITICAL = [
     "TestBeta5RestoreJanitorBarriers",
 ]
 REQUIRED = CRITICAL + ["TestPostgresVersion", "TestBeta5SearchSQLAndPagination", "TestBeta5TrashRestoreAndPublicLinks", "TestBeta5LegacyTrashUpgrade", "TestUploadMigrationPreservesLegacyFiles",
+                       "TestBeta7UploadLimitsAndEarlyRejection", "TestBeta7ConcurrentNamesAndLegacySearch", "TestBeta7PermanentTrashAndQuota", "TestBeta7PurgeAndRestoreAreSerialized",
                        "TestB6IndexMigrationPreservesExistingRows", "TestProductionServeRolloutAndWorkerLifecycle",
     "TestB71ArchiveExtractionStaysInsideRoot",
     "TestMigrationRunnerLegacyVersions", "TestMigrationRunnerFreshAndReset",

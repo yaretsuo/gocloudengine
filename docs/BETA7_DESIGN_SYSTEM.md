@@ -49,4 +49,16 @@
 
 [Список и выделение](screenshots/beta7/list-selection.png) · [Панель передач](screenshots/beta7/transfers.png) · [Миниатюра](screenshots/beta7/thumbnail.png)
 
-[Вход](screenshots/beta7/login-desktop-light.png) · [Вход на мобильном](screenshots/beta7/login-mobile-dark.png) · [Вход с TOTP](screenshots/beta7/totp-mobile-dark.png) · [Аккаунт](screenshots/beta7/settings-desktop-light.png) · [PDF](screenshots/beta7/preview-desktop-dark.png) · [Публичное скачивание](screenshots/beta7/public-download-mobile-light.png)
+[Аккаунт](screenshots/beta7/settings-desktop-light.png) · [PDF](screenshots/beta7/preview-desktop-dark.png) · [Публичное скачивание](screenshots/beta7/public-download-mobile-light.png)
+
+### Исправления после ручной приёмки
+
+Login и TOTP используют форму шириной до 336 px с общими полями, типографикой и переключателем темы. Название GoCloudEngine остаётся над заголовком. Поля сохраняют связанные подписи и атрибуты автозаполнения. При переходе на TOTP фокус сразу попадает в поле кода. В корзине тёмная и светлая темы используют одинаковую иерархию действий и общий диалог подтверждения.
+
+| Экран | Desktop 1440 × 900 | Mobile 390 × 844 |
+| --- | --- | --- |
+| Login | [Светлая тема](screenshots/beta7/fixes/login-desktop-light.png) | [Тёмная тема](screenshots/beta7/fixes/login-mobile-dark.png) |
+| TOTP | [Светлая тема](screenshots/beta7/fixes/totp-desktop-light.png) | [Тёмная тема](screenshots/beta7/fixes/totp-mobile-dark.png) |
+| Корзина | [Очистка](screenshots/beta7/fixes/trash-cleanup-desktop-light.png) | [Выделение](screenshots/beta7/fixes/trash-mobile-dark.png) |
+| Transfers | [Ожидание COMMIT](screenshots/beta7/fixes/transfers-desktop-light.png) | |
+| Поиск | [Одноимённые файлы](screenshots/beta7/fixes/search-desktop-light.png) | |

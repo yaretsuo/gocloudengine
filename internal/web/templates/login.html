@@ -8,23 +8,16 @@
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="entry-page">
-	<header class="entry-header">
-		<div class="brand">
-			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-			<span>GoCloudEngine</span>
-		</div>
-		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
-		</button>
-	</header>
+<body class="signin-page">
+	<button id="theme-toggle" type="button" class="icon-btn signin-theme" aria-label="Dark theme" title="Switch to dark theme">
+		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+	</button>
 
-	<main class="entry-main">
-		<section class="auth-card" aria-labelledby="login-title">
-			<div class="auth-heading">
-				<span class="modal-icon" id="login-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#key-round"></use></svg></span>
-				<span class="modal-icon" id="totp-icon" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg></span>
+	<main class="signin-main">
+		<section class="signin-form" aria-labelledby="login-title">
+			<p class="signin-brand">GoCloudEngine</p>
+			<div class="signin-heading">
 				<h1 id="login-title" class="page-title">Sign in</h1>
 				<p id="login-instructions" class="muted" hidden>Enter the 6-digit code from your authenticator app.</p>
 			</div>
@@ -33,38 +26,29 @@
 				<div id="login-credentials">
 					<label class="field">
 						<span class="field-label">Email</span>
-						<span class="input-icon-wrap">
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#mail"></use></svg>
-							<input class="input with-icon" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" placeholder="you@example.com" required>
-						</span>
+						<input class="input" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" required>
 					</label>
 
 					<label class="field">
 						<span class="field-label">Password</span>
-						<span class="input-icon-wrap">
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#lock-keyhole"></use></svg>
-							<input class="input with-icon" type="password" name="password" id="password" autocomplete="current-password" required>
-						</span>
+						<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
 					</label>
 				</div>
 
 				<div id="totp-group" class="hidden">
 					<label class="field">
 						<span class="field-label">Two-factor code</span>
-						<input class="input input-code" type="text" name="totp" id="totp" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="6" pattern="[0-9]{6}" aria-describedby="login-instructions">
+						<input class="input input-code" type="text" name="totp" id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="login-instructions">
 					</label>
 				</div>
 
 				<p id="login-error" class="alert alert-error" role="alert" hidden></p>
 
-				<button id="login-submit" class="btn btn-primary btn-block" type="submit">
-					<span>Sign in</span>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-right"></use></svg>
-				</button>
+				<button id="login-submit" class="btn btn-primary btn-block" type="submit"><span>Sign in</span></button>
 				<button id="login-back" class="btn btn-ghost btn-block" type="button" hidden>Back to sign in</button>
 			</form>
 
-			<p id="login-help" class="auth-help muted">Need an account? Contact your administrator.</p>
+			<p id="login-help" class="signin-help muted">Need an account? Contact your administrator.</p>
 		</section>
 	</main>
 

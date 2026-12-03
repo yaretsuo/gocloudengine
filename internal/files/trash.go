@@ -31,6 +31,7 @@ type TrashItem struct {
 	DeletedAt  time.Time `json:"deleted_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	Restorable bool      `json:"restorable"`
+	Purging    bool      `json:"purging"`
 }
 
 // Trash returns one page of deleted objects with their retention status.
@@ -75,6 +76,7 @@ type trashRecord struct {
 	purging      bool
 	key          string
 	size         int64
+	name         string
 }
 
 // Restore revives an eligible object while holding the janitor owner lock.
@@ -87,8 +89,13 @@ func (s *Service) Restore(ctx context.Context, owner, id uuid.UUID, kind string,
 		if err != nil {
 			return err
 		}
-		if item.purging || !s.now().Before(item.deletedAt.Add(s.trashRetention)) {
+		if !s.now().Before(item.deletedAt.Add(s.trashRetention)) {
 			return apperr.New(http.StatusGone, "trash_expired", "the retention period has ended")
+		}
+		if item.purging {
+			// Preserve the existing response code for tombstones that are no
+			// longer restorable, including those fenced by older workers.
+			return apperr.New(http.StatusGone, "trash_expired", "the item has been scheduled for permanent deletion")
 		}
 		dest := item.parent
 		if request.UseDestination {
@@ -122,6 +129,15 @@ func (s *Service) Restore(ctx context.Context, owner, id uuid.UUID, kind string,
 				return apperr.Internal(errors.New("trash file size does not match metadata"))
 			}
 		}
+		if kind == "file" {
+			taken, err := repo.FileNameTaken(ctx, owner, dest, item.name, id)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return fileNameConflict()
+			}
+		}
 		return repo.RestoreTrash(ctx, owner, id, kind, dest, item.root)
 	})
 }
@@ -145,7 +161,8 @@ WITH page AS MATERIALIZED (
     ) results ORDER BY deleted_at DESC,id DESC,kind DESC LIMIT $5
 )
 SELECT p.id,p.kind,p.name, anc.path,p.deleted_at,
-       NOT p.purge_started AND (p.trash_root_id IS NULL OR (root.id IS NOT NULL AND NOT root.purge_started))
+       NOT p.purge_started AND (p.trash_root_id IS NULL OR (root.id IS NOT NULL AND NOT root.purge_started)),
+       p.purge_started OR COALESCE(root.purge_started,false)
 FROM page p
 LEFT JOIN folders root ON root.id=p.trash_root_id AND root.owner_id=$1 AND root.deleted_at IS NOT NULL
 CROSS JOIN LATERAL (
@@ -173,7 +190,7 @@ func (r *PostgresRepository) ListTrash(ctx context.Context, owner uuid.UUID, aft
 	items := make([]TrashItem, 0, limit)
 	for rows.Next() {
 		var item TrashItem
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.DeletedAt, &item.Restorable); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.DeletedAt, &item.Restorable, &item.Purging); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -188,13 +205,13 @@ func (r *PostgresRepository) TrashRecord(ctx context.Context, owner, id uuid.UUI
 	if kind == "folder" {
 		source, parent, blob = "folders t", "t.parent_id", "'',0::bigint"
 	}
-	query := `SELECT ` + parent + `,t.trash_root_id,t.deleted_at,` + blob + `,
+	query := `SELECT ` + parent + `,t.trash_root_id,t.deleted_at,t.name,` + blob + `,
 	    t.purge_started OR (t.trash_root_id IS NOT NULL AND (root.id IS NULL OR root.purge_started))
 	    FROM ` + source + `
 	    LEFT JOIN folders root ON root.id=t.trash_root_id AND root.owner_id=t.owner_id AND root.deleted_at IS NOT NULL
 	    WHERE t.owner_id=$1 AND t.id=$2 AND t.deleted_at IS NOT NULL`
 	var item trashRecord
-	err := r.db.QueryRowContext(ctx, query, owner, id).Scan(&item.parent, &item.root, &item.deletedAt, &item.key, &item.size, &item.purging)
+	err := r.db.QueryRowContext(ctx, query, owner, id).Scan(&item.parent, &item.root, &item.deletedAt, &item.name, &item.key, &item.size, &item.purging)
 	if errors.Is(err, sql.ErrNoRows) {
 		return trashRecord{}, apperr.NotFound("trash item not found")
 	}
@@ -207,7 +224,7 @@ func (r *PostgresRepository) RestoreTrash(ctx context.Context, owner, id uuid.UU
 		const query = `
 		WITH restored AS (
 		    UPDATE files SET folder_id=$3,deleted_at=NULL,trash_root_id=NULL,trash_path=NULL
-		    WHERE owner_id=$1 AND id=$2 AND deleted_at IS NOT NULL RETURNING id
+		    WHERE owner_id=$1 AND id=$2 AND deleted_at IS NOT NULL AND NOT purge_started RETURNING id
 		)
 		DELETE FROM shares WHERE file_id IN (SELECT id FROM restored)`
 		_, err := r.db.ExecContext(ctx, query, owner, id, dest)
@@ -215,14 +232,14 @@ func (r *PostgresRepository) RestoreTrash(ctx context.Context, owner, id uuid.UU
 	}
 	const query = `
 	WITH RECURSIVE tree AS (
-	    SELECT id FROM folders WHERE owner_id=$1 AND id=$2 AND deleted_at IS NOT NULL
+	    SELECT id FROM folders WHERE owner_id=$1 AND id=$2 AND deleted_at IS NOT NULL AND NOT purge_started
 	    UNION ALL
 	    SELECT f.id FROM folders f JOIN tree t ON f.parent_id=t.id
-	    WHERE f.owner_id=$1 AND f.deleted_at IS NOT NULL AND f.trash_root_id=$4
+	    WHERE f.owner_id=$1 AND f.deleted_at IS NOT NULL AND f.trash_root_id=$4 AND NOT f.purge_started
 	),
 	restored_files AS (
 	    UPDATE files SET deleted_at=NULL,trash_root_id=NULL,trash_path=NULL
-	    WHERE owner_id=$1 AND deleted_at IS NOT NULL AND trash_root_id=$4
+	    WHERE owner_id=$1 AND deleted_at IS NOT NULL AND trash_root_id=$4 AND NOT purge_started
 	      AND folder_id IN (SELECT id FROM tree) RETURNING id
 	),
 	restored_folders AS (

@@ -61,12 +61,16 @@ func catalogLimit(limit int) (int, error) {
 
 // SearchResult identifies an active object and its containing folders.
 type SearchResult struct {
-	ID        uuid.UUID       `json:"id"`
-	Kind      string          `json:"kind"`
-	Name      string          `json:"name"`
-	Path      string          `json:"path"`
-	Ancestors json.RawMessage `json:"ancestors"`
-	at        time.Time
+	ID            uuid.UUID       `json:"id"`
+	Kind          string          `json:"kind"`
+	Name          string          `json:"name"`
+	Path          string          `json:"path"`
+	Ancestors     json.RawMessage `json:"ancestors"`
+	ParentID      *uuid.UUID      `json:"parent_id"`
+	CreatedAt     time.Time       `json:"created_at"`
+	Size          *int64          `json:"size,omitempty"`
+	MIME          string          `json:"mime,omitempty"`
+	DuplicateName bool            `json:"duplicate_name,omitempty"`
 }
 
 type objectPage[T any] struct {
@@ -100,7 +104,7 @@ func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limi
 	page := objectPage[SearchResult]{Items: items}
 	if len(items) > limit {
 		last := items[limit-1]
-		page.Items, page.NextCursor = items[:limit], (objectCursor{last.at, last.ID, last.Kind}).encode()
+		page.Items, page.NextCursor = items[:limit], (objectCursor{last.CreatedAt, last.ID, last.Kind}).encode()
 	}
 	return page, nil
 }
@@ -110,20 +114,31 @@ func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limi
 const searchSQL = `
 WITH page AS MATERIALIZED (
     SELECT * FROM (
-        (SELECT id,folder_id AS parent_id,name,created_at,'file'::text AS kind FROM files
+        (SELECT id,folder_id AS parent_id,name,created_at,size,mime,'file'::text AS kind FROM files
          WHERE owner_id=$1 AND deleted_at IS NULL AND lower(name) LIKE lower($2)
            AND (created_at,id)<=(COALESCE($3::timestamptz,'infinity'),$4)
            AND ((created_at,id,'file'::text)<(COALESCE($3::timestamptz,'infinity'),$4,$5))
          ORDER BY created_at DESC,id DESC LIMIT $6)
         UNION ALL
-        (SELECT id,parent_id,name,created_at,'folder'::text FROM folders
+        (SELECT id,parent_id,name,created_at,NULL::bigint,''::text,'folder'::text FROM folders
          WHERE owner_id=$1 AND deleted_at IS NULL AND lower(name) LIKE lower($2)
            AND (created_at,id)<=(COALESCE($3::timestamptz,'infinity'),$4)
            AND ((created_at,id,'folder'::text)<(COALESCE($3::timestamptz,'infinity'),$4,$5))
          ORDER BY created_at DESC,id DESC LIMIT $6)
     ) results ORDER BY created_at DESC,id DESC,kind DESC LIMIT $6
 )
-SELECT p.id,p.kind,p.name,anc.path || '/' || p.name,anc.items,p.created_at
+SELECT p.id,p.kind,p.name,anc.path || '/' || p.name,anc.items,p.parent_id,p.created_at,p.size,p.mime,
+       CASE
+           WHEN p.kind<>'file' THEN false
+           WHEN p.parent_id IS NULL THEN EXISTS (
+               SELECT 1 FROM files f WHERE f.owner_id=$1 AND f.folder_id IS NULL
+                 AND f.deleted_at IS NULL AND lower(f.name)=lower(p.name) AND f.id<>p.id
+           )
+           ELSE EXISTS (
+               SELECT 1 FROM files f WHERE f.owner_id=$1 AND f.folder_id=p.parent_id
+                 AND f.deleted_at IS NULL AND lower(f.name)=lower(p.name) AND f.id<>p.id
+           )
+       END
 FROM page p CROSS JOIN LATERAL (
     WITH RECURSIVE tree AS (
         SELECT id,parent_id,name,1 AS depth FROM folders
@@ -150,7 +165,8 @@ func (r *PostgresRepository) Search(ctx context.Context, owner uuid.UUID, patter
 	items := make([]SearchResult, 0, limit)
 	for rows.Next() {
 		var item SearchResult
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.Ancestors, &item.at); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.Ancestors, &item.ParentID,
+			&item.CreatedAt, &item.Size, &item.MIME, &item.DuplicateName); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

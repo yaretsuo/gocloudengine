@@ -30,6 +30,7 @@ const (
 
 type Service struct {
 	trashRetention time.Duration
+	wakeJanitor    func()
 	uploader       UploadWriter
 	repo           Repository
 	tx             database.Transactor
@@ -187,7 +188,11 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 
 	var updated File
 	err := s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
-		var err error
+		current, err := repo.FileByID(ctx, ownerID, id)
+		if err != nil {
+			return err
+		}
+		dest, finalName := current.FolderID, current.Name
 		if upd.MoveFolder {
 			if upd.FolderID != nil {
 				owned, err := repo.FolderOwned(ctx, ownerID, *upd.FolderID)
@@ -198,7 +203,23 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 					return apperr.NotFound("folder not found")
 				}
 			}
-			updated, err = repo.MoveFile(ctx, ownerID, id, upd.FolderID)
+			dest = upd.FolderID
+		}
+		if upd.Name != nil {
+			finalName = name
+		}
+		if finalName != current.Name || nullUUID(dest) != nullUUID(current.FolderID) {
+			taken, err := repo.FileNameTaken(ctx, ownerID, dest, finalName, id)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return fileNameConflict()
+			}
+		}
+		updated = current
+		if upd.MoveFolder {
+			updated, err = repo.MoveFile(ctx, ownerID, id, dest)
 			if err != nil {
 				return err
 			}

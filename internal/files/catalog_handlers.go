@@ -77,6 +77,63 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 	httpx.NoContent(w)
 }
 
+// PurgeTrash schedules selected tombstones for the janitor.
+func (h *Handler) PurgeTrash(w http.ResponseWriter, r *http.Request) {
+	owner, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	var req struct {
+		Items []TrashTarget `json:"items"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req, 8192); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	queued, err := h.svc.PurgeTrash(r.Context(), owner, req.Items)
+	writeTrashQueued(w, r, queued, err)
+}
+
+// EmptyTrash schedules every retained item belonging to the caller.
+func (h *Handler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
+	owner, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	queued, err := h.svc.EmptyTrash(r.Context(), owner)
+	writeTrashQueued(w, r, queued, err)
+}
+
+func writeTrashQueued(w http.ResponseWriter, r *http.Request, queued int64, err error) {
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusAccepted, struct {
+		Queued int64 `json:"queued"`
+	}{queued})
+}
+
+// TrashPurgeStatus reports whether the caller has items awaiting the janitor.
+func (h *Handler) TrashPurgeStatus(w http.ResponseWriter, r *http.Request) {
+	owner, ok := httpx.UserID(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	pending, err := h.svc.TrashPurgePending(r.Context(), owner)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	httpx.JSON(w, http.StatusOK, struct {
+		Pending bool `json:"pending"`
+	}{pending})
+}
+
 func catalogLimitFromQuery(r *http.Request) (int, error) {
 	raw := r.URL.Query().Get("limit")
 	if raw == "" {

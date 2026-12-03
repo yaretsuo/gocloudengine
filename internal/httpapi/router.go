@@ -116,8 +116,12 @@ func NewRouter(d Deps) http.Handler {
 
 			r.Post("/files", d.FilesHandler.Upload)
 			r.Get("/files", d.FilesHandler.List)
+			r.Get("/files/upload-limits", d.FilesHandler.UploadLimits)
 			r.Get("/search", d.FilesHandler.Search)
 			r.Get("/trash", d.FilesHandler.Trash)
+			r.Get("/trash/purge-status", d.FilesHandler.TrashPurgeStatus)
+			r.Post("/trash/purge", d.FilesHandler.PurgeTrash)
+			r.Post("/trash/empty", d.FilesHandler.EmptyTrash)
 			r.Post("/trash/{kind}/{id}/restore", d.FilesHandler.Restore)
 			r.Get("/files/{id}", d.FilesHandler.Get)
 			r.Get("/files/{id}/content", d.FilesHandler.Download)

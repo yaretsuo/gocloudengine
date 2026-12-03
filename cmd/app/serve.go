@@ -137,7 +137,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	if cfg.RefreshFamilyMaxAge > 0 {
 		authSvc = authSvc.WithFamilyLifetime(cfg.RefreshFamilyMaxAge)
 	}
-	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, cfg.MaxUploadBytes, log).WithTrashRetention(cfg.TrashRetention)
+	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
+	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, cfg.MaxUploadBytes, log).
+		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
 	if pipeline != nil {
 		fileSvc, err = fileSvc.WithUploader(pipeline)
 		if err != nil {
@@ -145,7 +147,6 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		}
 	}
 	shareSvc := shares.NewService(shares.NewPostgresRepository(db).WithCountLimit(limits.Shares), fileSvc, cfg.PublicURL)
-	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
 	var metrics *diagnostics.Metrics
 	if cfg.MetricsEnabled {
 		metrics = diagnostics.New(db, cfg.StorageRoot)

@@ -106,7 +106,6 @@
 								<p id="upload-warning" class="list-feedback error" role="alert" hidden>The current file may have been saved. Check the destination before trying again.</p>
 								<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
 								<div class="upload-actions">
-									<p class="muted">Sent bytes include multipart headers.</p>
 									<button id="upload-cancel" class="btn btn-secondary" type="button" hidden>Stop upload</button>
 									<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
 								</div>
@@ -125,8 +124,15 @@
 						<section id="catalog-panel" class="catalog-panel" aria-labelledby="catalog-heading" hidden>
 							<div class="directory-header">
 								<h1 id="catalog-heading" class="page-title" tabindex="-1"></h1>
+								<div id="trash-actions" class="catalog-actions" role="group" aria-label="Trash actions" hidden>
+									<button id="trash-select-all" class="btn btn-secondary" type="button" aria-pressed="false">Select loaded</button>
+									<button id="trash-delete-selected" class="btn btn-secondary" type="button" hidden>Delete selected</button>
+									<button id="trash-empty" class="btn btn-secondary" type="button">Empty trash</button>
+								</div>
 							</div>
 							<p id="trash-quota" class="catalog-hint" hidden>Deleted files count toward storage until permanent cleanup releases their space.</p>
+							<p id="trash-cleanup" class="catalog-hint" role="status" hidden></p>
+							<p id="search-count" class="catalog-hint" role="status" hidden></p>
 							<p id="catalog-feedback" class="list-feedback catalog-feedback" role="status" hidden></p>
 							<ul id="catalog-results" class="catalog-results"></ul>
 							<button id="catalog-more" class="btn btn-secondary" type="button" hidden>Show more</button>
@@ -269,6 +275,23 @@
 						<div class="modal-actions">
 							<button id="item-cancel" class="btn btn-secondary" type="button">Cancel</button>
 							<button id="item-submit" class="btn btn-primary" type="submit"></button>
+						</div>
+					</form>
+				</dialog>
+
+				<dialog id="trash-dialog" class="app-dialog modal-backdrop" aria-labelledby="trash-dialog-title" aria-describedby="trash-dialog-description" hidden>
+					<form id="trash-form" class="modal-card">
+						<div class="modal-head">
+							<div class="min-w-0 flex-1">
+								<h2 id="trash-dialog-title" class="modal-title"></h2>
+								<p id="trash-dialog-item" class="modal-subtitle" hidden></p>
+							</div>
+						</div>
+						<p id="trash-dialog-description" class="share-hint"></p>
+						<p id="trash-error" class="list-feedback error" role="alert" hidden></p>
+						<div class="modal-actions">
+							<button id="trash-cancel" class="btn btn-secondary" type="button">Cancel</button>
+							<button id="trash-confirm" class="btn btn-danger" type="submit">Delete permanently</button>
 						</div>
 					</form>
 				</dialog>

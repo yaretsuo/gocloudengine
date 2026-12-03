@@ -312,10 +312,16 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 			return f, apperr.NotFound("folder not found")
 		}
 	}
+	// Keep the journal intent immutable. T2 resolves the visible name alongside
+	// the file row, so retry and unknown COMMIT recovery still use the same ID.
+	name, err := repo.availableFileName(t.ctx, t.ownerID, op.FolderID, op.Name)
+	if err != nil {
+		return f, err
+	}
 	f, err = scanFile(t.tx.QueryRowContext(t.ctx, `INSERT INTO files
 		(id, owner_id, folder_id, name, size, mime, sha256, storage_key, upload_operation_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+fileColumns,
-		op.FileID, t.ownerID, nullUUID(op.FolderID), op.Name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
+		op.FileID, t.ownerID, nullUUID(op.FolderID), name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
 	if err != nil {
 		return File{}, err
 	}

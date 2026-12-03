@@ -758,9 +758,20 @@ button.crumb:hover { background: var(--surface); color: var(--text); }
 .catalog-row-detail { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .catalog-row-name { color: var(--text); font-weight: var(--weight-semibold); text-align: start; }
 button.catalog-row-name:hover { color: var(--accent-text); text-decoration: underline; }
-.catalog-row:has(button.catalog-row-name) { position: relative; }
-button.catalog-row-name::after { position: absolute; inset: 0; content: ""; }
 .catalog-row-meta { margin-block-start: 2px; color: var(--muted); font-size: var(--type-xs); }
+.catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.catalog-row-actions { flex: 0 0 auto; justify-content: flex-end; }
+.catalog-check { display: grid; place-items: center; min-width: 40px; min-height: 44px; cursor: pointer; }
+.catalog-check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.catalog-row:has(.catalog-check input:checked) { background: var(--surface); }
+.catalog-progress { color: var(--muted); font-size: var(--type-sm); }
+button.catalog-row-name { min-height: 32px; }
+
+@media (max-width: 640px) {
+	.catalog-row { flex-wrap: wrap; }
+	.catalog-row-actions { width: 100%; }
+	.catalog-actions .btn, button.catalog-row-name { min-height: 44px; }
+}
 
 /* Overlays, dialogs and feedback */
 
@@ -913,7 +924,7 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 .transfer-bar { height: 4px; margin-block: var(--space-2) var(--space-1); border-radius: 2px; overflow: hidden; background: var(--line); }
 .transfer-bar span { display: block; width: 100%; height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left center; }
 .transfer-measure { font-size: var(--type-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.upload-actions { align-items: center; padding-block-start: var(--space-2); font-size: var(--type-xs); }
+.upload-actions { align-items: center; justify-content: flex-end; padding-block-start: var(--space-2); }
 .content-wrap:has(.upload-panel:not([hidden])) { padding-block-end: max(var(--space-12), min(58dvh, 500px)); }
 .content-wrap:has(.upload-panel:not([hidden]) .upload-details[hidden]) { padding-block-end: 112px; }
 .upload-result { color: var(--muted); }
@@ -1012,6 +1023,32 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 .entry-header { padding-inline: var(--page-gutter); border-block-end: var(--border); background: var(--sidebar-bg); }
 .entry-main { display: grid; flex: 1; place-items: center; padding: var(--space-6) var(--page-gutter) var(--space-12); }
 
+.signin-theme {
+	position: absolute;
+	inset-block-start: var(--space-4);
+	inset-inline-end: var(--space-4);
+}
+.signin-theme[aria-pressed="true"] { background: transparent; color: var(--muted); }
+.signin-main {
+	display: grid;
+	place-items: center;
+	min-height: 100dvh;
+	padding: 64px var(--space-5) max(40px, 12dvh);
+}
+.signin-form { width: min(100%, 336px); }
+.signin-brand {
+	margin-block-end: var(--space-6);
+	color: var(--muted);
+	font-size: var(--type-body);
+	font-weight: var(--weight-semibold);
+	letter-spacing: -.025em;
+}
+.signin-heading { margin-block-end: var(--space-5); }
+.signin-heading p { margin-block-start: var(--space-2); }
+.signin-form .input, .signin-form .btn { min-height: max(40px, var(--control-height)); }
+.signin-form .alert { margin-block-end: var(--space-4); }
+.signin-help { margin-block-start: var(--space-4); font-size: var(--type-xs); }
+
 .auth-card, .settings-card {
 	padding: var(--space-6);
 	border: var(--border);
@@ -1019,12 +1056,10 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 	background: var(--panel);
 }
 .auth-card { width: min(100%, 400px); }
-.auth-heading { margin-block-end: var(--space-6); }
-.auth-heading .modal-icon, .public-card > .modal-icon { margin-block-end: var(--space-3); }
-.auth-heading p, .public-card p { margin-block-start: var(--space-2); }
+.public-card > .modal-icon { margin-block-end: var(--space-3); }
+.public-card p { margin-block-start: var(--space-2); }
 .auth-card .input, .auth-card .btn { min-height: 42px; }
 .auth-card .alert, .settings-form .alert { margin-block-end: var(--space-4); }
-.auth-help { margin-block-start: var(--space-4); font-size: var(--type-xs); text-align: center; }
 #login-back { margin-block-start: var(--space-2); }
 .public-card .public-label { margin: 0 0 var(--space-1); color: var(--muted); font-size: var(--type-xs); font-weight: var(--weight-semibold); }
 .public-card .btn { margin-block-start: var(--space-5); }
