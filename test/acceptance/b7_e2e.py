@@ -218,6 +218,14 @@ class BackendFixture(unittest.TestCase):
 
 
 class RealBackend(BackendFixture):
+    @classmethod
+    def launch_browser(cls):
+        engine = os.environ.get("GCE_B7_BROWSER", "chromium")
+        if engine == "firefox":
+            return cls.playwright.firefox.launch()
+        if engine != "chromium":
+            raise ValueError("GCE_B7_BROWSER must select chromium or firefox")
+        return super().launch_browser()
 
     def seed_large_native_file(self, mib):
         # Seed a valid, isolated storage object: upload admission is tested

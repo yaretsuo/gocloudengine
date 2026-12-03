@@ -101,6 +101,35 @@ test("401 refresh rebuilds multipart from the File with correct bytes and bounda
         {auth:'Bearer new-access',name:'upload.bin',bytes:'multipart bytes\u0000end'}]);
 });
 
+test("401 refresh works for known bodyless requests when Request.body is unavailable", async () => {
+    const h = ui();
+    h.context.Request = class extends h.context.Request { get body() { return undefined; } };
+    const cases = [
+        ["/api/v1/me", undefined],
+        [new h.context.Request("/api/v1/files/content", {method: "HEAD"}), undefined],
+        ["/api/v1/files/download-ticket", {method: "POST"}],
+    ];
+    for (const [input, init] of cases) {
+        h.setSession({epoch: "one", access: "private-access"});
+        const authorization = [];
+        h.context.fetch = async request => {
+            authorization.push(request.headers.get("Authorization"));
+            return new Response("{}", {status: authorization.length === 1 ? 401 : 200});
+        };
+        assert.equal((await h.context.fetchWithAuth(input, init)).status, 200);
+        assert.deepEqual(authorization, ["Bearer private-access", "Bearer new-access"]);
+    }
+
+    h.setSession({epoch: "one", access: "private-access"});
+    let attempts = 0;
+    h.context.fetch = async () => { attempts++; return new Response("{}", {status: 401}); };
+    const body = new ReadableStream({start(controller) { controller.close(); }});
+    const upload = new h.context.Request("/api/v1/files", {method: "POST", body, duplex: "half"});
+    assert.equal((await h.context.fetchWithAuth(upload)).status, 401);
+    assert.equal(attempts, 1);
+    assert.equal(h.getSession().access, "private-access");
+});
+
 test("unknown upload outcome is never automatically submitted again",async()=>{
     const h=ui();let writes=0,refreshes=0;
     h.session.refresh=async()=>{refreshes++;};

@@ -296,6 +296,9 @@ GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_browser.py
 GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_navigation.py
 GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_directory.py
 GCE_BETA7_BROWSER=firefox .venv/bin/python test/acceptance/beta7_browser.py
+GCE_B7_BROWSER=firefox .venv/bin/python test/acceptance/b7_e2e.py \
+  RealBackend.test_expired_access_two_tabs_rotate_once_and_logout \
+  RealBackend.test_totp_enrollment_revocation_login_and_replay
 ```
 
 On Arch, `CHROMIUM_PATH=/usr/bin/chromium` uses system Chromium instead. B4/B5 tests use a

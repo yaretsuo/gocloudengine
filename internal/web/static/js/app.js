@@ -189,8 +189,11 @@ async function fetchWithAuth(input, init = {}) {
         return new Request(input,attempt);
     };
     const request = make();
-    // Only known replayable sources may be resent; never tee a large body.
-    const replayable = bodyFactory || request.body === null || typeof options.body === "string" ||
+    // Retry only when the request can be rebuilt without buffering a stream.
+    // Some browsers omit Request.body even when the caller supplied a body.
+    const bodyless = request.method === "GET" || request.method === "HEAD" || request.body === null ||
+        ((typeof input === "string" || input instanceof URL) && options.body == null);
+    const replayable = bodyFactory || bodyless || typeof options.body === "string" ||
         options.body instanceof Blob || options.body instanceof URLSearchParams;
     return authenticatedRequest(request.url, request.signal, replayable, (access, retry) => {
         const attempt = retry ? make() : request;

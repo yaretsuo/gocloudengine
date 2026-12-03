@@ -4,6 +4,7 @@ import argparse
 import base64
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
 import hmac
 import http.client
@@ -160,7 +161,7 @@ class ResumableClient(Client):
                          headers={"Content-Length": str(length)}, upload_size=length)
 
     def disconnect_part(self, token, path, offset, length, acknowledged):
-        with self.connect() as connection:
+        with closing(self.connect()) as connection:
             connection.putrequest("PUT", f"{API}{path}/parts/{offset}")
             connection.putheader("Authorization", "Bearer " + token)
             connection.putheader("Content-Length", str(length))

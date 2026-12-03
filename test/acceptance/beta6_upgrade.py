@@ -161,7 +161,8 @@ def run(args, root, stack):
     pem.chmod(0o444)  # Host HAProxy starts as root. The temporary source container also reads this mount.
     env = dict(PROD_SECRETS_DIR=root / "secrets", PUBLIC_BASE_URL="https://localhost",
                UPLOAD_ROLLOUT_ENABLED="true", UPLOAD_JOURNAL_MAX_BYTES="536870912",
-               UPLOAD_CHUNK_BYTES=str(MIB), MAX_UPLOAD_BYTES=str(2 << 30))
+               UPLOAD_CHUNK_BYTES=str(MIB), MAX_UPLOAD_BYTES=str(2 << 30),
+               UPLOAD_STAGING_MAX_BYTES=str(8 << 30), DEFAULT_QUOTA_BYTES=str(5 << 30))
     name = "gce-b6-upgrade-" + secrets.token_hex(5)
     source_env = root / ".env.source"
     subnet = f"10.237.{secrets.randbelow(254) + 1}"
@@ -274,7 +275,6 @@ def run(args, root, stack):
     target_env.write_text(target_env.read_text().replace("UPLOAD_ROLLOUT_ENABLED=false", "UPLOAD_ROLLOUT_ENABLED=true"))
     deploy_app(target)
     wait_ready(restored)
-    restored.upload(access, "gate-on.bin", 1024)
     if session:
         resumed = ResumableClient(f"https://localhost:{restored.port}", root / "cert.pem")
         path = "/upload-sessions/" + session["id"]
@@ -286,9 +286,11 @@ def run(args, root, stack):
         saved_session = resumed.finish(access, path)
         _, body = resumed.call("resumed_sha256", f"{API}/files/{saved_session['id']}/content", token=access, download=True)
         assert body == (MIB + len(tail), hashlib.sha256(BLOCK + tail).hexdigest())
+    restored.upload(access, "gate-on.bin", 1024)
 
     if args.rollback:
         stop(target)
+        source.compose("down")
         rollback_env = root / ".env.rollback"
         rollback_values = dict(values, COMPOSE_PROJECT_NAME=name + "-rollback",
                                PGDATA_VOLUME=name + "-rollback-db", FILES_VOLUME=name + "-rollback-files")
