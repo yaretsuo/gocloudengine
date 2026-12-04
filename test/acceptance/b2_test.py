@@ -57,8 +57,10 @@ class BackupVerification(unittest.TestCase):
                 writer.writeheader()
                 writer.writerows(values)
 
-    def seal(self):
+    def seal(self, version=None):
         manifest = {"format": 1, "sha256": {}}
+        if version is not None:
+            manifest.update(format=2, schema_version=version)
         for name in backup.ARTIFACTS:
             manifest["sha256"][name] = hashlib.sha256((self.root / name).read_bytes()).hexdigest()
         (self.root / "manifest.json").write_text(json.dumps(manifest))
@@ -123,6 +125,36 @@ class BackupVerification(unittest.TestCase):
         self.seal()
         hashes = backup.verify(self.root)
         self.assertEqual(hashes[extra.name], hashes[extra.linkname])
+
+    def test_resumable_prefix_is_verified_in_schema_15_and_16(self):
+        operation = "01234567-1234-1234-1234-123456789abc"
+        key = "ef/ab/" + operation
+        chunk = 1 << 20
+        body = b"x" * chunk
+        stage_name = f"objects/.tmp/uploads/{operation}/{key.replace('/', '_')}/{operation}"
+        prefix = hashlib.sha256(bytes(32) + hashlib.sha256(body).digest()).hexdigest()
+        for row in self.journal:
+            row.update(session_request_id="", confirmed_bytes="", declared_size="", chunk_bytes="", prefix_sha256="")
+        self.journal[1].update(id=operation, storage_key=key, session_request_id=operation,
+                               confirmed_bytes=chunk, declared_size=chunk + 9,
+                               chunk_bytes=chunk, prefix_sha256="\\x" + prefix)
+        self.write_rows()
+
+        for version in (15, 16):
+            with self.subTest(version=version):
+                for payload in (body, b"y" + body[1:]):
+                    self.archive()
+                    with tarfile.open(self.root / "storage.tar", "a") as archive:
+                        stage = tarfile.TarInfo(stage_name)
+                        stage.size = len(payload)
+                        archive.addfile(stage, io.BytesIO(payload))
+                    self.seal(version)
+                    if payload == body:
+                        hashes = backup.verify(self.root)
+                        self.assertEqual(hashes[stage_name], (len(body), hashlib.sha256(body).hexdigest()))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "invalid confirmed upload prefix"):
+                            backup.verify(self.root)
 
 
 @unittest.skipUnless(shutil.which("docker"), "Docker Compose CLI unavailable")

@@ -3,10 +3,11 @@
 package integration
 
 import (
-	"github.com/stretchr/testify/require"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPostgresVersion(t *testing.T) {
@@ -16,7 +17,9 @@ func TestPostgresVersion(t *testing.T) {
 	var number int
 	require.NoError(t, testDB.QueryRow(`SELECT current_setting('server_version_num')::integer`).Scan(&number))
 	want := 17
-	if strings.Contains(os.Getenv("GOCLOUD_TEST_POSTGRES_IMAGE"), ":16-") {
+	image, _, _ := strings.Cut(os.Getenv("GOCLOUD_TEST_POSTGRES_IMAGE"), "@")
+	tag := image[strings.LastIndexByte(image, ':')+1:]
+	if tag == "16" || strings.HasPrefix(tag, "16-") || strings.HasPrefix(tag, "16.") {
 		want = 16
 	}
 	require.Equal(t, want, number/10000)

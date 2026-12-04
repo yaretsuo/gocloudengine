@@ -16,6 +16,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
+RESUMABLE_SCHEMAS = (15, 16)
 KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
@@ -98,7 +99,7 @@ def rows(path):
 def staged_sessions(path, version):
     stages, prefixes = [], {}
     for op in rows(path):
-        if ("session_request_id" in op) != (version == 15):
+        if ("session_request_id" in op) != (version in RESUMABLE_SCHEMAS):
             raise ValueError("upload journal schema differs from backup manifest")
         if op["state"] != "pending" or not op.get("session_request_id"):
             continue
@@ -124,7 +125,9 @@ def staged_sessions(path, version):
 def verify(path):
     manifest = json.loads((path / "manifest.json").read_text())
     version = manifest.get("schema_version")
-    if (manifest.get("format"), version) not in ((1, None), (2, 15)) or set(manifest["sha256"]) != set(ARTIFACTS):
+    supported = (manifest.get("format"), version) == (1, None) or (
+        manifest.get("format") == 2 and version in RESUMABLE_SCHEMAS)
+    if not supported or set(manifest["sha256"]) != set(ARTIFACTS):
         raise ValueError("unsupported/incomplete backup manifest")
     for name in ARTIFACTS:
         with (path / name).open("rb") as source:
@@ -235,8 +238,9 @@ def backup(deployment, path):
     deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
     schema = deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip()
-    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false"):
-        raise ValueError("backup requires a clean schema between 12 and 15")
+    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false"):
+        raise ValueError("backup requires a clean schema between 12 and 16")
+    version = int(schema.split(b":", 1)[0])
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
     with (path / "storage.tar").open("wb") as out:
@@ -251,8 +255,8 @@ def backup(deployment, path):
             checksums[name] = digest(source)
     manifest = {"format": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                 "image": deployment.image, "sha256": checksums}
-    if schema == b"15:false":
-        manifest.update(format=2, schema_version=15)
+    if version in RESUMABLE_SCHEMAS:
+        manifest.update(format=2, schema_version=version)
     (path / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     verify(path)
 
