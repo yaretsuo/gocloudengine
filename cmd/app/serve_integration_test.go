@@ -33,7 +33,7 @@ func TestProductionServeRolloutAndWorkerLifecycle(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	c, err := postgres.Run(ctx, image, postgres.WithDatabase("app_test"), postgres.WithUsername("app_test"), postgres.WithPassword("only_local_test"), postgres.BasicWaitStrategies())
+	c, err := postgres.Run(ctx, image, postgres.WithDatabase("app_test"), postgres.WithUsername("app_test"), postgres.WithPassword("only_local_test"), postgres.BasicWaitStrategies(), postgresLoopback)
 	require.NoError(t, err)
 	defer c.Terminate(context.Background())
 	dsn, err := c.ConnectionString(ctx, "sslmode=disable")

@@ -34,6 +34,32 @@ func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) erro
 	return err
 }
 
+func (h *Handler) uploadLimit() (int64, bool) {
+	if h.svc.uploader == nil {
+		return h.maxUpload, false
+	}
+	limit := h.svc.uploader.MaxUploadBytes()
+	if h.maxUpload > 0 {
+		limit = min(limit, h.maxUpload)
+	}
+	return limit, limit > 0 && limit <= math.MaxInt64-multipartSlack
+}
+
+// UploadLimits describes the configured per-file ceiling. The pipeline still
+// checks staging, journal capacity and the owner's live reservation and quota.
+func (h *Handler) UploadLimits(w http.ResponseWriter, r *http.Request) {
+	if _, ok := httpx.UserID(r.Context()); !ok {
+		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
+		return
+	}
+	limit, enabled := h.uploadLimit()
+	w.Header().Set("Cache-Control", "private, no-store")
+	httpx.JSON(w, http.StatusOK, struct {
+		MaxFileBytes int64 `json:"max_file_bytes"`
+		Enabled      bool  `json:"enabled"`
+	}{limit, enabled})
+}
+
 func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	ownerID, ok := httpx.UserID(r.Context())
 	if !ok {
@@ -46,11 +72,22 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.maxUpload <= 0 || h.maxUpload > math.MaxInt64-multipartSlack {
-		httpx.WriteError(w, r, UploadUnavailable())
+	limit, enabled := h.uploadLimit()
+	if !enabled || r.ContentLength > limit+multipartSlack {
+		// Avoid draining a large rejected HTTP/1 request. HTTP/2 keeps its
+		// own stream lifecycle. Per-part and raw-body limits still apply.
+		if r.ProtoMajor == 1 {
+			r.Close = true
+			w.Header().Set("Connection", "close")
+		}
+		if !enabled {
+			writeUploadError(w, r, UploadUnavailable())
+		} else {
+			writeUploadError(w, r, apperr.PayloadTooLarge("request exceeds the maximum upload size"))
+		}
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxUpload+multipartSlack)
+	r.Body = http.MaxBytesReader(w, r.Body, limit+multipartSlack)
 	f, err := h.svc.UploadHTTP(w, r, ownerID, folderID)
 	if err != nil {
 		writeUploadError(w, r, err)
@@ -258,8 +295,13 @@ func (n *nullableUUID) UnmarshalJSON(data []byte) error {
 func writeUploadError(w http.ResponseWriter, r *http.Request, err error) {
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
-		httpx.WriteError(w, r, apperr.PayloadTooLarge("request body is too large"))
-		return
+		err = apperr.PayloadTooLarge("request body is too large")
+	}
+	// A browser may receive the status and headers of an early rejection
+	// before transport closure interrupts the JSON body.
+	var app *apperr.Error
+	if errors.As(err, &app) && (app.Status == http.StatusRequestEntityTooLarge || app.Status == http.StatusServiceUnavailable) {
+		w.Header().Set("X-Upload-Error-Code", app.Code)
 	}
 	httpx.WriteError(w, r, err)
 }

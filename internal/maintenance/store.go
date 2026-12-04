@@ -38,11 +38,13 @@ type Store interface {
 	ExpiredFiles(context.Context, time.Time, *VictimCursor, int) ([]FileRef, error)
 	ExpiredFolders(context.Context, time.Time, *VictimCursor, int) ([]FileRef, error)
 	LockOwner(context.Context, uuid.UUID) error
+	ClaimExpiredFile(context.Context, FileRef, time.Time) (bool, error)
 	LockedExpiredFile(context.Context, FileRef, time.Time) (string, bool, error)
 	DeleteFile(context.Context, uuid.UUID) error
 	DeleteEmptyFolder(context.Context, FileRef, time.Time) (bool, error)
 	DeleteExpiredShares(ctx context.Context, before time.Time) (int64, error)
 	OldestTrash(context.Context, time.Time) (*time.Time, error)
+	EarlyPurgePending(context.Context, time.Time) (bool, error)
 }
 
 type PostgresStore struct {
@@ -76,17 +78,22 @@ func (s *PostgresStore) expired(ctx context.Context, cutoff time.Time, after *Vi
 	if folders {
 		table = "folders"
 	}
-	q := `SELECT f.id,f.owner_id,f.deleted_at FROM ` + table + ` f WHERE f.deleted_at IS NOT NULL AND f.deleted_at<$1`
+	filter := ""
 	if folders {
-		q += ` AND NOT EXISTS(SELECT 1 FROM folders child WHERE child.parent_id=f.id) AND NOT EXISTS(SELECT 1 FROM files ref WHERE ref.folder_id=f.id)`
+		filter += ` AND NOT EXISTS(SELECT 1 FROM folders child WHERE child.parent_id=f.id) AND NOT EXISTS(SELECT 1 FROM files ref WHERE ref.folder_id=f.id)`
 	}
 	args := []any{cutoff}
 	if after != nil {
-		q += ` AND (f.deleted_at,f.id)>($2,$3)`
+		filter += ` AND (f.deleted_at,f.id)>($2,$3)`
 		args = append(args, after.DeletedAt, after.ID)
 	}
 	args = append(args, limit)
-	q += fmt.Sprintf(` ORDER BY f.deleted_at,f.id LIMIT $%d`, len(args))
+	order := fmt.Sprintf(` ORDER BY deleted_at,id LIMIT $%d`, len(args))
+	from := `SELECT f.id,f.owner_id,f.deleted_at FROM ` + table + ` f WHERE f.deleted_at IS NOT NULL AND `
+	// Each disjoint branch uses its own partial index and returns at most limit rows.
+	q := `(` + from + `f.deleted_at<$1` + filter + order + `)
+	    UNION ALL
+	    (` + from + `f.deleted_at>=$1 AND f.purge_started` + filter + order + `)` + order
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -105,9 +112,35 @@ func (s *PostgresStore) expired(ctx context.Context, cutoff time.Time, after *Vi
 func (s *PostgresStore) LockOwner(ctx context.Context, id uuid.UUID) error {
 	return s.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT`, id).Scan(&id)
 }
+
+// ClaimExpiredFile commits the restoration fence before the caller starts
+// durable unlink. It must run under the same owner lock as the purge.
+func (s *PostgresStore) ClaimExpiredFile(ctx context.Context, f FileRef, cutoff time.Time) (bool, error) {
+	const query = `
+	WITH victim AS MATERIALIZED (
+	    SELECT id,trash_root_id,purge_started FROM files
+	    WHERE id=$1 AND owner_id=$2 AND deleted_at=$3 AND (deleted_at<$4 OR purge_started)
+	    FOR UPDATE
+	), standalone AS (
+	    UPDATE files SET purge_started=true
+	    WHERE id IN (SELECT id FROM victim WHERE trash_root_id IS NULL AND NOT purge_started)
+	), tree AS (
+	    UPDATE folders SET purge_started=true
+	    WHERE id IN (SELECT trash_root_id FROM victim) AND owner_id=$2
+	      AND deleted_at=$3 AND deleted_at<$4 AND NOT purge_started
+	)
+	SELECT EXISTS(SELECT 1 FROM victim)`
+	var claimed bool
+	err := s.db.QueryRowContext(ctx, query, f.ID, f.OwnerID, f.DeletedAt, cutoff).Scan(&claimed)
+	return claimed, err
+}
+
 func (s *PostgresStore) LockedExpiredFile(ctx context.Context, f FileRef, cutoff time.Time) (string, bool, error) {
 	var key string
-	err := s.db.QueryRowContext(ctx, `SELECT storage_key FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NOT NULL AND deleted_at<$3 FOR UPDATE`, f.ID, f.OwnerID, cutoff).Scan(&key)
+	err := s.db.QueryRowContext(ctx, `SELECT storage_key FROM files f WHERE id=$1 AND owner_id=$2 AND deleted_at=$3
+	AND (f.purge_started OR (f.deleted_at<$4 AND EXISTS (SELECT 1 FROM folders root WHERE root.id=f.trash_root_id
+	  AND root.owner_id=f.owner_id AND root.deleted_at=f.deleted_at AND root.purge_started)))
+	FOR UPDATE`, f.ID, f.OwnerID, f.DeletedAt, cutoff).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -126,13 +159,21 @@ func (s *PostgresStore) DeleteFile(ctx context.Context, id uuid.UUID) error {
 }
 
 func (s *PostgresStore) DeleteEmptyFolder(ctx context.Context, f FileRef, cutoff time.Time) (bool, error) {
-	r, err := s.db.ExecContext(ctx, `DELETE FROM folders f WHERE f.id=$1 AND f.owner_id=$2 AND f.deleted_at IS NOT NULL AND f.deleted_at<$3
- AND NOT EXISTS(SELECT 1 FROM folders child WHERE child.parent_id=f.id) AND NOT EXISTS(SELECT 1 FROM files ref WHERE ref.folder_id=f.id)`, f.ID, f.OwnerID, cutoff)
-	if err != nil {
-		return false, err
-	}
-	n, err := r.RowsAffected()
-	return n > 0, err
+	const query = `
+	WITH victim AS (
+	    DELETE FROM folders f WHERE f.id=$1 AND f.owner_id=$2 AND f.deleted_at=$3 AND (f.deleted_at<$4 OR f.purge_started)
+	      AND NOT EXISTS(SELECT 1 FROM folders child WHERE child.parent_id=f.id)
+	      AND NOT EXISTS(SELECT 1 FROM files ref WHERE ref.folder_id=f.id)
+	    RETURNING trash_root_id
+	), tree AS (
+	    UPDATE folders SET purge_started=true
+	    WHERE id IN (SELECT trash_root_id FROM victim) AND id<>$1 AND owner_id=$2
+	      AND deleted_at=$3 AND deleted_at<$4 AND NOT purge_started
+	)
+	SELECT EXISTS(SELECT 1 FROM victim)`
+	var removed bool
+	err := s.db.QueryRowContext(ctx, query, f.ID, f.OwnerID, f.DeletedAt, cutoff).Scan(&removed)
+	return removed, err
 }
 
 func (s *PostgresStore) DeleteExpiredShares(ctx context.Context, before time.Time) (int64, error) {
@@ -155,4 +196,13 @@ func (s *PostgresStore) OldestTrash(ctx context.Context, cutoff time.Time) (*tim
 		return nil, err
 	}
 	return &oldest.Time, err
+}
+
+// EarlyPurgePending uses the queue indexes to check for work due before retention ends.
+func (s *PostgresStore) EarlyPurgePending(ctx context.Context, cutoff time.Time) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `SELECT
+	    EXISTS(SELECT 1 FROM files WHERE deleted_at>=$1 AND purge_started) OR
+	    EXISTS(SELECT 1 FROM folders WHERE deleted_at>=$1 AND purge_started)`, cutoff).Scan(&pending)
+	return pending, err
 }

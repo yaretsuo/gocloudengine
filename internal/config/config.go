@@ -5,11 +5,14 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
@@ -25,21 +28,27 @@ type Config struct {
 	UploadTombstoneRetention                              string
 	UploadEnabled                                         bool
 	UploadPolicy                                          upload.Policy
+	UploadSessions                                        upload.SessionPolicy
 	UploadJournalMaxBytes                                 int64
 	UploadReconcile                                       maintenance.UploadReconcilePolicy
 	UploadMetricsInterval                                 time.Duration
 	UploadIngressIdle, UploadIngressHard, StopGracePeriod time.Duration
 	Addr                                                  string
+	UnixSocket                                            string
+	ProxyUID                                              uint32
 
 	DatabaseURL string
 	JWTSecret   string
+	DBMaxOpen   int
+	DBMaxIdle   int
 
-	StorageRoot    string
-	PublicURL      string
-	TrustProxy     bool
-	TrustedProxies []netip.Prefix
-	Production     bool
-	MetricsEnabled bool
+	StorageRoot      string
+	PublicURL        string
+	TrustProxy       bool
+	TrustedProxies   []netip.Prefix
+	Production       bool
+	MetricsEnabled   bool
+	ArgonHeapReclaim bool
 
 	AccessTokenTTL      time.Duration
 	RefreshTokenTTL     time.Duration
@@ -63,6 +72,7 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		Addr:        env("APP_ADDR", ":8080"),
+		UnixSocket:  os.Getenv("APP_UNIX_SOCKET"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		JWTSecret:   os.Getenv("JWT_SECRET"),
 		StorageRoot: env("STORAGE_ROOT", "./data"),
@@ -92,6 +102,13 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL, err = secret("DATABASE_URL"); err != nil {
 		return Config{}, err
 	}
+	if cfg.DBMaxOpen, err = strconv.Atoi(env("DB_MAX_OPEN_CONNS", strconv.Itoa(database.DefaultMaxOpenConns))); err != nil || cfg.DBMaxOpen < 2 {
+		return Config{}, fmt.Errorf("DB_MAX_OPEN_CONNS must be an integer >= 2 (one connection may be pinned by the reconciler)")
+	}
+	idleDefault := min(cfg.DBMaxOpen, database.DefaultMaxIdleConns)
+	if cfg.DBMaxIdle, err = strconv.Atoi(env("DB_MAX_IDLE_CONNS", strconv.Itoa(idleDefault))); err != nil || cfg.DBMaxIdle < 0 || cfg.DBMaxIdle > cfg.DBMaxOpen {
+		return Config{}, fmt.Errorf("DB_MAX_IDLE_CONNS must be between 0 and DB_MAX_OPEN_CONNS")
+	}
 	if cfg.JWTSecret, err = secret("JWT_SECRET"); err != nil {
 		return Config{}, err
 	}
@@ -99,7 +116,17 @@ func Load() (Config, error) {
 	if cfg.TrustedProxies, err = httpx.ParseTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS")); err != nil {
 		return Config{}, err
 	}
-	if cfg.MetricsEnabled, err = envBool("METRICS_ENABLED", false); err != nil {
+	if raw := os.Getenv("TRUSTED_PROXY_UID"); raw != "" {
+		uid, err := strconv.ParseUint(raw, 10, 31)
+		if err != nil || uid == 0 || int(uid) == os.Geteuid() {
+			return Config{}, fmt.Errorf("TRUSTED_PROXY_UID must identify a separate non-root proxy user")
+		}
+		cfg.ProxyUID = uint32(uid)
+	}
+	if cfg.MetricsEnabled, err = envBool("METRICS_ENABLED"); err != nil {
+		return Config{}, err
+	}
+	if cfg.ArgonHeapReclaim, err = envBool("ARGON2_RECLAIM_HEAP"); err != nil {
 		return Config{}, err
 	}
 	cfg.UploadTombstoneRetention = env("UPLOAD_TOMBSTONE_RETENTION", "infinite")
@@ -116,11 +143,24 @@ func Load() (Config, error) {
 	if err := files.ValidateUploadRechecks(cfg.UploadRechecks); err != nil {
 		return Config{}, err
 	}
-	if cfg.UploadEnabled, err = envBool("UPLOAD_ROLLOUT_ENABLED", false); err != nil {
+	if cfg.UploadEnabled, err = envBool("UPLOAD_ROLLOUT_ENABLED"); err != nil {
 		return Config{}, err
 	}
 	if cfg.UploadPolicy, err = upload.LoadPolicyFromEnv(); err != nil {
 		return Config{}, err
+	}
+	cfg.UploadSessions = upload.DefaultSessionPolicy()
+	if cfg.UploadSessions.ChunkBytes, err = envBytes("UPLOAD_CHUNK_BYTES", cfg.UploadSessions.ChunkBytes); err != nil {
+		return Config{}, err
+	}
+	for key, dst := range map[string]*time.Duration{
+		"UPLOAD_SESSION_IDLE_TIMEOUT":   &cfg.UploadSessions.IdleTimeout,
+		"UPLOAD_SESSION_MAX_AGE":        &cfg.UploadSessions.Lifetime,
+		"UPLOAD_SESSION_VERIFY_TIMEOUT": &cfg.UploadSessions.VerifyTimeout,
+	} {
+		if *dst, err = envDuration(key, *dst); err != nil {
+			return Config{}, err
+		}
 	}
 	if cfg.UploadJournalMaxBytes, err = envBytes("UPLOAD_JOURNAL_MAX_BYTES", 0); err != nil {
 		return Config{}, err
@@ -158,7 +198,7 @@ func Load() (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.TrustProxy, err = envBool("TRUST_PROXY", false); err != nil {
+	if cfg.TrustProxy, err = envBool("TRUST_PROXY"); err != nil {
 		return Config{}, err
 	}
 	if cfg.AccessTokenTTL, err = envDuration("ACCESS_TOKEN_TTL", 15*time.Minute); err != nil {
@@ -170,10 +210,10 @@ func Load() (Config, error) {
 	if cfg.RefreshFamilyMaxAge, err = envDuration("REFRESH_FAMILY_MAX_AGE", 30*24*time.Hour); err != nil {
 		return Config{}, err
 	}
-	if cfg.MaxUploadBytes, err = envBytes("MAX_UPLOAD_BYTES", 1<<30); err != nil {
+	if cfg.MaxUploadBytes, err = envBytes("MAX_UPLOAD_BYTES", 0); err != nil {
 		return Config{}, err
 	}
-	if cfg.DefaultQuota, err = envBytes("DEFAULT_QUOTA_BYTES", 5<<30); err != nil {
+	if cfg.DefaultQuota, err = envBytes("DEFAULT_QUOTA_BYTES", 0); err != nil {
 		return Config{}, err
 	}
 	if cfg.TrashRetention, err = envDuration("TRASH_RETENTION", 7*24*time.Hour); err != nil {
@@ -201,17 +241,26 @@ func Load() (Config, error) {
 }
 
 func (c Config) validate() error {
-	if err := c.Resources.Validate(c.MaxUploadBytes); err != nil {
+	if err := c.Resources.Validate(0); err != nil {
 		return err
 	}
-	if c.TrustProxy && len(c.TrustedProxies) == 0 {
+	if err := c.UploadSessions.Validate(); err != nil {
+		return err
+	}
+	if c.UnixSocket != "" {
+		if runtime.GOOS != "linux" || !filepath.IsAbs(c.UnixSocket) || !c.TrustProxy || c.ProxyUID == 0 || len(c.TrustedProxies) != 0 {
+			return fmt.Errorf("APP_UNIX_SOCKET requires an absolute Linux socket path, TRUST_PROXY and TRUSTED_PROXY_UID without TRUSTED_PROXY_CIDRS")
+		}
+	} else if c.ProxyUID != 0 {
+		return fmt.Errorf("TRUSTED_PROXY_UID requires APP_UNIX_SOCKET")
+	} else if c.TrustProxy && len(c.TrustedProxies) == 0 {
 		return fmt.Errorf("TRUST_PROXY requires an explicit TRUSTED_PROXY_CIDRS allowlist")
 	}
 	if err := validatePublicURL(c.PublicURL, c.Production); err != nil {
 		return err
 	}
 	if c.Production {
-		if !c.TrustProxy || len(c.TrustedProxies) == 0 {
+		if !c.TrustProxy {
 			return fmt.Errorf("production requires explicitly trusted TLS proxies")
 		}
 		if c.StopGracePeriod <= 0 || c.StopGracePeriod <= c.ShutdownTimeout {
@@ -229,7 +278,11 @@ func (c Config) validate() error {
 		if c.UploadIngressIdle > 0 && c.UploadIngressIdle < c.UploadPolicy.IdleTimeout {
 			return fmt.Errorf("ingress idle timeout is shorter than upload idle policy")
 		}
-		if c.UploadIngressHard > 0 && c.UploadIngressHard < b.Request {
+		partRequest, err := c.UploadPolicy.PartRequestBudget()
+		if err != nil {
+			return err
+		}
+		if c.UploadIngressHard > 0 && c.UploadIngressHard < max(b.Request, partRequest) {
 			return fmt.Errorf("ingress hard timeout is shorter than upload request budget")
 		}
 		if c.StopGracePeriod > 0 {
@@ -261,11 +314,11 @@ func (c Config) validate() error {
 	if c.StorageRoot == "" {
 		return fmt.Errorf("STORAGE_ROOT must not be empty")
 	}
-	if c.MaxUploadBytes <= 0 || c.MaxUploadBytes > upload.MaxSupportedUploadBytes {
-		return fmt.Errorf("MAX_UPLOAD_BYTES must be between 1 byte and 1 TiB")
+	if c.MaxUploadBytes < 0 {
+		return fmt.Errorf("MAX_UPLOAD_BYTES must be nonnegative")
 	}
-	if c.DefaultQuota <= 0 {
-		return fmt.Errorf("DEFAULT_QUOTA_BYTES must be positive")
+	if c.DefaultQuota < 0 {
+		return fmt.Errorf("DEFAULT_QUOTA_BYTES must be nonnegative")
 	}
 	if c.AccessTokenTTL < time.Second || c.AccessTokenTTL > 24*time.Hour || c.RefreshTokenTTL < time.Second || c.RefreshTokenTTL > 365*24*time.Hour {
 		return fmt.Errorf("ACCESS_TOKEN_TTL must be 1s..24h and REFRESH_TOKEN_TTL 1s..8760h")
@@ -303,10 +356,10 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-func envBool(key string, fallback bool) (bool, error) {
-	raw, ok := os.LookupEnv(key)
-	if !ok || raw == "" {
-		return fallback, nil
+func envBool(key string) (bool, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return false, nil
 	}
 	v, err := strconv.ParseBool(raw)
 	if err != nil {

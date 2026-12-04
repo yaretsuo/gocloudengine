@@ -2,13 +2,15 @@
 
 # ☁️ GoCloudEngine
 
-**A self-hosted, SaaS-style file storage platform written in Go.**
+**Lightweight. Smooth. Private.**
 
-Upload, organize and share files on your own infrastructure — with a polished web UI,
+A self-hosted file cloud written in Go.
+
+Upload, find, organize, restore and share files on your own infrastructure — with a polished web UI,
 TOTP two-factor authentication, streaming transfers and public share links.
 
 [![Go](https://img.shields.io/github/go-mod/go-version/yaretsuo/gocloudengine?logo=go&logoColor=white&label=Go&color=00ADD8)](https://go.dev)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2F%2017-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 [![CI](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -21,34 +23,58 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 | Light theme | Dark theme |
 |:---:|:---:|
-| ![My files — light theme](docs/screenshots/my-files-light.png) | ![My files — dark theme](docs/screenshots/my-files-dark.png) |
-| **File actions** | **Public share link** |
-| ![File context menu](docs/screenshots/context-menu.png) | ![Share link modal](docs/screenshots/share-modal.png) |
-| **Drag & drop upload** | **Sign in** |
-| ![Drag and drop upload](docs/screenshots/drag-and-drop.png) | ![Sign in page](docs/screenshots/login-light.png) |
+| ![My files — light theme](docs/screenshots/beta7/files-desktop-light.png) | ![My files — dark theme](docs/screenshots/beta7/files-desktop-dark.png) |
+| **List and selection** | **Resumable transfers** |
+| ![List view with selected files](docs/screenshots/beta7/list-selection.png) | ![Paused upload with confirmed bytes and Unlimited quota](docs/screenshots/beta7-final/transfers-paused-desktop-light.png) |
+| **Mobile files** | **Sign in** |
+| ![Mobile files — dark theme](docs/screenshots/beta7/files-mobile-dark.png) | ![Sign in page](docs/screenshots/beta7/fixes/login-desktop-light.png) |
+
+[Beta 6 and Beta 7 comparison](docs/BETA7_DESIGN_SYSTEM.md#screenshots)
 
 ## ✨ Features
 
-- 🖥️ **Web UI with dark / light theme** — responsive layout, breadcrumbs, context menus,
-  drag & drop upload and a clean file browser. Theme choice is remembered locally.
+- 🖥️ **Web UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
+  context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
-  background with Web Locks coordination across tabs; unsupported/ambiguous refresh fails closed and requires sign-in.
+  background with Web Locks coordination across tabs. The browser keeps credentials in IndexedDB and requires sign-in after an ambiguous refresh.
 - 🛡️ **Two-factor authentication (TOTP)** — enroll from the UI, confirm a 6-digit code,
   and the login flow automatically asks for it when 2FA is enabled.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
-  (7 days by default, 90 days max). Anyone with the link can download; no account needed.
-- 📤 **Streaming uploads** — confirmed PostgreSQL admission precedes staging; atomic
-  no-overwrite publication and journaled finalization preserve blobs on unknown COMMIT.
+  (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
+- 📤 **Resumable uploads** — the browser sends 32 MiB parts and resumes from the confirmed byte offset after a connection loss. Transfers shows sent and confirmed bytes, pause, resume, cancel, and server verification.
+  New installations have no fixed per-file size limit by default. Local disk, staging, quota and the A02 journal govern admission. [Large-file settings and acceptance](docs/BETA7_LARGE_FILES.md)
 - 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
-- 🖼️ **Image and PDF preview** — click a file card to inspect it in a modal without downloading.
+- 🖼️ **Image and PDF preview** — inspect a file in the browser with bounded preview transfers.
+- 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
+  JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
-  storage quota enforced before bytes are committed.
-- 🗑️ **Soft delete + background janitor** — deleted files are retained for a configurable
-  window, then hard-deleted together with their blobs; read-only `fsck` audits consistency.
+  storage quota enforced before recording a reservation. New accounts default to Unlimited.
+- 🔎 **Global search** — find active files and folders by name. Results show the type, size and path
+  with an action to open the containing folder.
+- 🗑️ **Trash and restore** — restore files and folder trees during retention, permanently delete
+  selected items or empty Trash. Storage is released as the janitor removes the data.
+- **File names** — uploads that conflict with an existing file are saved with a numbered suffix.
+  Existing duplicates remain accessible by their own IDs.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
-## 🚀 Quick Start
+## Deployment
+
+The v1.0.0-rc.1 Linux amd64 kit supports the production profile with containerized TLS and the
+lightweight profile with two persistent containers, GoCloudEngine and PostgreSQL.
+Lightweight uses HAProxy on the host and a Unix socket authenticated by peer UID.
+Both profiles accept the versioned archive or a registry image pinned by digest.
+[Installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [Release notes](docs/RELEASE_NOTES.md)
+
+For the lightweight profile, RC1 requires **1 GiB RAM and 1 vCPU** for the whole server.
+**2 GiB RAM is recommended.** The 768 MiB profile is experimental and unsupported.
+[RC1 acceptance](docs/RC1_ACCEPTANCE.md)
+
+In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
+items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
+global search and Escape closes the active menu, dialog or selection.
+
+## 🚀 Development Quick Start
 
 ### Prerequisites
 
@@ -72,7 +98,8 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration/activation; seamless mixed-version rollout is not supported.
+and maintenance binaries before migration and activation. RC1 requires clean schema 15
+on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
 
@@ -128,6 +155,29 @@ make build          # produces bin/app
 multi-stage (exact Go 1.27.4 → distroless Debian 12 nonroot, both pinned by digest) and runs as UID/GID 65532.
 </details>
 
+### Reset a user's password
+
+An operator can reset a password by email. The command reads the new password from stdin, revokes existing sessions and keeps the active TOTP setup.
+
+```bash
+read -r -s -p 'New password: ' gce_new_password
+printf '\n'
+printf '%s\n' "$gce_new_password" | docker compose exec -T app /app user reset-password --email you@example.com --password-stdin
+unset gce_new_password
+```
+
+With a local binary, use `app user reset-password --email you@example.com --password-stdin` and the operator's database configuration.
+
+### Manage storage quotas
+
+```sh
+app user set-quota --email user@example.com --quota-bytes 10737418240
+app user set-quota --email user@example.com --unlimited
+```
+
+Use `user create --unlimited` or `user create --quota-bytes N` to choose a quota during account creation.
+A new limit must cover used bytes, including trash, and active upload reservations. Existing quotas survive upgrades. [Quota commands](docs/BETA7_LARGE_FILES.md#квоты)
+
 ### Configuration
 
 All settings are environment variables, documented in [`.env.example`](.env.example).
@@ -140,10 +190,16 @@ The most important ones:
 | `JWT_SECRET` | — | HS256 signing key, **32+ bytes** (required) |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Absolute HTTP(S) base URL for share links; HTTPS in production; no credentials/query/fragment |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
-| `MAX_UPLOAD_BYTES` | `1073741824` | Maximum size of a single upload: 1 byte..1 TiB; staging budget must cover it |
+| `MAX_UPLOAD_BYTES` | `0` | No fixed per-file limit at zero. A positive value caps the file in bytes. |
+| `UPLOAD_STAGING_MAX_BYTES` | `0` | Automatic staging budget based on free disk and reserves. A positive value adds a fixed staging cap. |
+| `UPLOAD_MULTIPART_MAX_BYTES` | `0` | Automatic finite compatibility limit for legacy requests. With unlimited file size, the default is 1 GiB. |
+| `UPLOAD_CHUNK_BYTES` | `33554432` | Part size for new sessions, from 1 to 64 MiB. |
+| `UPLOAD_SESSION_IDLE_TIMEOUT` | `24h` | Time without newly confirmed bytes. |
+| `UPLOAD_SESSION_MAX_AGE` | `168h` | Maximum lifetime of a session. |
+| `UPLOAD_SESSION_VERIFY_TIMEOUT` | `6h` | Maximum time for one attempt at server verification. |
 | `UPLOAD_ROLLOUT_ENABLED` | `false` | Activate journaled uploads and reconciler after the rollout gate |
 | `UPLOAD_JOURNAL_MAX_BYTES` | `0` | Operator-measured journal admission threshold; required when enabling |
-| `DEFAULT_QUOTA_BYTES` | `5368709120` | Default per-user quota |
+| `DEFAULT_QUOTA_BYTES` | `0` | Default quota for new accounts. Zero selects Unlimited. |
 | `ACCESS_TOKEN_TTL` | `15m` | Access token lifetime |
 | `REFRESH_TOKEN_TTL` | `720h` | Refresh token lifetime |
 
@@ -218,7 +274,7 @@ make check                  # gofmt, mod verify/tidy, version/action pins
 make lint                   # pinned golangci-lint, explicit B6 baseline; full report retained
 make test-integration POSTGRES=16  # real isolated PostgreSQL, integration tags, cmd/app too
 make test-integration POSTGRES=17
-make test-critical          # 12 barrier-based SQL regressions, each repeated 3 times
+make test-critical          # barrier-based SQL regressions, each repeated 3 times
 make fuzz                  # five bounded fuzz targets, 3 seconds each
 ```
 
@@ -231,10 +287,18 @@ Browser tests (Linux amd64, Python 3.12 or 3.14):
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes --only-binary=:all: -r test/acceptance/requirements.lock
-.venv/bin/python -m playwright install chromium
-# On Ubuntu, install OS libraries with: .venv/bin/python -m playwright install-deps chromium
+.venv/bin/python -m playwright install chromium firefox
+# On Ubuntu, install OS libraries with: .venv/bin/python -m playwright install-deps chromium firefox
 export CHROMIUM_PATH="$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
 make test-browser PYTHON=.venv/bin/python
+GCE_BETA4_BROWSER=firefox .venv/bin/python test/acceptance/beta4_browser.py
+GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_browser.py
+GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_navigation.py
+GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_directory.py
+GCE_BETA7_BROWSER=firefox .venv/bin/python test/acceptance/beta7_browser.py
+GCE_B7_BROWSER=firefox .venv/bin/python test/acceptance/b7_e2e.py \
+  RealBackend.test_expired_access_two_tabs_rotate_once_and_logout \
+  RealBackend.test_totp_enrollment_revocation_login_and_replay
 ```
 
 On Arch, `CHROMIUM_PATH=/usr/bin/chromium` uses system Chromium instead. B4/B5 tests use a
@@ -242,9 +306,9 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
-The CI Chromium job selects the signed official Ubuntu archive before Playwright first
-invokes APT, then installs OS dependencies and the browser. APT has bounded retries and
-timeouts; any installation failure still fails the job. Browser fixtures and real backend
+The CI browser job selects the signed official Ubuntu archive before Playwright first
+invokes APT, then installs OS dependencies and both browsers. APT has bounded retries and
+timeouts. Browser fixtures and real backend
 E2E remain required. See [CI runner recovery](docs/CI_RUNNER_RECOVERY.md) for the current
 runner incident and Docker restart diagnostics.
 
@@ -259,10 +323,10 @@ make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.4, linux/amd6
 python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 ```
 
-`release.yml` runs on version tags or explicit dispatch, repeats CI, builds/checks the
-binary twice, verifies it equals the container binary, generates SBOM/checksums and runs
-a production TLS/readiness/restore smoke. It saves candidates as Actions artifacts and
-**does not publish a release or registry image**. These workflows reference no publishing secrets.
+`release.yml` runs on version tags or explicit dispatch, repeats CI, compares two binary
+builds, verifies equality with the container binary and runs the production and lightweight
+smoke tests. The Linux amd64 image receives a local GHCR tag. The workflow retains candidates,
+installation kits, SBOMs and checksums as Actions artifacts with read-only permissions.
 For a local uncommitted dry-run use `release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 Both modes require the exact official Go toolchain; `--allow-dirty` does not bypass
@@ -287,8 +351,8 @@ Focused PDF parser/lifecycle regressions run without npm dependencies:
 
 ## Production operations and limits
 
-Use [B2 production deployment](docs/B2_IMPLEMENTATION.md), not the development Compose,
-for public TLS ingress, secrets, DB role separation and hardening. Paired offline backup:
+Use the production or lightweight profile for public TLS ingress, secrets and DB role
+separation. Run these commands for a paired offline backup and recovery. [Installation](docs/INSTALL.md)
 
 ```bash
 python3 scripts/backup.py --env-file .env.prod backup backups/NEW_EMPTY_DIRECTORY
@@ -297,29 +361,14 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Migration rollout requires stopped writers/workers and that paired backup. Clean
-schemas 1–11 advance to 12 with `app migrate up`; clean 12 is a no-op. The existing
-24 SQL files and `schema_migrations` format are preserved. Dirty state, including
-`(-1,true)` after a failed first Down, or an unknown COMMIT requires stopping and
-checking the primary database and actual schema. Do not automatically retry SQL,
-clear dirty, or use Down/Reset as production rollback. There is no Force CLI.
-For an application-only rollback on clean schema 12, return to the previous compatible
-image without changing migration state. Unresolved outcomes require an inspected repair
-plan or paired restore into a fresh recovery target; see [B7.9](docs/B7_IMPLEMENTATION.md#b79--final-acceptance-audit).
+Upgrade to schema 15 with writers and maintenance stopped and a verified paired backup. Run `app migrate up`, then apply the runtime grants in production or lightweight Compose. Existing file names, accounts, quotas and upload tombstones are preserved. A dirty state or an unknown migration result requires inspection on the primary. Rollback restores the matching database and storage backup into a fresh recovery target. [Upgrade and rollback](docs/UPGRADE.md)
 
-Backup stops writers/maintenance and pairs PostgreSQL metadata/upload journal with blob
-bytes and SHA-256. Target RPO is 24h and initial RTO 4h for <=100 GiB, subject to measured,
-verified off-host backups and restore drills; online uploads are not a consistent backup.
-`app fsck` is read-only, verifies SHA-256 by default and caps samples (`--metadata-only`
-skips hashing); `--delete-orphans` is rejected. Janitor has bounded passes and retries
-failed victims; it does not collect arbitrary untracked blobs or delete active staging
-by age. Missing bytes cannot be reconstructed by fsck. See B2/B6 for recovery steps.
+Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
 
-Default upload maximum is 1 GiB; the supported configured bound is 1 TiB, with matching
-quota/staging/journal/free-space budgets and ingress/deadline settings. Process upload
-budgets do not imply distributed coordination. Folder pages max/default 1000, UI pages
-200; pages are live keyset scans, not a snapshot. Browser downloads/previews still collect
-a full Blob in memory (A18 is not part of B7). Local Put success means file and required
+The browser uses `/api/v1/upload-sessions`. Old clients can continue to use `POST /api/v1/files` with its finite multipart budget. A positive `MAX_UPLOAD_BYTES` limits both paths. Beta 7 Final completed a 10 GiB upload and download. The RC1 acceptance report records the transfers repeated on the release candidate. [Beta 7 limits](docs/BETA7_LARGE_FILES.md) · [RC1 acceptance](docs/RC1_ACCEPTANCE.md)
+
+The supported deployment uses one application instance with local storage. Folder pages max/default 1000, UI pages
+200. Live keyset pages reflect current data. Browser-native downloads stream directly, PDF preview uses bounded Range reads, and image preview uses a bounded Blob. Local Put success means file and required
 directory entries were fsynced under the filesystem/hardware assumptions in
 [B6](docs/B6_IMPLEMENTATION.md); power-loss guarantees were not tested by cutting power.
 A successful CI alone is not a production-readiness claim.

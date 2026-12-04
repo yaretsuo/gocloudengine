@@ -20,6 +20,7 @@ import (
 )
 
 type fakeRepo struct {
+	Repository
 	files     map[uuid.UUID]File
 	folders   map[uuid.UUID]Folder
 	quotas    map[uuid.UUID]int64
@@ -65,6 +66,16 @@ func (r *fakeRepo) folderNameTaken(ownerID uuid.UUID, parentID *uuid.UUID, name 
 }
 
 func (r *fakeRepo) WithTx(database.Querier) Repository { return r }
+
+func (r *fakeRepo) FileNameTaken(_ context.Context, owner uuid.UUID, folder *uuid.UUID, name string, except uuid.UUID) (bool, error) {
+	for _, file := range r.files {
+		if file.OwnerID == owner && file.ID != except && file.DeletedAt == nil &&
+			nullUUID(file.FolderID) == nullUUID(folder) && file.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func (r *fakeRepo) CreateFile(_ context.Context, f File) (File, error) {
 	if r.createErr != nil {

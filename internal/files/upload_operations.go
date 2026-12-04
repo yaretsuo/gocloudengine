@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"mime"
 	"time"
 
@@ -38,6 +39,7 @@ type UploadIntent struct {
 	FolderID     *uuid.UUID
 	TTL          time.Duration
 	ReserveBytes int64 // Requested upper bound, never Content-Length.
+	Session      *UploadSessionIntent
 }
 
 type UploadOperation struct {
@@ -66,6 +68,19 @@ type UploadOperations struct {
 	capacity int64
 	rechecks []time.Duration
 	maxFiles int64
+	disk     *uploadDiskLimits
+}
+
+type uploadDiskLimits struct {
+	limits resource.Limits
+	probe  resource.Probe
+}
+
+// WithDiskLimits shares durable admission across multipart and resumable uploads.
+func (r *UploadOperations) WithDiskLimits(limits resource.Limits, probe resource.Probe) *UploadOperations {
+	clone := *r
+	clone.disk = &uploadDiskLimits{limits: limits, probe: probe}
+	return &clone
 }
 
 func (r *UploadOperations) WithFileLimit(n int64) *UploadOperations {
@@ -184,14 +199,15 @@ func (r *UploadOperations) withTx(ctx context.Context, ownerID, operationID uuid
 // UploadOperationTx is bound to a single transaction, owner and operation ID.
 // Callers cannot switch operations or supply identity again during finalization.
 type UploadOperationTx struct {
-	tx       *sql.Tx
-	ctx      context.Context
-	ownerID  uuid.UUID
-	id       uuid.UUID
-	quota    int64
-	err      error
-	reserved *int64
-	maxFiles int64
+	tx           *sql.Tx
+	ctx          context.Context
+	ownerID      uuid.UUID
+	id           uuid.UUID
+	quota        int64
+	err          error
+	reserved     *int64
+	diskReserved *int64
+	maxFiles     int64
 }
 
 func (t *UploadOperationTx) remember(err *error) {
@@ -227,10 +243,19 @@ func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err err
 		return op, apperr.Conflict("upload file ID or storage key is already in use")
 	}
 	// Timestamp is sampled once, after the owner lock. No Go/DB clock mixing.
+	var requestID, size, chunk, idle, prefix any
+	if in.Session != nil {
+		requestID, size, chunk, idle = in.Session.RequestID, in.Session.Size, in.Session.ChunkBytes, in.Session.IdleTimeout.Microseconds()
+		prefix = make([]byte, 32)
+	}
 	_, err = t.tx.ExecContext(t.ctx, `WITH admission AS MATERIALIZED (SELECT clock_timestamp() AS ts)
-		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at,reserved_bytes)
-		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond',$8 FROM admission`,
-		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds(), t.reserved)
+		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at,reserved_bytes,
+		    disk_reserved_bytes,session_request_id,declared_size,chunk_bytes,idle_timeout_us,idle_until,prefix_sha256)
+		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond',$8,
+		    $9,$10,$11,$12,$13,CASE WHEN $13::bigint IS NOT NULL THEN ts + LEAST($7::bigint,$13::bigint) * interval '1 microsecond' END,$14
+		FROM admission`,
+		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds(), t.reserved,
+		t.diskReserved, requestID, size, chunk, idle, prefix)
 	if err != nil {
 		return op, fmt.Errorf("create upload operation: %w", err)
 	}
@@ -257,7 +282,7 @@ func (t *UploadOperationTx) Lock() (op UploadOperation, err error) {
 	}
 	// Separate statement after BOTH locks: now() and a timestamp sampled in
 	// the locking statement could predate a long lock wait.
-	err = t.tx.QueryRowContext(t.ctx, `SELECT expires_at <= clock_timestamp() FROM upload_operations WHERE id=$1`, t.id).Scan(&op.Expired)
+	err = t.tx.QueryRowContext(t.ctx, `SELECT LEAST(expires_at,idle_until) <= clock_timestamp() FROM upload_operations WHERE id=$1`, t.id).Scan(&op.Expired)
 	return op, err
 }
 
@@ -288,7 +313,10 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 	if err != nil {
 		return f, err
 	}
-	if content.Size > t.quota-used {
+	if content.Size > math.MaxInt64-used {
+		return f, apperr.QuotaExceeded("account usage would exceed the supported byte count")
+	}
+	if t.quota != resource.UnlimitedQuota && content.Size > t.quota-used {
 		return f, apperr.QuotaExceeded("storage quota exceeded")
 	}
 	if op.ReservedBytes != nil && content.Size > *op.ReservedBytes {
@@ -312,16 +340,23 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 			return f, apperr.NotFound("folder not found")
 		}
 	}
+	// Keep the journal intent immutable. T2 resolves the visible name alongside
+	// the file row, so retry and unknown COMMIT recovery still use the same ID.
+	name, err := repo.availableFileName(t.ctx, t.ownerID, op.FolderID, op.Name)
+	if err != nil {
+		return f, err
+	}
 	f, err = scanFile(t.tx.QueryRowContext(t.ctx, `INSERT INTO files
 		(id, owner_id, folder_id, name, size, mime, sha256, storage_key, upload_operation_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+fileColumns,
-		op.FileID, t.ownerID, nullUUID(op.FolderID), op.Name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
+		op.FileID, t.ownerID, nullUUID(op.FolderID), name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
 	if err != nil {
 		return File{}, err
 	}
 	result, err := t.tx.ExecContext(t.ctx, `UPDATE upload_operations SET state='committed',
-		size=$3, mime=$4, sha256=$5, reserved_bytes=0, updated_at=clock_timestamp(), completed_at=clock_timestamp()
-		WHERE id=$1 AND owner_id=$2 AND state='pending' AND expires_at > clock_timestamp()`,
+		size=$3, mime=$4, sha256=$5, reserved_bytes=0, disk_reserved_bytes=NULL, finalize_error=NULL,
+		updated_at=clock_timestamp(), completed_at=clock_timestamp()
+		WHERE id=$1 AND owner_id=$2 AND state='pending' AND LEAST(expires_at,idle_until) > clock_timestamp()`,
 		t.id, t.ownerID, content.Size, content.MIME, content.SHA256)
 	if err != nil {
 		return File{}, fmt.Errorf("commit upload state: %w", err)
@@ -359,7 +394,7 @@ func (t *UploadOperationTx) Abort(code string, expiredOnly bool) (op UploadOpera
 	}
 	result, err := t.tx.ExecContext(t.ctx, `UPDATE upload_operations SET state='aborted', failure_code=$3,
 		reserved_bytes=0, updated_at=clock_timestamp(), completed_at=clock_timestamp(), cleanup_next_at=clock_timestamp()
-		WHERE id=$1 AND owner_id=$2 AND state='pending' AND (NOT $4::boolean OR expires_at <= clock_timestamp())`,
+		WHERE id=$1 AND owner_id=$2 AND state='pending' AND (NOT $4::boolean OR LEAST(expires_at,idle_until) <= clock_timestamp())`,
 		t.id, t.ownerID, code, expiredOnly)
 	if err != nil {
 		return op, fmt.Errorf("abort upload operation: %w", err)

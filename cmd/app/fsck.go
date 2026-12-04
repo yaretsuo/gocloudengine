@@ -62,18 +62,31 @@ func runFsck(args []string) error {
 	defer blobs.Close()
 
 	inspector := maintenance.NewInspector(maintenance.NewPostgresStore(db), blobs, newLogger(cfg))
-	report, runErr := inspector.Run(ctx, maintenance.FsckOptions{
+	options := maintenance.FsckOptions{
 		DeleteOrphans: *deleteOrphans,
 		Grace:         *grace,
 		BatchSize:     *batch, SampleLimit: *samples, MetadataOnly: *metadataOnly,
 		Progress: func(p maintenance.FsckProgress) {
 			fmt.Fprintf(os.Stderr, "fsck phase=%s files=%d objects=%d problems=%d\n", p.Phase, p.Files, p.Objects, p.Problems)
 		},
-	})
+	}
+	report, runErr := inspector.Run(ctx, options)
 
 	printFsckReport(os.Stdout, report)
 	if runErr != nil {
 		return runErr
+	}
+	stages, err := maintenance.CheckUploadStages(ctx, db, blobs, options)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("upload staging checked=%d busy_or_changed=%d problems=%d\n", stages.Checked, stages.Busy, stages.Problems)
+	for _, id := range stages.ProblemIDs {
+		fmt.Printf("  invalid upload staging operation_id=%s\n", id)
+	}
+	if stages.Problems > 0 {
+		return fmt.Errorf("fsck found %d invalid upload prefixes, %d missing and %d corrupt files",
+			stages.Problems, report.MissingCount, report.CorruptCount)
 	}
 	if report.Problems() > 0 {
 		return fmt.Errorf("fsck found %d missing and %d corrupt files",

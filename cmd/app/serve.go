@@ -49,7 +49,7 @@ func runServe(args []string) error {
 }
 
 // A supplied listener lets integration tests exercise the production composition
-// without a port-reservation race. Production passes nil and binds cfg.Addr.
+// without a port-reservation race. Production passes nil and binds the configured listener.
 func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
 	log := newLogger(cfg)
 	slog.SetDefault(log)
@@ -60,6 +60,10 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 	defer db.Close()
+	if cfg.DBMaxOpen > 0 {
+		db.SetMaxOpenConns(cfg.DBMaxOpen)
+		db.SetMaxIdleConns(cfg.DBMaxIdle)
+	}
 	if cfg.Production {
 		checkCtx, stopCheck := context.WithTimeout(ctx, 5*time.Second)
 		err = database.CheckRuntimeRole(checkCtx, db)
@@ -67,6 +71,12 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if err != nil {
 			return err
 		}
+	}
+	schemaCtx, stopSchema := context.WithTimeout(ctx, 5*time.Second)
+	err = upload.CheckReady(schemaCtx, db)
+	stopSchema()
+	if err != nil {
+		return err
 	}
 
 	store, err := storage.NewLocal(cfg.StorageRoot)
@@ -80,7 +90,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	if limits.Uploads == 0 {
 		limits = resource.Defaults()
 	}
-	budget, err := resource.NewUploadBudget(limits, cfg.MaxUploadBytes, store.Capacity)
+	budget, err := resource.NewUploadBudget(limits, 0, store.Capacity)
 	if err != nil {
 		return err
 	}
@@ -90,19 +100,17 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 
 	var pipeline *upload.Pipeline
+	var sessions *upload.Sessions
 	var reconciler *maintenance.UploadReconciler
 	if cfg.UploadEnabled {
-		checkCtx, stopCheck := context.WithTimeout(ctx, cfg.UploadReconcile.SQLTimeout)
-		err = upload.CheckReady(checkCtx, db)
-		stopCheck()
-		if err != nil {
-			return err
+		if err := store.CheckUploadFilesystem(); err != nil {
+			return fmt.Errorf("upload storage readiness: %w", err)
 		}
 		journal, e := files.NewCapacityBoundUploadOperations(db, cfg.UploadJournalMaxBytes)
 		if e != nil {
 			return e
 		}
-		journal = journal.WithFileLimit(limits.Files)
+		journal = journal.WithFileLimit(limits.Files).WithDiskLimits(limits, store.Capacity)
 		if len(cfg.UploadRechecks) > 0 {
 			journal, e = journal.WithRecheckSchedule(cfg.UploadRechecks)
 			if e != nil {
@@ -114,6 +122,15 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 			return err
 		}
 		pipeline = pipeline.WithResources(budget)
+		sessionPolicy := cfg.UploadSessions
+		if sessionPolicy.ChunkBytes == 0 {
+			sessionPolicy = upload.DefaultSessionPolicy()
+		}
+		sessions, err = upload.NewSessions(journal, store, budget, cfg.UploadPolicy, sessionPolicy, cfg.MaxUploadBytes, log)
+		if err != nil {
+			return err
+		}
+		defer sessions.Close()
 		reconciler, err = maintenance.NewUploadReconciler(db, journal, store, cfg.UploadReconcile, log)
 		if err != nil {
 			return err
@@ -127,10 +144,16 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 
 	userSvc := users.NewService(userStore, cfg.DefaultQuota)
 	authSvc := auth.NewService(userStore, tokenStore, tx, issuer, cfg.RefreshTokenTTL).WithPasswordPool(passwordPool)
+	if cfg.ArgonHeapReclaim {
+		authSvc = authSvc.WithPasswordHeapReclaim()
+	}
 	if cfg.RefreshFamilyMaxAge > 0 {
 		authSvc = authSvc.WithFamilyLifetime(cfg.RefreshFamilyMaxAge)
 	}
-	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, cfg.MaxUploadBytes, log)
+	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
+	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
+	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
+		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
 	if pipeline != nil {
 		fileSvc, err = fileSvc.WithUploader(pipeline)
 		if err != nil {
@@ -138,7 +161,6 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		}
 	}
 	shareSvc := shares.NewService(shares.NewPostgresRepository(db).WithCountLimit(limits.Shares), fileSvc, cfg.PublicURL)
-	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
 	var metrics *diagnostics.Metrics
 	if cfg.MetricsEnabled {
 		metrics = diagnostics.New(db, cfg.StorageRoot)
@@ -151,9 +173,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 			for name, n := range resource.Metrics() {
 				values[name] = n
 			}
-			active, bytes := budget.Snapshot()
+			active, _ := budget.Snapshot()
 			values["resource_uploads_active"] = float64(active)
-			values["resource_staging_reserved_bytes"] = float64(bytes)
 			a, q := passwordPool.Snapshot()
 			values["resource_argon_active"] = float64(a)
 			values["resource_argon_waiting"] = float64(q)
@@ -167,6 +188,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 				values["upload_journal_budget_bytes"] = float64(cfg.UploadJournalMaxBytes)
 				values["upload_journal_pending"] = float64(r.Journal.Pending)
 				values["resource_quota_reserved_bytes"] = float64(r.Journal.ReservedBytes)
+				values["resource_staging_reserved_bytes"] = float64(r.Journal.DiskReservedBytes)
 				values["upload_cleanup_due"] = float64(r.Journal.CleanupDue)
 				values["upload_cleanup_lag_seconds"] = r.Journal.CleanupLag.Seconds()
 				values["upload_pending_lag_seconds"] = r.Journal.PendingLag.Seconds()
@@ -190,7 +212,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		Issuer:            issuer,
 		AuthHandler:       auth.NewHandler(authSvc),
 		UserHandler:       users.NewHandler(userSvc),
-		FilesHandler:      files.NewHandler(fileSvc, cfg.MaxUploadBytes),
+		FilesHandler:      files.NewHandler(fileSvc, multipartLimit),
 		SharesHandler:     shares.NewHandler(shareSvc),
 		WebHandler:        web.NewHandler(),
 		TrustProxy:        cfg.TrustProxy,
@@ -199,9 +221,19 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		RequireTLSIngress: cfg.Production,
 		Metrics:           metrics,
 		UploadReady:       uploadReady,
+		UploadSessions:    sessions,
 	})
 
-	if listener == nil {
+	var connContext func(context.Context, net.Conn) context.Context
+	if listener == nil && cfg.UnixSocket != "" {
+		unixListener, dir, e := listenUnixIngress(cfg.UnixSocket)
+		if e != nil {
+			return fmt.Errorf("unix ingress: %w", e)
+		}
+		defer func() { _ = dir.Close() }()
+		listener = unixListener
+		connContext = unixProxyContext(cfg.ProxyUID)
+	} else if listener == nil {
 		listener, err = net.Listen("tcp", cfg.Addr)
 	}
 	if err != nil {
@@ -231,10 +263,11 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	stopAdmission := func() {
 		if pipeline != nil {
 			pipeline.StopAdmission()
+			sessions.StopAdmission()
 		}
 	}
 	log.Info("server listening", "addr", listener.Addr().String(), "upload_protocol_enabled", cfg.UploadEnabled)
-	return serveManaged(ctx, listener, router, jobs, stopAdmission, cfg.ShutdownTimeout, log)
+	return serveManaged(ctx, listener, router, connContext, jobs, stopAdmission, cfg.ShutdownTimeout, log)
 }
 
 func newLogger(cfg config.Config) *slog.Logger {

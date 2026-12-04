@@ -19,6 +19,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
+	"github.com/yaretsuo/gocloudengine/internal/upload"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 	"github.com/yaretsuo/gocloudengine/internal/web"
 )
@@ -41,6 +42,7 @@ type Deps struct {
 	RequireTLSIngress bool
 	Metrics           *diagnostics.Metrics
 	UploadReady       func(context.Context) error
+	UploadSessions    *upload.Sessions
 }
 
 func NewRouter(d Deps) http.Handler {
@@ -58,6 +60,9 @@ func NewRouter(d Deps) http.Handler {
 	if d.Metrics != nil {
 		r.Use(d.Metrics.Middleware)
 	}
+	if d.UploadSessions != nil {
+		r.Use(d.UploadSessions.GuardBodyAdmission)
+	}
 	if d.RequireTLSIngress {
 		r.Use(httpx.RequireTLSIngress)
 	}
@@ -73,17 +78,21 @@ func NewRouter(d Deps) http.Handler {
 		r.Get("/metrics", d.Metrics.ServeHTTP)
 	}
 
-	// Server-rendered web UI. The main page itself is public; the client checks
-	// the token in localStorage and redirects to /login when absent. All data
-	// API calls under /api/v1 remain behind RequireAuth.
-	r.Get("/", d.WebHandler.Index)
+	// The public web shell loads its same-origin session and redirects to
+	// /login when absent. Data routes require bearer authentication.
+	// Enumerate shell routes so API and capability errors retain their contracts.
+	const objectID = "{id:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}}"
+	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares"} {
+		r.Get(path, d.WebHandler.Index)
+	}
 	r.Get("/login", d.WebHandler.Login)
 	r.Get("/settings/2fa", d.WebHandler.Setup)
 	r.Mount("/static", http.FileServer(http.FS(web.StaticFS)))
 
 	// Public share links: the opaque token is the capability, no auth header.
-	r.Get("/s/{token}", d.SharesHandler.PublicDownload)
-	r.Head("/s/{token}", d.SharesHandler.PublicDownload)
+	publicDownload := d.SharesHandler.PublicDownload(d.WebHandler.ShareUnavailable, d.WebHandler.ShareDownload)
+	r.Get("/s/{token}", publicDownload)
+	r.Head("/s/{token}", publicDownload)
 	native := downloads.NewHandler(d.Issuer, d.FilesHandler)
 	r.Get("/dl/{id}/{ticket}", native.Redeem)
 	r.Head("/dl/{id}/{ticket}", native.Redeem)
@@ -111,6 +120,22 @@ func NewRouter(d Deps) http.Handler {
 
 			r.Post("/files", d.FilesHandler.Upload)
 			r.Get("/files", d.FilesHandler.List)
+			r.Get("/files/upload-limits", d.FilesHandler.UploadLimits)
+			if d.UploadSessions != nil {
+				r.Route("/upload-sessions", d.UploadSessions.Routes)
+			} else {
+				disabled := func(w http.ResponseWriter, r *http.Request) {
+					httpx.WriteError(w, r, files.UploadUnavailable())
+				}
+				r.Get("/upload-sessions", disabled)
+				r.Post("/upload-sessions", disabled)
+			}
+			r.Get("/search", d.FilesHandler.Search)
+			r.Get("/trash", d.FilesHandler.Trash)
+			r.Get("/trash/purge-status", d.FilesHandler.TrashPurgeStatus)
+			r.Post("/trash/purge", d.FilesHandler.PurgeTrash)
+			r.Post("/trash/empty", d.FilesHandler.EmptyTrash)
+			r.Post("/trash/{kind}/{id}/restore", d.FilesHandler.Restore)
 			r.Get("/files/{id}", d.FilesHandler.Get)
 			r.Get("/files/{id}/content", d.FilesHandler.Download)
 			r.Head("/files/{id}/content", d.FilesHandler.Download)
@@ -119,11 +144,13 @@ func NewRouter(d Deps) http.Handler {
 			r.Delete("/files/{id}", d.FilesHandler.Delete)
 
 			r.Post("/files/{id}/shares", d.SharesHandler.Create)
+			r.Get("/shares", d.SharesHandler.List)
 			r.Delete("/shares/{id}", d.SharesHandler.Revoke)
 
 			r.Post("/folders", d.FilesHandler.CreateFolder)
 			r.Get("/folders", d.FilesHandler.ListFolders)
 			r.Get("/folders/{id}", d.FilesHandler.GetFolder)
+			r.Get("/folders/{id}/path", d.FilesHandler.FolderPath)
 			r.Patch("/folders/{id}", d.FilesHandler.UpdateFolder)
 			r.Delete("/folders/{id}", d.FilesHandler.DeleteFolder)
 		})

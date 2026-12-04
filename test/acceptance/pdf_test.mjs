@@ -111,9 +111,9 @@ test("app keeps the task after load, uses HiDPI transform, navigates/zooms and d
 	}
 	assert.equal(fake.draws[0].canvas, canvas);
 	assert.deepEqual(Array.from(fake.draws[0].transform), [1.5, 0, 0, 1.5, 0, 0]);
-	assert.match(elements.get("pdf-page-info").textContent, /1 из 2/);
+	assert.match(elements.get("pdf-page-info").textContent, /Page 1 of 2/);
 	await context.goToPDFPage(1);
-	assert.match(elements.get("pdf-page-info").textContent, /2 из 2/);
+	assert.match(elements.get("pdf-page-info").textContent, /Page 2 of 2/);
 	const width = canvas.width;
 	await context.changePDFZoom(1.2);
 	assert.ok(canvas.width > width);

@@ -17,6 +17,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
 KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
+ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
  coalesce(upload_operation_id::text,'') AS upload_operation_id,name,mime,folder_id,created_at,deleted_at
  FROM files ORDER BY id) TO STDOUT WITH CSV HEADER"""
@@ -37,9 +38,31 @@ def safe_name(name):
     return str(path)
 
 
-def storage_hashes(path):
+def staging_digest(stream, confirmed, chunk):
+    whole = hashlib.sha256()
+    prefix = bytes(32)
+    while confirmed:
+        part = hashlib.sha256()
+        left = min(chunk, confirmed)
+        confirmed -= left
+        while left:
+            data = stream.read(min(left, 1 << 20))
+            if not data:
+                raise ValueError("truncated confirmed upload prefix")
+            part.update(data)
+            whole.update(data)
+            left -= len(data)
+        prefix = hashlib.sha256(prefix + part.digest()).digest()
+    for data in iter(lambda: stream.read(1 << 20), b""):
+        whole.update(data)
+    return whole.hexdigest(), prefix.hex()
+
+
+def storage_hashes(path=None, *, source=None, prefixes=None):
     result = {}
-    with tarfile.open(path, "r|*") as archive:
+    checked = {}
+    prefixes = prefixes or {}
+    with tarfile.open(path, "r|*", fileobj=source) as archive:
         for member in archive:
             name = safe_name(member.name)
             if member.isdir():
@@ -48,34 +71,74 @@ def storage_hashes(path):
                 raise ValueError("duplicate archive file")
             if member.isfile():
                 with archive.extractfile(member) as source:
-                    result[name] = (member.size, digest(source))
+                    if name in prefixes:
+                        confirmed, chunk, _ = prefixes[name]
+                        full, checked[name] = staging_digest(source, confirmed, chunk)
+                        result[name] = (member.size, full)
+                    else:
+                        result[name] = (member.size, digest(source))
             elif member.islnk() and safe_name(member.linkname) in result:
-                result[name] = result[safe_name(member.linkname)]
+                target = safe_name(member.linkname)
+                result[name] = result[target]
+                if name in prefixes and prefixes[name] == prefixes.get(target):
+                    checked[name] = checked[target]
             else:
                 raise ValueError("unsupported archive entry (symlink/device/unknown hard link)")
+    for name in prefixes.keys() & result.keys():
+        if checked.get(name) != prefixes[name][2]:
+            raise ValueError("invalid confirmed upload prefix: " + name)
     return result
 
 
 def rows(path):
     with path.open(newline="") as source:
-        return list(csv.DictReader(source))
+        yield from csv.DictReader(source)
+
+
+def staged_sessions(path, version):
+    stages, prefixes = [], {}
+    for op in rows(path):
+        if ("session_request_id" in op) != (version == 15):
+            raise ValueError("upload journal schema differs from backup manifest")
+        if op["state"] != "pending" or not op.get("session_request_id"):
+            continue
+        confirmed = int(op["confirmed_bytes"])
+        if not confirmed:
+            continue  # Crash can leave no file or an unconfirmed first part.
+        operation, key = op["id"], op["storage_key"]
+        size, chunk = int(op["declared_size"]), int(op["chunk_bytes"])
+        prefix = op["prefix_sha256"].removeprefix("\\x")
+        if not ID.fullmatch(operation) or not KEY.fullmatch(key) or not 0 < confirmed <= size:
+            raise ValueError("invalid pending upload identity or size")
+        if not 1 << 20 <= chunk <= 64 << 20 or not re.fullmatch(r"[0-9a-f]{64}", prefix):
+            raise ValueError("invalid pending upload prefix metadata")
+        stage = f"objects/.tmp/uploads/{operation}/{key.replace('/', '_')}/{operation}"
+        published = f"objects/{key}" if confirmed == size else None
+        stages.append((stage, published, confirmed, confirmed + min(chunk, size - confirmed)))
+        prefixes[stage] = (confirmed, chunk, prefix)
+        if published:
+            prefixes[published] = prefixes[stage]
+    return stages, prefixes
 
 
 def verify(path):
     manifest = json.loads((path / "manifest.json").read_text())
-    if manifest.get("format") != 1 or set(manifest["sha256"]) != set(ARTIFACTS):
+    version = manifest.get("schema_version")
+    if (manifest.get("format"), version) not in ((1, None), (2, 15)) or set(manifest["sha256"]) != set(ARTIFACTS):
         raise ValueError("unsupported/incomplete backup manifest")
     for name in ARTIFACTS:
         with (path / name).open("rb") as source:
             if digest(source) != manifest["sha256"][name]:
                 raise ValueError("artifact SHA-256 mismatch: " + name)
-    blobs = storage_hashes(path / "storage.tar")
-    files, journal = rows(path / "files.csv"), rows(path / "journal.csv")
-    operations = {row["id"]: row for row in journal}
-    if len(operations) != len(journal):
-        raise ValueError("duplicate upload operation")
+    stages, prefixes = staged_sessions(path / "journal.csv", version)
+    blobs = storage_hashes(path / "storage.tar", prefixes=prefixes)
+    for stage, published, confirmed, maximum in stages:
+        present = blobs.get(stage) or blobs.get(published)
+        if not present or not confirmed <= present[0] <= maximum:
+            raise ValueError("missing or invalid upload staging length: " + stage)
     keys = set()
-    for row in files:
+    references = {}
+    for row in rows(path / "files.csv"):
         key = row["storage_key"]
         if not KEY.fullmatch(key) or key in keys:
             raise ValueError("invalid or duplicate storage key")
@@ -83,32 +146,44 @@ def verify(path):
         expected = (int(row["size"]), row["sha256"].lower())
         if blobs.get("objects/" + key) != expected:
             raise ValueError("missing/corrupt blob for file " + row["id"])
-        if row["upload_operation_id"]:
-            op = operations.get(row["upload_operation_id"])
-            if not op or op["state"] != "committed" or any(
-                op[field] != row[other] for field, other in (
-                    ("file_id", "id"), ("owner_id", "owner_id"), ("storage_key", "storage_key"), ("size", "size"))
-            ) or op["sha256"].removeprefix("\\x").lower() != row["sha256"].lower():
+        operation = row["upload_operation_id"]
+        if operation:
+            if operation in references:
                 raise ValueError("file/upload journal invariant violation")
-    referenced = {row["storage_key"] for row in files}
-    for op in journal:
+            references[operation] = (row["id"], row["owner_id"], key, row["size"], expected[1])
+    operations = set()
+    for op in rows(path / "journal.csv"):
+        operation = op["id"]
+        if operation in operations:
+            raise ValueError("duplicate upload operation")
+        operations.add(operation)
         if op["state"] not in ("pending", "committed", "aborted"):
             raise ValueError("invalid upload state")
-        if op["state"] != "committed" and op["storage_key"] in referenced:
+        expected = references.pop(operation, None)
+        if expected is not None:
+            identity = (op["file_id"], op["owner_id"], op["storage_key"], op["size"], op["sha256"].removeprefix("\\x").lower())
+            if op["state"] != "committed" or identity != expected:
+                raise ValueError("file/upload journal invariant violation")
+        if op["state"] != "committed" and op["storage_key"] in keys:
             raise ValueError("noncommitted upload referenced by files")
+    if references:
+        raise ValueError("file/upload journal invariant violation")
     return blobs
 
 
 class Deployment:
-    def __init__(self, env_file):
-        self.command = ["docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / "docker-compose.prod.yml")]
+    def __init__(self, env_file, profile="production"):
+        filename = {"production": "docker-compose.prod.yml", "lightweight": "docker-compose.lightweight.yml"}[profile]
+        self.command = ["docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / filename)]
         config = json.loads(self.compose("config", "--format", "json", capture=True))
         self.project = config["name"]
         self.admin_user = config["services"]["db"]["environment"]["POSTGRES_USER"]
         self.image = config["services"]["app"]["image"]
+        self.stop_services = ("proxy", "app") if "proxy" in config["services"] else ("app",)
 
     def compose(self, *args, capture=False, source=None, out=None):
-        return subprocess.run(self.command + list(args), check=True, stdin=source,
+        return subprocess.run(self.command + list(args), check=True,
+                              stdin=subprocess.DEVNULL if source is None else source,
                               stdout=subprocess.PIPE if capture else out).stdout
 
     def admin(self, *args, capture=False, source=None, out=None):
@@ -139,14 +214,29 @@ class Deployment:
         return self.compose("run", "--rm", "--no-deps", "-T", "storage-tool", "-ec", command,
                             source=source, out=out, capture=capture)
 
+    def restored_storage_hashes(self):
+        args = self.command + ["run", "--rm", "--no-deps", "-T", "storage-tool", "-ec", "tar -C /data -cf - ."]
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as process:
+            try:
+                hashes = storage_hashes(source=process.stdout)
+                while process.stdout.read(1 << 20):
+                    pass  # Drain trailing tar padding and check the producer's exit status.
+            finally:
+                process.stdout.close()
+            status = process.wait()
+            if status:
+                raise subprocess.CalledProcessError(status, args)
+        return hashes
+
 
 def backup(deployment, path):
     # mkdir(exist_ok=False) prevents overwriting a known-good backup.
     path.mkdir(mode=0o700, parents=False)
-    deployment.compose("stop", "proxy", "app")
+    deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
-    if deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip() != b"12:false":
-        raise ValueError("backup requires clean schema 12, including the upload journal and reservations")
+    schema = deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip()
+    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false"):
+        raise ValueError("backup requires a clean schema between 12 and 15")
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
     with (path / "storage.tar").open("wb") as out:
@@ -161,6 +251,8 @@ def backup(deployment, path):
             checksums[name] = digest(source)
     manifest = {"format": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                 "image": deployment.image, "sha256": checksums}
+    if schema == b"15:false":
+        manifest.update(format=2, schema_version=15)
     (path / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     verify(path)
 
@@ -187,22 +279,17 @@ def restore(deployment, path):
     for filename, query in (("files.csv", FILES_SQL), ("journal.csv", JOURNAL_SQL)):
         if deployment.sql(query) != (path / filename).read_bytes():
             raise ValueError("restored metadata differs: " + filename)
-    # Re-read the actual restored bytes, including staging, rather than trusting
-    # that extracting a valid archive implies a successful volume restore.
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="gce-restore-") as temp:
-        archive = Path(temp) / "restored.tar"
-        with archive.open("wb") as out:
-            deployment.storage("tar -C /data -cf - .", out=out)
-        if storage_hashes(archive) != expected:
-            raise ValueError("restored storage SHA-256/size differs")
+    # Hash a fresh tar stream from the restored volume, including staging.
+    if deployment.restored_storage_hashes() != expected:
+        raise ValueError("restored storage SHA-256/size differs")
     deployment.compose("run", "--rm", "--no-deps", "app", "fsck")
     deployment.assert_quiescent()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env.prod")
+    parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--profile", choices=("production", "lightweight"), default="production")
     parser.add_argument("command", choices=("backup", "verify", "restore"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -210,9 +297,10 @@ def main():
     if args.command == "verify":
         verify(args.directory)
     else:
-        deployment = Deployment(args.env_file)
+        default_env = ".env.lightweight" if args.profile == "lightweight" else ".env.prod"
+        deployment = Deployment(args.env_file or ROOT / default_env, args.profile)
         (backup if args.command == "backup" else restore)(deployment, args.directory)
-    print("Verified. Writers remain offline; start app/proxy only after the recovery checklist.")
+    print("Verified. Start writers after completing the recovery checklist.")
 
 
 if __name__ == "__main__":

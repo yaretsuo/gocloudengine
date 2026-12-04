@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
 const (
@@ -38,8 +39,11 @@ func (s *Service) Create(ctx context.Context, email, password string, quotaBytes
 	if quotaBytes == 0 {
 		quotaBytes = s.defaultQuota
 	}
-	if quotaBytes < 0 {
-		return User{}, apperr.Validation("quota must be positive")
+	if quotaBytes == 0 {
+		quotaBytes = resource.UnlimitedQuota
+	}
+	if quotaBytes < resource.UnlimitedQuota {
+		return User{}, apperr.Validation("invalid storage quota")
 	}
 
 	hash, err := HashPassword(password)
@@ -77,4 +81,20 @@ func ValidatePassword(password string) error {
 		return apperr.Validation("password is too long")
 	}
 	return nil
+}
+
+// ResetPassword hashes a replacement password for the operator CLI.
+func (s *Service) ResetPassword(ctx context.Context, email, password string) error {
+	email, err := NormalizeEmail(email)
+	if err != nil {
+		return err
+	}
+	if err := ValidatePassword(password); err != nil {
+		return err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	return s.store.ResetPassword(ctx, email, hash)
 }

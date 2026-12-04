@@ -1,5 +1,7 @@
 # B4 — Session & TOTP Security (A09 + A10)
 
+В Beta 7 Final данные web-сессии перенесены в IndexedDB. Web Locks и эпоха аккаунта сохранены. Описание localStorage ниже относится к реализации B4 до миграции. [Изменения Beta 7 Final](BETA7_LARGE_FILES.md#transfers)
+
 Дата проверки: 2026-11-07. База изменений: B3 `95da8c5`. Commit не создавался.
 
 ## Подтверждённые исходные дефекты

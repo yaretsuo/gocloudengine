@@ -21,6 +21,11 @@ test-critical:
 test-browser:
 	$(PYTHON) test/acceptance/b5_browser.py
 	$(PYTHON) test/acceptance/b7_e2e.py
+	$(PYTHON) test/acceptance/beta4_browser.py
+	$(PYTHON) test/acceptance/beta5_browser.py
+	$(PYTHON) test/acceptance/beta5_navigation.py
+	$(PYTHON) test/acceptance/beta5_directory.py
+	$(PYTHON) test/acceptance/beta7_browser.py
 lint:
 	$(PYTHON) scripts/ci/lint.py
 vet:

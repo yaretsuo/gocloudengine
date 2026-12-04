@@ -27,7 +27,7 @@ func TestManagedShutdownInterruptsAndJoinsHandlersAndJobs(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- serveManaged(ctx, listener, handler, []func(context.Context){job}, func() {}, 30*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		done <- serveManaged(ctx, listener, handler, nil, []func(context.Context){job}, func() {}, 30*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 	clientDone := make(chan struct{})
 	go func() {

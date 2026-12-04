@@ -16,6 +16,7 @@ import (
 const (
 	defaultBatch = 100
 	runTimeout   = 10 * time.Minute
+	wakeDelay    = 2 * time.Second
 )
 
 // Stats reports what one pass removed.
@@ -50,6 +51,7 @@ type Service struct {
 	tokens                                                     TokenCleaner
 	retention                                                  time.Duration
 	batch                                                      int
+	wake                                                       chan struct{}
 	now                                                        func() time.Time
 	log                                                        *slog.Logger
 	lastAttempt                                                atomic.Int64
@@ -82,29 +84,68 @@ func New(store Store, tx database.Transactor, blobs storage.Storage, tokens Toke
 		tokens:     tokens,
 		retention:  retention,
 		batch:      defaultBatch,
+		wake:       make(chan struct{}, 1),
 		fileBudget: 1000, folderBudget: 1000,
 		now: time.Now,
 		log: log,
 	}
 }
 
-// Run performs an immediate pass and then one pass per interval until ctx is
-// cancelled. Failures are logged, never fatal: the next tick retries.
+// Wake coalesces requests after their purge fences have committed.
+func (s *Service) Wake() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run handles retention and explicit purge requests with the same bounded worker.
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
-	s.runOnceLogged(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var next <-chan time.Time
+	schedule := func() {
+		if next == nil {
+			next = time.After(wakeDelay)
+		}
+	}
+	retries := 2
+	run := func(checkQueue bool) {
+		stats := s.runOnceLogged(ctx)
+		if !checkQueue {
+			return
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		pending, err := s.store.EarlyPurgePending(queryCtx, s.now().Add(-s.retention))
+		cancel()
+		if err != nil || !pending {
+			return
+		}
+		if stats.Files+stats.Folders > 0 {
+			schedule()
+		} else if retries > 0 {
+			retries--
+			schedule()
+		}
+	}
+	run(true)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.runOnceLogged(ctx)
+			run(false)
+		case <-s.wake:
+			retries = 2
+			schedule()
+		case <-next:
+			next = nil
+			run(true)
 		}
 	}
 }
 
-func (s *Service) runOnceLogged(ctx context.Context) {
+func (s *Service) runOnceLogged(ctx context.Context) Stats {
 	s.lastAttempt.Store(time.Now().Unix())
 	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
@@ -113,7 +154,7 @@ func (s *Service) runOnceLogged(ctx context.Context) {
 	if err != nil {
 		s.passErrors.Add(1)
 		s.log.Error("janitor pass failed", "error", err, "stats", stats)
-		return
+		return stats
 	}
 	s.lastSuccess.Store(time.Now().Unix())
 	if stats.Any() {
@@ -125,6 +166,7 @@ func (s *Service) runOnceLogged(ctx context.Context) {
 			"temp_files", stats.TempFiles,
 		)
 	}
+	return stats
 }
 
 // RunOnce executes every cleanup step. One failing step does not prevent the
@@ -252,38 +294,8 @@ func (s *Service) purge(ctx context.Context, cutoff time.Time, stats *Stats, fol
 			} else {
 				stats.FileAttempts++
 			}
-			removed := false
 			victimCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-			err := s.tx.WithTx(victimCtx, func(ctx context.Context, q database.Querier) error {
-				store := s.store.WithTx(q)
-				if q != nil {
-					if _, e := q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`); e != nil {
-						return e
-					}
-				}
-				if err := store.LockOwner(ctx, victim.OwnerID); err != nil {
-					return err
-				}
-				if folders {
-					var e error
-					removed, e = store.DeleteEmptyFolder(ctx, victim, *sweep)
-					return e
-				}
-				key, exists, e := store.LockedExpiredFile(ctx, victim, *sweep)
-				if e != nil || !exists {
-					return e
-				}
-				// Metadata stays until durable deletion succeeds. Unknown SQL COMMIT is
-				// safe: an old trash row may remain, and idempotent Delete retries it.
-				if e := s.storage.Delete(ctx, key); e != nil {
-					return e
-				}
-				if e := store.DeleteFile(ctx, victim.ID); e != nil {
-					return e
-				}
-				removed = true
-				return nil
-			})
+			removed, err := s.purgeVictim(victimCtx, victim, *sweep, folders)
 			stop()
 			position := VictimCursor{victim.DeletedAt, victim.ID}
 			*after = &position
@@ -305,4 +317,63 @@ func (s *Service) purge(ctx context.Context, cutoff time.Time, stats *Stats, fol
 	}
 	stats.BudgetExhausted = true
 	return total, errors.Join(failures...)
+}
+
+// Keep the owner-first lock and read-committed victim recheck for each SQL
+// transaction. PostgreSQL releases these locks even after process termination.
+func (s *Service) withLockedOwner(ctx context.Context, victim FileRef, fn func(context.Context, Store) error) error {
+	return s.tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
+		store := s.store.WithTx(q)
+		if q != nil {
+			if _, err := q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`); err != nil {
+				return err
+			}
+		}
+		if err := store.LockOwner(ctx, victim.OwnerID); err != nil {
+			return err
+		}
+		return fn(ctx, store)
+	})
+}
+
+func (s *Service) purgeVictim(ctx context.Context, victim FileRef, cutoff time.Time, folder bool) (bool, error) {
+	if folder {
+		var removed bool
+		err := s.withLockedOwner(ctx, victim, func(ctx context.Context, store Store) error {
+			var err error
+			removed, err = store.DeleteEmptyFolder(ctx, victim, cutoff)
+			return err
+		})
+		return removed, err
+	}
+
+	var claimed bool
+	err := s.withLockedOwner(ctx, victim, func(ctx context.Context, store Store) error {
+		var err error
+		claimed, err = store.ClaimExpiredFile(ctx, victim, cutoff)
+		return err
+	})
+	if err != nil || !claimed {
+		return false, err
+	}
+
+	// A definite SQL commit of the fence precedes filesystem I/O. If unlink
+	// fails or the following SQL transaction aborts, restoration still sees
+	// the fence, and the next janitor can retry the idempotent unlink.
+	var removed bool
+	err = s.withLockedOwner(ctx, victim, func(ctx context.Context, store Store) error {
+		key, exists, err := store.LockedExpiredFile(ctx, victim, cutoff)
+		if err != nil || !exists {
+			return err
+		}
+		if err := s.storage.Delete(ctx, key); err != nil {
+			return err
+		}
+		if err := store.DeleteFile(ctx, victim.ID); err != nil {
+			return err
+		}
+		removed = true
+		return nil
+	})
+	return removed, err
 }

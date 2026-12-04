@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -47,9 +48,18 @@ func probeLocal(path string, printBody bool) error {
 		host = "127.0.0.1"
 	}
 
-	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	transport := &http.Transport{}
+	address := net.JoinHostPort(host, port)
+	if socket := os.Getenv("APP_UNIX_SOCKET"); socket != "" {
+		dialer := &net.Dialer{}
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		}
+		address = "localhost"
+	}
+	client := &http.Client{Timeout: 4 * time.Second, Transport: transport}
 	defer client.CloseIdleConnections()
-	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + path)
+	resp, err := client.Get("http://" + address + path) // #nosec G704 -- the address and socket are local operator configuration.
 	if err != nil {
 		return fmt.Errorf("healthcheck request: %w", err)
 	}

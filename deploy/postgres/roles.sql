@@ -21,7 +21,8 @@ GRANT USAGE ON SCHEMA public TO gce_runtime;
 -- and schema_migrations, to the non-superuser migration owner.
 SELECT format('ALTER TABLE public.%I OWNER TO gce_migration',tablename) FROM pg_tables WHERE schemaname='public' \gexec
 SELECT format('ALTER SEQUENCE public.%I OWNER TO gce_migration',sequencename) FROM pg_sequences WHERE schemaname='public' \gexec
-SELECT format('ALTER FUNCTION %s OWNER TO gce_migration',p.oid::regprocedure) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f' \gexec
+SELECT format('ALTER FUNCTION %s OWNER TO gce_migration',p.oid::regprocedure) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f'
+ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e') \gexec
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, gce_runtime;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, gce_runtime;

@@ -29,7 +29,7 @@ type User struct {
 // Profile is a read model for GET /me.
 type Profile struct {
 	User
-	UsedBytes int64
+	UsedBytes, ReservedBytes int64
 }
 
 var dummyHash = sync.OnceValue(func() string {

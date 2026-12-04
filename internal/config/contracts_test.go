@@ -52,10 +52,14 @@ func TestUploadSizeConfigBoundaries(t *testing.T) {
 		t.Run(strconv.FormatInt(n, 10), func(t *testing.T) {
 			t.Setenv("MAX_UPLOAD_BYTES", strconv.FormatInt(n, 10))
 			cfg, err := Load()
-			if n > 0 && n <= upload.MaxSupportedUploadBytes {
+			if n >= 0 {
 				require.NoError(t, err)
 				require.Equal(t, n, cfg.MaxUploadBytes)
-				require.Equal(t, n, cfg.UploadPolicy.MaxUploadBytes)
+				want := min(n, upload.MaxSupportedUploadBytes)
+				if n == 0 {
+					want = upload.DefaultMultipartBytes
+				}
+				require.Equal(t, want, cfg.UploadPolicy.MaxUploadBytes)
 			} else {
 				require.Error(t, err)
 			}

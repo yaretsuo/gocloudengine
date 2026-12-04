@@ -130,8 +130,10 @@ def command(args, log):
 
 
 def source_fingerprint():
-    names = subprocess.check_output(["git","ls-files","--cached","--others","--exclude-standard","-z","--","*.go"], cwd=ROOT, text=True).split("\0")
-    names += ["go.mod","go.sum","assets/vendor.lock.json","internal/web/static/js/app.js",
+    names = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
+                                     "*.go", "internal/web/static/js", "internal/web/static/css", "internal/web/templates",
+                                     "assets/lucide-sprite.cjs"], cwd=ROOT, text=True).split("\0")
+    names += ["go.mod","go.sum","assets/vendor.lock.json",
               "scripts/ci/tools.lock.json","scripts/ci/scan.py","scripts/ci/docker_guard.py","scripts/ci/vulnerability-policy.json"]
     return {name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sorted(set(names)-{""})}
 

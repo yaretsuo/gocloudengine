@@ -9,7 +9,7 @@ function ui(){
     let value={epoch:"one",access:"private-access",refresh:"private-refresh"};
     const clicks=[],events=new Map(),status={textContent:"",hidden:true,classList:{toggle(){}}};
     const session={read:()=>value,refresh:async()=>{value={...value,access:"new-access"};return value;}};
-    const location={origin:"http://b8.test",pathname:"/"};
+    const location={origin:"http://b8.test",pathname:"/",replace(path){this.pathname=path;}};
     class BrowserRequest extends Request{
         constructor(input,options){super(typeof input==='string'?new URL(input,location.origin):input,options);}
         clone(){throw new Error("eager Request.clone forbidden");}
@@ -54,7 +54,9 @@ test("logout during ticket issuance cannot start a late native download",async()
 test("closing PDF preview destroys only its task, not an independent native download",async()=>{
     const h=ui(),entered=deferred(),reply=deferred();let ticketSignal,destroyed=0,requests=0;
     const get=h.context.document.getElementById;
-    h.context.document.getElementById=id=>id==='preview-modal'?{hidden:false}:get(id);
+    const attributes = new Map();
+    const dialog = { hidden: false, setAttribute(name, value) { attributes.set(name, value); } };
+    h.context.document.getElementById=id=>id==='preview-modal'?dialog:get(id);
     h.context.document.body.classList={remove(){}};
     h.context.previewTask={destroyed:false,destroy(){this.destroyed=true;destroyed++;return Promise.resolve();}};
     vm.runInContext('previewRequest=new AbortController();activeTransfers.add(previewRequest);pdfLoadingTask=previewTask;pdfDoc={};',h.context);
@@ -62,6 +64,8 @@ test("closing PDF preview destroys only its task, not an independent native down
     const pending=h.context.downloadFile({id:fileID,name:'preview.pdf'});
     await entered.promise;
     h.context.closePreview();
+    assert.equal(dialog.inert, true);
+    assert.equal(attributes.get("aria-hidden"), "true");
     assert.equal(destroyed,1);
     assert.equal(ticketSignal.aborted,false);
     reply.resolve(Response.json({url:`/dl/${fileID}/${'A'.repeat(43)}`}));
@@ -95,6 +99,35 @@ test("401 refresh rebuilds multipart from the File with correct bytes and bounda
     assert.equal(response.status,201);assert.equal(built,2);assert.equal(refreshes,1);
     assert.deepEqual(attempts,[{auth:'Bearer private-access',name:'upload.bin',bytes:'multipart bytes\u0000end'},
         {auth:'Bearer new-access',name:'upload.bin',bytes:'multipart bytes\u0000end'}]);
+});
+
+test("401 refresh works for known bodyless requests when Request.body is unavailable", async () => {
+    const h = ui();
+    h.context.Request = class extends h.context.Request { get body() { return undefined; } };
+    const cases = [
+        ["/api/v1/me", undefined],
+        [new h.context.Request("/api/v1/files/content", {method: "HEAD"}), undefined],
+        ["/api/v1/files/download-ticket", {method: "POST"}],
+    ];
+    for (const [input, init] of cases) {
+        h.setSession({epoch: "one", access: "private-access"});
+        const authorization = [];
+        h.context.fetch = async request => {
+            authorization.push(request.headers.get("Authorization"));
+            return new Response("{}", {status: authorization.length === 1 ? 401 : 200});
+        };
+        assert.equal((await h.context.fetchWithAuth(input, init)).status, 200);
+        assert.deepEqual(authorization, ["Bearer private-access", "Bearer new-access"]);
+    }
+
+    h.setSession({epoch: "one", access: "private-access"});
+    let attempts = 0;
+    h.context.fetch = async () => { attempts++; return new Response("{}", {status: 401}); };
+    const body = new ReadableStream({start(controller) { controller.close(); }});
+    const upload = new h.context.Request("/api/v1/files", {method: "POST", body, duplex: "half"});
+    assert.equal((await h.context.fetchWithAuth(upload)).status, 401);
+    assert.equal(attempts, 1);
+    assert.equal(h.getSession().access, "private-access");
 });
 
 test("unknown upload outcome is never automatically submitted again",async()=>{

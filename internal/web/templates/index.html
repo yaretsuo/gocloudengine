@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="en">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,255 +10,395 @@
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="h-full bg-slate-50 font-sans text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
-	<div id="app" class="min-h-full" hidden>
+<body>
+	<div id="app" hidden>
 		<div class="app-shell">
 			<div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-			<aside id="sidebar" class="sidebar" aria-label="Sidebar">
-				<div class="flex items-center justify-between px-5 py-5">
-					<a href="/" class="flex items-center gap-2.5" aria-label="GoCloudEngine home">
-						<span class="logo-mark"><i data-lucide="cloud"></i></span>
-						<span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
-							GoCloud<span class="text-blue-600 dark:text-blue-400">Engine</span>
-						</span>
+			<aside id="sidebar" class="sidebar" aria-label="File manager menu">
+				<div class="sidebar-head">
+					<a id="files-home" href="/files" class="brand" aria-label="GoCloudEngine home">
+						<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
+						<span>GoCloudEngine</span>
 					</a>
-					<button id="sidebar-close" type="button" class="icon-btn lg:hidden" aria-label="Close menu">
-						<i data-lucide="x"></i>
+					<button id="sidebar-close" type="button" class="icon-btn" aria-label="Close menu">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
 					</button>
 				</div>
 
-				<div class="px-4">
-					<button id="new-folder" class="sidebar-primary" type="button" title="Create a new folder">
-						<i data-lucide="plus"></i>
-						<span>New</span>
+				<nav class="sidebar-nav" aria-label="Workspace">
+					<button type="button" class="sidebar-link" data-catalog-view="files" aria-current="page">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-closed"></use></svg><span>My files</span>
 					</button>
-					<label for="file-input" id="upload" class="sidebar-secondary mt-2">
-						<i data-lucide="upload-cloud"></i>
-						<span>Upload</span>
-					</label>
-					<input id="file-input" type="file" multiple class="visually-hidden">
-				</div>
-
-				<nav class="mt-7 flex-1 px-3" aria-label="Account">
-					<p class="sidebar-label">Account</p>
-					<a href="/settings/2fa" class="sidebar-link">
-						<i data-lucide="shield-check"></i>
-						<span>Settings 2FA</span>
-					</a>
-					<button id="sign-out" class="sidebar-link" type="button">
-						<i data-lucide="log-out"></i>
-						<span>Sign out</span>
+					<button type="button" class="sidebar-link" data-catalog-view="shares">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#link-2"></use></svg><span>Public links</span>
+					</button>
+					<button type="button" class="sidebar-link" data-catalog-view="trash">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#trash-2"></use></svg><span>Trash</span>
 					</button>
 				</nav>
 
-				<div class="storage-panel">
-					<div class="flex items-center justify-between gap-3 text-xs">
-						<span class="font-semibold text-slate-700 dark:text-slate-200">Storage</span>
-						<span id="storage-text" class="text-slate-500 dark:text-slate-400">—</span>
+				<div id="sidebar-actions" class="sidebar-actions" role="group" aria-label="File actions" hidden>
+					<button id="new-folder" class="btn btn-secondary" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-plus"></use></svg> New folder</button>
+					<button id="upload" class="btn btn-primary" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#upload"></use></svg> Upload files</button>
+				</div>
+
+				<div class="sidebar-footer">
+					<div class="storage-panel">
+						<div class="storage-head">
+							<span class="storage-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#hard-drive"></use></svg> Storage</span>
+							<span id="storage-text" class="muted" aria-hidden="true">—</span>
+						</div>
+						<div class="storage-bar" role="progressbar" aria-label="Storage usage" aria-describedby="storage-detail" aria-valuemin="0" aria-valuemax="100">
+							<div id="storage-fill" class="storage-fill"></div>
+						</div>
+						<p id="storage-detail" class="storage-detail">Calculating usage…</p>
+						<p id="storage-quota" class="storage-detail" hidden></p>
 					</div>
-					<div class="storage-bar" role="progressbar" aria-label="Storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-						<div id="storage-fill" class="storage-fill"></div>
+					<div class="sidebar-account">
+						<a href="/settings/2fa" class="account-link">
+							<span id="profile-initial" class="profile-avatar rounded-full" aria-hidden="true">U</span>
+							<span class="account-detail">
+								<span id="profile-email" class="account-name">Account</span>
+								<span class="account-action">Account settings</span>
+							</span>
+						</a>
+						<button id="sign-out" class="icon-btn" type="button" aria-label="Sign out" title="Sign out">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#log-out"></use></svg>
+						</button>
 					</div>
-					<p id="storage-detail" class="storage-detail">Calculating usage…</p>
 				</div>
 			</aside>
 
-			<div class="flex min-h-screen min-w-0 flex-1 flex-col">
-				<header class="header">
-					<div class="flex h-full items-center gap-3 px-4 sm:px-6 lg:px-8">
-						<button id="sidebar-toggle" type="button" class="icon-btn lg:hidden" aria-label="Open menu">
-							<i data-lucide="menu"></i>
+			<div id="app-content" class="app-content">
+				<header class="workspace-header">
+					<div class="workspace-toolbar">
+						<button id="sidebar-toggle" type="button" class="icon-btn" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
 						</button>
 
-						<div class="header-search">
-							<i data-lucide="search" aria-hidden="true"></i>
-							<input id="search" type="search" placeholder="Search files" autocomplete="off" aria-label="Search files and folders">
-						</div>
+						<form id="search-form" class="catalog-search input-icon-wrap" role="search">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#search"></use></svg>
+							<input id="global-search" class="input with-icon" type="search" aria-label="Search files and folders"
+								placeholder="Search files and folders" maxlength="255" autocomplete="off">
+						</form>
 
-						<div class="ml-auto flex items-center gap-1.5">
-							<button id="theme-toggle" type="button" class="icon-btn h-10 w-10" aria-label="Toggle theme" title="Switch to dark theme">
-								<i data-lucide="sun" class="theme-icon theme-icon-sun"></i>
-								<i data-lucide="moon" class="theme-icon theme-icon-moon"></i>
-							</button>
-
-							<div class="profile-chip" title="Signed in account">
-								<span id="profile-initial" class="profile-avatar">U</span>
-								<span class="hidden min-w-0 flex-col leading-tight sm:flex">
-									<span id="profile-email" class="max-w-[190px] truncate text-xs font-medium text-slate-700 dark:text-slate-200">Account</span>
-									<span class="text-[11px] text-slate-500 dark:text-slate-400">Personal storage</span>
-								</span>
-							</div>
-						</div>
+						<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+						</button>
 					</div>
 				</header>
 
 				<main id="drop-zone" class="main-content drop-zone">
-					<div class="drop-overlay" aria-hidden="true">
-						<div class="drop-overlay-card">
-							<i data-lucide="upload-cloud"></i>
-							<p>Drop files to upload</p>
-						</div>
-					</div>
+					<input id="file-input" type="file" multiple class="visually-hidden" tabindex="-1" aria-hidden="true">
+					<p id="drop-hint" class="drop-hint" role="status" hidden></p>
 
 					<div class="content-wrap">
-						<nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
-
-						<div class="mt-2 flex flex-wrap items-end justify-between gap-3">
-							<div>
-								<h1 class="page-title">My files</h1>
-								<p class="page-subtitle">Everything you have uploaded, in one place.</p>
+						<section id="upload-panel" class="upload-panel" aria-labelledby="upload-heading" hidden>
+							<div class="upload-panel-head">
+								<h2 id="upload-heading" class="modal-title">Transfers</h2>
+								<button id="upload-toggle" class="icon-btn" type="button" aria-controls="upload-details" aria-expanded="true" aria-label="Collapse transfers">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-down"></use></svg>
+								</button>
 							</div>
+							<p id="upload-summary" class="list-feedback" role="status" aria-live="polite"></p>
+							<div id="upload-details" class="upload-details">
+								<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
+								<div class="upload-actions">
+									<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
+								</div>
+							</div>
+						</section>
+
+						<section id="route-panel" class="route-panel" hidden>
+							<span id="route-icon" class="route-icon" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg></span>
+							<p id="route-message" class="route-message" role="status" tabindex="-1"></p>
+							<div id="route-skeleton" class="route-skeleton" aria-hidden="true" hidden></div>
+							<div class="directory-actions">
+								<button id="route-retry" class="btn btn-secondary" type="button" hidden>Retry</button>
+								<button id="route-home" class="btn btn-secondary" type="button" hidden>Back to files</button>
+							</div>
+						</section>
+						<section id="catalog-panel" class="catalog-panel" aria-labelledby="catalog-heading" hidden>
+							<div class="directory-header">
+								<h1 id="catalog-heading" class="page-title" tabindex="-1"></h1>
+								<div id="trash-actions" class="catalog-actions" role="group" aria-label="Trash actions" hidden>
+									<button id="trash-select-all" class="btn btn-secondary" type="button" aria-pressed="false">Select loaded</button>
+									<button id="trash-delete-selected" class="btn btn-secondary" type="button" hidden>Delete selected</button>
+									<button id="trash-empty" class="btn btn-secondary" type="button">Empty trash</button>
+								</div>
+							</div>
+							<p id="trash-quota" class="catalog-hint" hidden>Deleted files count toward storage until permanent cleanup releases their space.</p>
+							<p id="trash-cleanup" class="catalog-hint" role="status" hidden></p>
+							<p id="search-count" class="catalog-hint" role="status" hidden></p>
+							<p id="catalog-feedback" class="list-feedback catalog-feedback" role="status" hidden></p>
+							<ul id="catalog-results" class="catalog-results"></ul>
+							<button id="catalog-more" class="btn btn-secondary" type="button" hidden>Show more</button>
+						</section>
+						<div id="file-browser">
+							<nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
+
+							<div class="directory-header">
+								<h1 id="directory-heading" class="page-title" tabindex="-1">My files</h1>
+								<div class="directory-view-actions" role="group" aria-label="Directory view">
+									<button id="view-toggle" class="icon-btn" type="button" aria-label="List view" aria-pressed="false" title="List view">
+										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#list"></use></svg>
+									</button>
+									<button id="selection-toggle" class="icon-btn" type="button" aria-label="Select items" aria-pressed="false" title="Select items" hidden>
+										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#list-checks"></use></svg>
+									</button>
+								</div>
+								<div class="directory-actions" role="group" aria-label="Directory actions">
+									<button class="btn btn-secondary" type="button" data-directory-action="new-folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-plus"></use></svg> New folder</button>
+									<button class="btn btn-primary" type="button" data-directory-action="upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#upload"></use></svg> Upload files</button>
+								</div>
+							</div>
+
+							<div id="selection-bar" class="selection-bar" role="group" aria-label="Selected items" hidden>
+								<p id="selection-count" role="status"></p>
+								<div class="directory-actions">
+									<button id="select-loaded" class="btn btn-ghost" type="button">Select loaded</button>
+									<button id="selection-move" class="btn btn-secondary" type="button" disabled>Move</button>
+									<button id="selection-delete" class="btn btn-secondary" type="button" disabled>Move to Trash</button>
+								</div>
+							</div>
+
+							<form id="new-folder-form" class="new-folder-form" hidden>
+								<div class="new-folder-form-inner">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-plus"></use></svg>
+									<input id="new-folder-name" class="input" type="text" name="name" placeholder="Folder name" aria-label="Folder name" autocomplete="off" required>
+									<button class="btn btn-primary" type="submit">Create</button>
+									<button id="new-folder-cancel" class="btn btn-secondary" type="button">Cancel</button>
+								</div>
+							</form>
+
+							<div class="file-sections">
+								<section id="folder-section" class="file-section" aria-labelledby="folders-heading">
+									<div class="section-head">
+										<h2 id="folders-heading" class="section-title" tabindex="-1">Folders</h2>
+										<span id="folder-count" class="section-count">—</span>
+									</div>
+									<div id="folder-list" class="file-grid"></div>
+									<p id="folder-feedback" class="list-feedback" role="status" hidden></p>
+									<button id="folder-retry" class="btn btn-secondary" type="button" hidden>Retry folders</button>
+									<button id="folder-more" class="btn btn-secondary" type="button" hidden>Show more folders</button>
+								</section>
+
+								<section id="file-section" class="file-section" aria-labelledby="files-heading">
+									<div class="section-head">
+										<h2 id="files-heading" class="section-title" tabindex="-1">Files</h2>
+										<span id="file-count" class="section-count">—</span>
+									</div>
+									<div id="file-list" class="file-grid"></div>
+									<p id="file-feedback" class="list-feedback" role="status" hidden></p>
+									<button id="file-retry" class="btn btn-secondary" type="button" hidden>Retry files</button>
+									<button id="file-more" class="btn btn-secondary" type="button" hidden>Show more files</button>
+								</section>
+							</div>
+
+							<div id="directory-empty" class="empty-state" hidden>
+								<div class="empty-description">
+									<span class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-open"></use></svg></span>
+									<div>
+										<p class="empty-title">This folder is empty</p>
+										<p class="empty-drop-copy muted">Drop files here to upload them.</p>
+									</div>
+								</div>
+							</div>
+
 						</div>
 
-						<form id="new-folder-form" class="new-folder-form" hidden>
-							<div class="new-folder-form-inner">
-								<i data-lucide="folder-plus" aria-hidden="true"></i>
-								<input id="new-folder-name" class="input" type="text" name="name" placeholder="Folder name" maxlength="255" autocomplete="off" required>
-								<button class="btn btn-primary" type="submit">Create</button>
-								<button id="new-folder-cancel" class="btn btn-secondary" type="button">Cancel</button>
-							</div>
-						</form>
-
-						<div class="file-sections">
-							<section id="folder-section" class="file-section" aria-labelledby="folders-heading">
-								<div class="section-head">
-									<h2 id="folders-heading" class="section-title">Folders</h2>
-									<span id="folder-count" class="section-count">0</span>
-								</div>
-								<div id="folder-list" class="file-grid"></div>
-								<button id="folder-more" class="btn btn-secondary" type="button" hidden>Show more folders</button>
-							</section>
-
-							<section id="file-section" class="file-section" aria-labelledby="files-heading">
-								<div class="section-head">
-									<h2 id="files-heading" class="section-title">Files</h2>
-									<span id="file-count" class="section-count">0</span>
-								</div>
-								<div id="file-list" class="file-grid"></div>
-							</section>
-						</div>
-
-						<button id="upload-cancel" type="button" hidden>Stop upload</button>
 						<div id="status" class="status" role="status" aria-live="polite" hidden></div>
 					</div>
 				</main>
 
-				<div id="file-menu" class="context-menu" role="menu" aria-label="File actions" hidden>
-					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="download">
-						<i data-lucide="download"></i>
-						<span>Скачать</span>
+				<div id="file-menu" class="context-menu" role="menu" aria-label="Item actions" inert hidden>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="download" data-file-only>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
+						<span>Download</span>
 					</button>
-					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="share">
-						<i data-lucide="link-2"></i>
-						<span>Поделиться</span>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="share" data-file-only>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#link-2"></use></svg>
+						<span>Share</span>
 					</button>
-					<div class="context-menu-sep" role="separator"></div>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="rename">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#pencil"></use></svg>
+						<span>Rename</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="move">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-input"></use></svg>
+						<span>Move</span>
+					</button>
+					<div class="context-menu-sep" role="separator" data-file-only></div>
 					<button type="button" class="context-menu-item context-menu-danger" role="menuitem" data-menu-action="delete">
-						<i data-lucide="trash-2"></i>
-						<span>Удалить</span>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#trash-2"></use></svg>
+						<span>Delete</span>
 					</button>
 				</div>
 
-				<div id="share-modal" class="modal-backdrop" hidden>
-					<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+				<dialog id="item-dialog" class="app-dialog modal-backdrop" aria-labelledby="item-title" aria-describedby="item-name" hidden>
+					<form id="item-form" class="modal-card">
 						<div class="modal-head">
-							<span class="modal-icon"><i data-lucide="link-2"></i></span>
 							<div class="min-w-0 flex-1">
-								<h2 id="share-modal-title" class="modal-title">Поделиться файлом</h2>
+								<h2 id="item-title" class="modal-title"></h2>
+								<p id="item-name" class="modal-subtitle"></p>
+							</div>
+						</div>
+						<label id="rename-fields" class="field" hidden>
+							<span class="field-label">Name</span>
+							<input id="rename-name" class="input" type="text" autocomplete="off" disabled>
+						</label>
+						<label id="share-duration-fields" class="field" hidden>
+							<span class="field-label">Link expires after</span>
+							<select id="share-duration" class="input">
+								<option value="3600">1 hour</option>
+								<option value="86400">1 day</option>
+								<option value="604800" selected>7 days</option>
+								<option value="2592000">30 days</option>
+								<option value="7776000">90 days</option>
+							</select>
+						</label>
+						<p id="restore-description" class="share-hint" hidden></p>
+						<button id="restore-location" class="btn btn-secondary" type="button" hidden>Choose destination</button>
+						<div id="move-fields" hidden>
+							<p class="field-label">Destination</p>
+							<p id="move-path" class="move-path" tabindex="-1"></p>
+							<button id="move-up" class="btn btn-secondary" type="button" hidden>Parent folder</button>
+							<p id="move-feedback" class="list-feedback" role="status" hidden></p>
+							<ul id="move-list" class="move-list" aria-label="Destination folders"></ul>
+							<button id="move-more" class="btn btn-secondary" type="button" hidden>Show more folders</button>
+						</div>
+						<p id="delete-description" class="share-hint" hidden>Delete this file? Its public links will stop working.</p>
+						<p id="item-error" class="list-feedback" role="alert" hidden></p>
+						<div class="modal-actions">
+							<button id="item-cancel" class="btn btn-secondary" type="button">Cancel</button>
+							<button id="item-submit" class="btn btn-primary" type="submit"></button>
+						</div>
+					</form>
+				</dialog>
+
+				<dialog id="trash-dialog" class="app-dialog modal-backdrop" aria-labelledby="trash-dialog-title" aria-describedby="trash-dialog-description" hidden>
+					<form id="trash-form" class="modal-card">
+						<div class="modal-head">
+							<div class="min-w-0 flex-1">
+								<h2 id="trash-dialog-title" class="modal-title"></h2>
+								<p id="trash-dialog-item" class="modal-subtitle" hidden></p>
+							</div>
+						</div>
+						<p id="trash-dialog-description" class="share-hint"></p>
+						<p id="trash-error" class="list-feedback error" role="alert" hidden></p>
+						<div class="modal-actions">
+							<button id="trash-cancel" class="btn btn-secondary" type="button">Cancel</button>
+							<button id="trash-confirm" class="btn btn-danger" type="submit">Delete permanently</button>
+						</div>
+					</form>
+				</dialog>
+
+				<dialog id="share-modal" class="app-dialog modal-backdrop" aria-labelledby="share-modal-title" hidden>
+					<div class="modal-card">
+						<div class="modal-head">
+							<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#link-2"></use></svg></span>
+							<div class="min-w-0 flex-1">
+								<h2 id="share-modal-title" class="modal-title">Share file</h2>
 								<p id="share-file-name" class="modal-subtitle"></p>
 							</div>
-							<button id="share-close" class="icon-btn" type="button" aria-label="Закрыть">
-								<i data-lucide="x"></i>
+							<button id="share-close" class="icon-btn" type="button" aria-label="Close share dialog">
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
 							</button>
 						</div>
 
 						<div class="share-link-row">
-							<input id="share-link" class="input" type="text" readonly aria-label="Публичная ссылка">
+							<input id="share-link" class="input" type="text" readonly aria-label="Public link">
 							<button id="share-copy" class="btn btn-primary share-copy" type="button">
-								<i data-lucide="copy"></i>
-								<span>Скопировать</span>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#copy"></use></svg>
+								<span>Copy link</span>
 							</button>
 						</div>
 						<p id="share-expires" class="share-expires"></p>
-						<p class="share-hint">По этой ссылке файл сможет скачать любой, у кого она есть.</p>
+						<p class="share-hint">Anyone with this link can download the file. Copy the URL before closing this dialog.</p>
+						<p id="share-feedback" class="list-feedback" role="status"></p>
 
 						<div class="modal-actions">
-							<button id="share-done" class="btn btn-secondary" type="button">Готово</button>
+							<button id="share-done" class="btn btn-secondary" type="button">Done</button>
 						</div>
 					</div>
-				</div>
+				</dialog>
 
-				<div id="preview-modal" class="preview-backdrop-anim fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur" hidden>
-					<div class="preview-anim flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-gray-900/90 shadow-2xl backdrop-blur-xl" role="dialog" aria-modal="true" aria-labelledby="preview-title">
-						<header class="flex items-center justify-between gap-4 border-b border-white/10 px-4 py-3 sm:px-5">
+				<dialog id="preview-modal" class="app-dialog modal-backdrop" aria-labelledby="preview-title" hidden>
+					<div class="preview-card">
+						<header class="preview-head">
 							<div class="flex min-w-0 items-center gap-3">
-								<span class="inline-flex h-9 w-9 flex-none items-center justify-center rounded-xl bg-white/10 text-white">
-									<i data-lucide="eye"></i>
+								<span class="modal-icon preview-icon">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#eye"></use></svg>
 								</span>
 								<div class="min-w-0">
-									<h2 id="preview-title" class="truncate text-sm font-semibold text-white">Preview</h2>
-									<p id="preview-file-name" class="truncate text-xs text-slate-400"></p>
+									<h2 id="preview-title" class="modal-title">Preview</h2>
+									<p id="preview-file-name" class="modal-subtitle"></p>
 								</div>
 							</div>
 							<div class="flex flex-none items-center gap-2">
-								<button id="preview-download" type="button" class="inline-flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-white/10 px-3 text-sm font-medium text-white transition hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:px-4">
-									<i data-lucide="download" class="h-4 w-4"></i>
+								<button id="preview-download" type="button" aria-label="Download file" class="btn btn-secondary">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 									<span class="hidden sm:inline">Download</span>
 								</button>
-								<button id="preview-close" type="button" class="inline-flex h-10 w-10 items-center justify-center rounded-full text-slate-300 transition hover:bg-gray-700 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" aria-label="Close preview">
-									<i data-lucide="x" class="h-5 w-5"></i>
+								<button id="pdf-download" type="button" aria-label="Download PDF" class="btn btn-secondary" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
+									<span class="hidden sm:inline">Download</span>
+								</button>
+								<button id="preview-close" type="button" class="icon-btn" aria-label="Close preview">
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
 								</button>
 							</div>
 						</header>
 
-						<div class="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-gray-950/40">
-							<div id="preview-spinner" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-gray-950/70 text-slate-300" hidden>
-								<span class="h-9 w-9 animate-spin rounded-full border-2 border-slate-600 border-t-white" aria-hidden="true"></span>
-								<p class="text-sm">Loading preview…</p>
+						<div class="preview-stage">
+							<div id="preview-spinner" class="preview-loading" role="status" hidden>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#loader-circle"></use></svg>
+								<p>Loading preview…</p>
 							</div>
-							<div id="preview-error" class="max-w-md rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-center text-sm text-red-300" hidden></div>
-							<img id="preview-image" class="max-h-[85vh] max-w-[90vw] object-contain rounded-lg shadow-2xl" alt="" hidden>
-							<div id="preview-pdf-wrap" class="absolute inset-0 overflow-hidden" aria-label="PDF preview" hidden>
-								<div class="flex h-full flex-col">
-									<div class="mx-3 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-900 px-3 py-2 shadow-lg sm:px-4">
-										<div class="flex min-w-0 items-center gap-1.5">
-											<button id="pdf-prev" type="button" class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous page" title="Previous page">
-												<i data-lucide="chevron-left" class="h-4 w-4"></i>
-											</button>
-											<span id="pdf-page-info" class="min-w-[7.5rem] text-center text-xs font-medium text-slate-300" aria-live="polite">Страница 0 из 0</span>
-											<button id="pdf-next" type="button" class="inline-flex h-8 w-8 flex-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next page" title="Next page">
-												<i data-lucide="chevron-right" class="h-4 w-4"></i>
-											</button>
-										</div>
-										<div class="flex flex-none items-center gap-1.5">
-											<button id="pdf-zoom-out" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Zoom out" title="Zoom out">
-												<i data-lucide="zoom-out" class="h-4 w-4"></i>
-											</button>
-											<span id="pdf-zoom-info" class="min-w-[3rem] text-center text-xs font-medium text-slate-400" aria-live="polite">100%</span>
-											<button id="pdf-zoom-in" type="button" class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" aria-label="Zoom in" title="Zoom in">
-												<i data-lucide="zoom-in" class="h-4 w-4"></i>
-											</button>
-											<button id="pdf-download" type="button" class="ml-1 inline-flex h-8 items-center gap-2 rounded-lg border border-white/15 bg-white/10 px-2.5 text-xs font-medium text-white transition hover:bg-white/20 sm:px-3">
-												<i data-lucide="download" class="h-4 w-4"></i>
-												<span class="hidden sm:inline">Скачать</span>
-											</button>
-										</div>
+							<div id="preview-error" class="alert alert-error preview-error" role="alert" hidden></div>
+							<p id="preview-details" class="preview-details" hidden></p>
+							<img id="preview-image" class="preview-image max-h-[85vh] max-w-[90vw]" alt="" hidden>
+							<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
+								<div class="pdf-toolbar">
+									<div class="pdf-controls">
+										<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page">
+											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg>
+										</button>
+										<span id="pdf-page-info" class="pdf-page-info" aria-live="polite">Page 0 of 0</span>
+										<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page">
+											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg>
+										</button>
 									</div>
-									<div id="pdf-scroll" class="flex min-h-0 flex-1 items-start justify-center overflow-auto bg-gray-950/60 p-4">
-										<canvas id="pdf-canvas" class="rounded-lg bg-white shadow-2xl" aria-label="PDF page"></canvas>
+									<div class="pdf-controls">
+										<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out">
+											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-out"></use></svg>
+										</button>
+										<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
+										<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in">
+											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-in"></use></svg>
+										</button>
 									</div>
+								</div>
+								<div id="pdf-scroll" class="pdf-scroll">
+									<canvas id="pdf-canvas" aria-label="PDF page"></canvas>
 								</div>
 							</div>
 						</div>
 					</div>
-				</div>
+				</dialog>
 			</div>
 		</div>
 	</div>
 
-	<script src="/static/vendor/lucide.min.js"></script>
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
+	<script src="/static/js/transfers.js"></script>
+	<script src="/static/js/directory.js"></script>
+	<script src="/static/js/thumbnails.js"></script>
+	<script src="/static/js/catalog.js"></script>
+	<script src="/static/js/navigation.js"></script>
+	<script src="/static/js/drag-drop.js"></script>
 </body>
 </html>

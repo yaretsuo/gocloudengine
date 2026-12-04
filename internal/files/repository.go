@@ -19,9 +19,16 @@ import (
 // that touches an owner-scoped resource takes ownerID and filters in SQL.
 type Repository interface {
 	WithTx(q database.Querier) Repository
+	Search(context.Context, uuid.UUID, string, objectCursor, int) ([]SearchResult, error)
+	ListTrash(context.Context, uuid.UUID, objectCursor, int) ([]TrashItem, error)
+	TrashRecord(context.Context, uuid.UUID, uuid.UUID, string) (trashRecord, error)
+	RestoreTrash(ctx context.Context, owner, id uuid.UUID, kind string, dest, root *uuid.UUID) error
+	QueueTrashPurge(context.Context, uuid.UUID, []TrashTarget) (int64, error)
+	TrashPurgePending(context.Context, uuid.UUID) (bool, error)
 
 	CreateFile(ctx context.Context, f File) (File, error)
 	FileByID(ctx context.Context, ownerID, id uuid.UUID) (File, error)
+	FileNameTaken(ctx context.Context, owner uuid.UUID, folder *uuid.UUID, name string, except uuid.UUID) (bool, error)
 	ListFiles(ctx context.Context, ownerID uuid.UUID, folderID *uuid.UUID, after *Cursor, limit int) ([]File, error)
 	RenameFile(ctx context.Context, ownerID, id uuid.UUID, name string) (File, error)
 	MoveFile(ctx context.Context, ownerID, id uuid.UUID, folderID *uuid.UUID) (File, error)
@@ -29,6 +36,7 @@ type Repository interface {
 
 	CreateFolder(ctx context.Context, f Folder) (Folder, error)
 	FolderByID(ctx context.Context, ownerID, id uuid.UUID) (Folder, error)
+	FolderPath(ctx context.Context, ownerID, id uuid.UUID) ([]FolderCrumb, error)
 	ListFolders(ctx context.Context, ownerID uuid.UUID, parentID *uuid.UUID, after *FolderCursor, limit int) ([]Folder, error)
 	RenameFolder(ctx context.Context, ownerID, id uuid.UUID, name string) (Folder, error)
 	MoveFolder(ctx context.Context, ownerID, id uuid.UUID, parentID *uuid.UUID) (Folder, error)
@@ -136,9 +144,12 @@ func (r *PostgresRepository) MoveFile(ctx context.Context, ownerID, id uuid.UUID
 }
 
 func (r *PostgresRepository) SoftDeleteFile(ctx context.Context, ownerID, id uuid.UUID, at time.Time) (File, error) {
-	query := `UPDATE files SET deleted_at = $3
-		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
-		RETURNING ` + fileColumns
+	query := `WITH RECURSIVE object AS (
+		SELECT name,folder_id AS parent_id FROM files WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL
+	), ` + trashSnapshot + `
+	UPDATE files SET deleted_at=$3,trash_path=(SELECT path FROM snapshot)
+	WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL
+	RETURNING ` + fileColumns
 	return scanFile(r.db.QueryRowContext(ctx, query, ownerID, id, at))
 }
 
@@ -338,7 +349,10 @@ func (r *PostgresRepository) IsFolderDescendant(ctx context.Context, ownerID, an
 // Objects stay on disk for the retention janitor.
 func (r *PostgresRepository) SoftDeleteFolderTree(ctx context.Context, ownerID, id uuid.UUID, at time.Time) (int64, int64, error) {
 	const query = `
-		WITH RECURSIVE subtree AS (
+		WITH RECURSIVE object AS (
+			SELECT name,parent_id FROM folders WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL
+		), ` + trashSnapshot + `,
+		subtree AS (
 			SELECT id FROM folders
 			WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
 			UNION ALL
@@ -347,13 +361,14 @@ func (r *PostgresRepository) SoftDeleteFolderTree(ctx context.Context, ownerID, 
 			WHERE f.owner_id = $1 AND f.deleted_at IS NULL
 		),
 		deleted_files AS (
-			UPDATE files SET deleted_at = $3
+			UPDATE files SET deleted_at=$3,trash_root_id=$2
 			WHERE owner_id = $1 AND deleted_at IS NULL
 			  AND folder_id IN (SELECT id FROM subtree)
 			RETURNING 1
 		),
 		deleted_folders AS (
-			UPDATE folders SET deleted_at = $3
+			UPDATE folders SET deleted_at=$3,trash_root_id=$2,
+			  trash_path=CASE WHEN id=$2 THEN (SELECT path FROM snapshot) END
 			WHERE owner_id = $1 AND deleted_at IS NULL
 			  AND id IN (SELECT id FROM subtree)
 			RETURNING 1

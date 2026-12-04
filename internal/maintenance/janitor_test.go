@@ -43,6 +43,9 @@ func (s *fakeStore) ExpiredFiles(_ context.Context, _ time.Time, after *VictimCu
 	return out, nil
 }
 func (s *fakeStore) LockOwner(context.Context, uuid.UUID) error { return nil }
+func (s *fakeStore) ClaimExpiredFile(context.Context, FileRef, time.Time) (bool, error) {
+	return true, nil
+}
 func (s *fakeStore) LockedExpiredFile(_ context.Context, f FileRef, _ time.Time) (string, bool, error) {
 	return f.StorageKey, true, nil
 }
@@ -186,7 +189,7 @@ func TestRunOncePurgesFilesAndObjectsInBatches(t *testing.T) {
 	require.Empty(t, store.files)
 	require.Empty(t, blobs.objects)
 	require.ElementsMatch(t, []string{files[0].StorageKey, files[1].StorageKey, files[2].StorageKey, files[3].StorageKey, files[4].StorageKey}, blobs.deleted)
-	require.Equal(t, 5, svc.tx.(*fakeTransactor).calls)
+	require.Equal(t, 10, svc.tx.(*fakeTransactor).calls)
 }
 
 func TestRunOnceKeepsRowWhenObjectDeleteFails(t *testing.T) {
@@ -215,7 +218,7 @@ func TestRunOnceStopsWhenWholeBatchFails(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, stats.Files)
 	require.Len(t, store.files, 2)
-	require.Equal(t, 2, svc.tx.(*fakeTransactor).calls, "each victim is attempted once, without spinning")
+	require.Equal(t, 4, svc.tx.(*fakeTransactor).calls, "each victim is attempted once, without spinning")
 }
 
 func TestRunOncePurgesFoldersBottomUpInBatches(t *testing.T) {
@@ -263,3 +266,4 @@ func TestZeroStatsIsNotLoggedAsWork(t *testing.T) {
 }
 
 func (s *fakeStore) OldestTrash(context.Context, time.Time) (*time.Time, error) { return nil, nil }
+func (s *fakeStore) EarlyPurgePending(context.Context, time.Time) (bool, error) { return false, nil }

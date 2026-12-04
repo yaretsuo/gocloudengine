@@ -17,6 +17,7 @@ import (
 )
 
 type fakeRepo struct {
+	Repository
 	shares     map[uuid.UUID]Share
 	owners     map[uuid.UUID]uuid.UUID // file -> owner, used for owner-scoped revoke
 	createErr  error

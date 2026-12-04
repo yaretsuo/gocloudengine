@@ -20,6 +20,7 @@ type Repository interface {
 	WithTx(q database.Querier) Repository
 
 	Create(ctx context.Context, s Share) (Share, error)
+	ListActive(context.Context, uuid.UUID, time.Time, *uuid.UUID, int) ([]ActiveShare, error)
 	ByTokenHash(ctx context.Context, hash []byte, now time.Time) (Target, error)
 	DeleteForOwner(ctx context.Context, ownerID, id uuid.UUID) (bool, error)
 	DeleteExpired(ctx context.Context, before time.Time) (int64, error)

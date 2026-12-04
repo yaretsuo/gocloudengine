@@ -61,7 +61,7 @@ func newRecoveryFixture(t testing.TB) *recoveryFixture {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	owner := uuid.New()
-	_, err = db.Exec(`INSERT INTO users(id,email,password_hash) VALUES($1,$2,'test')`, owner, owner.String()+"@test.invalid")
+	_, err = db.Exec(`INSERT INTO users(id,email,password_hash,quota_bytes) VALUES($1,$2,'test',5368709120)`, owner, owner.String()+"@test.invalid")
 	require.NoError(t, err)
 	return &recoveryFixture{db, u.String(), root, files.NewUploadOperations(db), blobs, owner}
 }

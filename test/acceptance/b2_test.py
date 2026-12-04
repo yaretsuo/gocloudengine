@@ -67,7 +67,7 @@ class BackupVerification(unittest.TestCase):
         hashes = backup.verify(self.root)
         self.assertEqual(hashes["objects/" + self.key], (len(self.body), self.sha))
         self.assertIn("objects/.tmp/uploads/pending/attempt", hashes)
-        self.assertEqual(len(backup.rows(self.root / "journal.csv")), 3)
+        self.assertEqual(len(list(backup.rows(self.root / "journal.csv"))), 3)
 
     def test_corrupt_dump(self):
         (self.root / "database.dump").write_bytes(b"damaged")
@@ -88,6 +88,13 @@ class BackupVerification(unittest.TestCase):
 
     def test_metadata_journal_mismatch(self):
         self.journal[0]["state"] = "aborted"
+        self.write_rows()
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "invariant"):
+            backup.verify(self.root)
+
+    def test_missing_operation_referenced_by_file(self):
+        self.journal.pop(0)
         self.write_rows()
         self.seal()
         with self.assertRaisesRegex(ValueError, "invariant"):
@@ -172,6 +179,24 @@ class ComposeContracts(unittest.TestCase):
         self.env.pop("PROD_SECRETS_DIR")
         with self.assertRaises(subprocess.CalledProcessError):
             self.config("docker-compose.prod.yml")
+
+    def test_lightweight_runtime_has_no_tcp_ingress_or_swap_budget(self):
+        self.env.update(APP_IMAGE="gocloudengine:v0.1.0-beta.6", TLS_PROXY_UID="2000",
+                        INGRESS_DIR=str(self.root / "ingress"))
+        config = self.config("docker-compose.lightweight.yml")
+        services = config["services"]
+        self.assertEqual({name for name, service in services.items()
+                          if service.get("restart") == "unless-stopped"}, {"app", "db"})
+        self.assertTrue(config["networks"]["database"]["internal"])
+        for service in services.values():
+            self.assertNotIn("ports", service)
+            self.assertNotIn("build", service)
+            self.assertEqual(service["mem_limit"], service["memswap_limit"])
+        self.assertTrue(all(volume["external"] for volume in config["volumes"].values()))
+        app = services["app"]
+        self.assertEqual(app["environment"]["TRUSTED_PROXY_UID"], "2000")
+        self.assertEqual(app["environment"]["APP_UNIX_SOCKET"], "/run/gce/backend.sock")
+        self.assertFalse(app["volumes"][1]["bind"]["create_host_path"])
 
     def test_dev_compose_still_renders_with_original_ports(self):
         services = self.config("docker-compose.yml")["services"]

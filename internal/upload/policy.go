@@ -13,9 +13,10 @@ import (
 
 const multipartSlack int64 = 4 << 20
 
-// MaxSupportedUploadBytes bounds operator configuration, body-size arithmetic
-// and reservation charges. Default remains 1 GiB; large uploads need staging.
+// MaxSupportedUploadBytes bounds the legacy multipart request and its budget.
 const MaxSupportedUploadBytes int64 = 1 << 40 // 1 TiB
+// DefaultMultipartBytes is the compatibility limit for an unlimited deployment.
+const DefaultMultipartBytes int64 = 1 << 30
 
 type Policy struct {
 	MaxUploadBytes    int64
@@ -58,7 +59,7 @@ func durationSum(parts ...time.Duration) (time.Duration, error) {
 func (p Policy) Budgets() (Budgets, error) {
 	var b Budgets
 	if p.MaxUploadBytes > MaxSupportedUploadBytes {
-		return b, fmt.Errorf("MAX_UPLOAD_BYTES must be at most 1 TiB")
+		return b, fmt.Errorf("multipart upload limit must be at most 1 TiB")
 	}
 	for _, d := range []time.Duration{p.IdleTimeout, p.PublishMargin, p.FinalizeMargin, p.SafetyMargin, p.AdmissionTimeout, p.ResolutionTimeout} {
 		if d <= 0 {
@@ -96,16 +97,31 @@ func (p Policy) Budgets() (Budgets, error) {
 // Defaults support 1 GiB at 128 KiB/s (~2h17m for bytes alone), not a short
 // fixed upload timeout. Operators must validate these assumptions at ingress.
 func LoadPolicyFromEnv() (Policy, error) {
-	p := Policy{MaxUploadBytes: 1 << 30, MinBytesPerSecond: 128 << 10, AllowedPauses: 2 * time.Minute, IdleTimeout: time.Minute,
+	p := Policy{MaxUploadBytes: DefaultMultipartBytes, MinBytesPerSecond: 128 << 10, AllowedPauses: 2 * time.Minute, IdleTimeout: time.Minute,
 		PublishMargin: 2 * time.Minute, FinalizeMargin: 15 * time.Second, SafetyMargin: time.Minute, AdmissionTimeout: 10 * time.Second, ResolutionTimeout: 5 * time.Second}
-	for key, dst := range map[string]*int64{"MAX_UPLOAD_BYTES": &p.MaxUploadBytes, "UPLOAD_MIN_BYTES_PER_SECOND": &p.MinBytesPerSecond} {
+	var fileMax, multipartMax int64
+	for key, dst := range map[string]*int64{"MAX_UPLOAD_BYTES": &fileMax, "UPLOAD_MULTIPART_MAX_BYTES": &multipartMax, "UPLOAD_MIN_BYTES_PER_SECOND": &p.MinBytesPerSecond} {
 		if s, ok := os.LookupEnv(key); ok && s != "" {
 			n, err := strconv.ParseInt(s, 10, 64)
 			if err != nil {
 				return p, fmt.Errorf("invalid %s: %w", key, err)
 			}
+			if n < 0 {
+				return p, fmt.Errorf("%s must be nonnegative", key)
+			}
 			*dst = n
 		}
+	}
+	if multipartMax > MaxSupportedUploadBytes {
+		return p, fmt.Errorf("UPLOAD_MULTIPART_MAX_BYTES must be at most 1 TiB")
+	}
+	switch {
+	case fileMax > 0 && multipartMax > 0:
+		p.MaxUploadBytes = min(fileMax, multipartMax)
+	case fileMax > 0:
+		p.MaxUploadBytes = min(fileMax, MaxSupportedUploadBytes)
+	case multipartMax > 0:
+		p.MaxUploadBytes = multipartMax
 	}
 	for key, dst := range map[string]*time.Duration{"UPLOAD_ALLOWED_PAUSES": &p.AllowedPauses, "UPLOAD_IDLE_TIMEOUT": &p.IdleTimeout,
 		"UPLOAD_PUBLISH_MARGIN": &p.PublishMargin, "UPLOAD_FINALIZE_MARGIN": &p.FinalizeMargin, "UPLOAD_SAFETY_MARGIN": &p.SafetyMargin,

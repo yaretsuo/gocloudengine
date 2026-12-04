@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -108,6 +109,16 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	metric("heap_bytes", mem.Alloc)
+	metric("heap_inuse_bytes", mem.HeapInuse)
+	metric("go_memory_bytes", mem.Sys-mem.HeapReleased)
+	metric("go_gc_cycles_total", mem.NumGC)
+	metric("go_gc_pause_seconds_total", float64(mem.PauseTotalNs)/float64(time.Second))
+	samples := []metrics.Sample{{Name: "/cpu/classes/gc/total:cpu-seconds"}, {Name: "/gc/gomemlimit:bytes"}, {Name: "/gc/gogc:percent"}}
+	metrics.Read(samples)
+	metric("go_gc_cpu_seconds_total", samples[0].Value.Float64())
+	metric("go_memory_limit_bytes", samples[1].Value.Uint64())
+	metric("go_gc_percent", samples[2].Value.Uint64())
+	metric("go_max_procs", runtime.GOMAXPROCS(0))
 	for i, kind := range []string{"other", "upload", "download"} {
 		fmt.Fprintf(w, "gce_http_in_flight{kind=%q} %d\n", kind, m.active[i].Load())
 	}
@@ -127,6 +138,7 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	metric("http_duration_seconds_sum", float64(m.latency.Load())/float64(time.Second))
 	if m.DB != nil {
 		s := m.DB.Stats()
+		metric("db_connections_max", s.MaxOpenConnections)
 		metric("db_connections_open", s.OpenConnections)
 		metric("db_connections_in_use", s.InUse)
 		metric("db_connections_idle", s.Idle)

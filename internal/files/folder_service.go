@@ -6,7 +6,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
-	"github.com/yaretsuo/gocloudengine/internal/database"
 )
 
 func (s *Service) CreateFolder(ctx context.Context, ownerID uuid.UUID, name string, parentID *uuid.UUID) (Folder, error) {
@@ -15,15 +14,8 @@ func (s *Service) CreateFolder(ctx context.Context, ownerID uuid.UUID, name stri
 		return Folder{}, err
 	}
 
-	txCtx, cancel := context.WithTimeout(ctx, txTimeout)
-	defer cancel()
-
 	var folder Folder
-	err = s.tx.WithTx(txCtx, func(ctx context.Context, q database.Querier) error {
-		repo := s.repo.WithTx(q)
-		if err := repo.LockOwner(ctx, ownerID); err != nil {
-			return err
-		}
+	err = s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
 		if parentID != nil {
 			owned, err := repo.FolderOwned(ctx, ownerID, *parentID)
 			if err != nil {
@@ -112,15 +104,8 @@ func (s *Service) UpdateFolder(ctx context.Context, ownerID, id uuid.UUID, upd F
 		}
 	}
 
-	txCtx, cancel := context.WithTimeout(ctx, txTimeout)
-	defer cancel()
-
 	var updated Folder
-	err := s.tx.WithTx(txCtx, func(ctx context.Context, q database.Querier) error {
-		repo := s.repo.WithTx(q)
-		if err := repo.LockOwner(ctx, ownerID); err != nil {
-			return err
-		}
+	err := s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
 
 		if upd.MoveParent && upd.ParentID != nil {
 			owned, err := repo.FolderOwned(ctx, ownerID, *upd.ParentID)
@@ -163,14 +148,7 @@ func (s *Service) UpdateFolder(ctx context.Context, ownerID, id uuid.UUID, upd F
 // DeleteFolder soft-deletes a folder, its whole subtree and every active file
 // inside it. Objects are removed later by the retention janitor.
 func (s *Service) DeleteFolder(ctx context.Context, ownerID, id uuid.UUID) error {
-	txCtx, cancel := context.WithTimeout(ctx, txTimeout)
-	defer cancel()
-
-	return s.tx.WithTx(txCtx, func(ctx context.Context, q database.Querier) error {
-		repo := s.repo.WithTx(q)
-		if err := repo.LockOwner(ctx, ownerID); err != nil {
-			return err
-		}
+	return s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
 		folders, _, err := repo.SoftDeleteFolderTree(ctx, ownerID, id, s.now())
 		if err != nil {
 			return err
