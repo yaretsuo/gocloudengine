@@ -27,7 +27,7 @@ func NewService(store Store, defaultQuota int64) *Service {
 	return &Service{store: store, defaultQuota: defaultQuota}
 }
 
-// Create is used by the `user create` CLI. There is no HTTP registration path.
+// Create is used by the operator CLI and the one-time installation wizard.
 func (s *Service) Create(ctx context.Context, email, password string, quotaBytes int64) (User, error) {
 	email, err := NormalizeEmail(email)
 	if err != nil {

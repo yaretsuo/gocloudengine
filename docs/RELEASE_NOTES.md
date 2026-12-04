@@ -1,3 +1,38 @@
+# GoCloudEngine v1.0.0-rc.2
+
+RC2 packages the Linux amd64 stack as a standalone Compose file and an OCI Compose
+artifact. It provisions PostgreSQL 16.16 and volume-backed credentials, then uses
+a one-time browser setup to create the first account. Existing production and
+lightweight profiles remain available. [Docker deployment](DOCKER_DEPLOYMENT.md)
+
+The corrected images passed local acceptance on Debian 13 with 1 GiB RAM,
+one vCPU and swap disabled. The figures below are minimum guest `MemAvailable`.
+
+- Tested app manifest `sha256:2531cf2329f106d4cca2e193085a675c9cc1d6ae28ec74eddfceb9cb761a1136`.
+- Tested database manifest `sha256:439fa560b4b0430c942097ce1c30dc7ac8a391f3188094851d0113d0a069c9f4`.
+
+| Phase | Sampling window | Available memory |
+| --- | ---: | ---: |
+| Idle | 900.7 s | 489.1 MiB |
+| Normal load | 3,665.2 s | 309.9 MiB |
+| Peak retry | 150.1 s | 221.4 MiB |
+| Recovery | 240.5 s | 474.2 MiB |
+
+The load ran for 3,600.5 seconds and completed six 1 GiB transfers in each
+direction, including resume and SHA-256 verification. The first peak reached
+the fixture's 12 GiB quota after the sustained run. The retry passed with a
+16 GiB fixture quota. The app and database had zero OOM events and restarts.
+
+The original stack passed a 6.05 GiB paired backup and restore, including
+resuming an open upload. The restored volumes then upgraded to the corrected
+images with matching account, file and credential fingerprints. A separate
+paired restore on the corrected images verified the resumed upload by SHA-256.
+
+Local verdict for the corrected RC2 candidate is **GO**. The original build
+at `e12b94f` remains **NO-GO** because of restart failures and database image
+security findings. The corrected image scans found zero HIGH or CRITICAL
+findings. Hosted CI and publication are pending.
+
 # GoCloudEngine v1.0.0-rc.1
 
 GoCloudEngine is a single-host file cloud with isolated user accounts, TOTP, public file links, and resumable uploads. RC1 uses PostgreSQL schema 15 and includes the Beta 7 interface with light and dark themes, keyboard controls, multi-selection, and Transfers.

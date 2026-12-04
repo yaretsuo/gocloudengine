@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/deployment"
 	"github.com/yaretsuo/gocloudengine/internal/diagnostics"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpapi"
@@ -64,7 +66,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		db.SetMaxOpenConns(cfg.DBMaxOpen)
 		db.SetMaxIdleConns(cfg.DBMaxIdle)
 	}
-	if cfg.Production {
+	if cfg.Production || cfg.OCI {
 		checkCtx, stopCheck := context.WithTimeout(ctx, 5*time.Second)
 		err = database.CheckRuntimeRole(checkCtx, db)
 		stopCheck()
@@ -77,6 +79,31 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	stopSchema()
 	if err != nil {
 		return err
+	}
+
+	var installation *web.Installation
+	var publicHost string
+	if cfg.OCI {
+		lock, err := deployment.LockWriters(cfg.StorageRoot)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := lock.Close(); err != nil {
+				log.Warn("close deployment storage lock", "error", err)
+			}
+		}()
+		check, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err = web.InstallationPending(check, db)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("check installation state: %w", err)
+		}
+		base, err := url.Parse(cfg.PublicURL)
+		if err != nil {
+			return err
+		}
+		publicHost = base.Host
 	}
 
 	store, err := storage.NewLocal(cfg.StorageRoot)
@@ -138,6 +165,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 
 	tx := database.NewTransactor(db)
+	if cfg.OCI {
+		installation = &web.Installation{DB: db, Tx: tx, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
+	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)
 	issuer := auth.NewTokenIssuer(cfg.JWTSecret, cfg.AccessTokenTTL)
@@ -217,11 +247,13 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		WebHandler:        web.NewHandler(),
 		TrustProxy:        cfg.TrustProxy,
 		TrustedProxies:    cfg.TrustedProxies,
-		RequireReady:      cfg.Production,
+		RequireReady:      cfg.Production || cfg.OCI,
 		RequireTLSIngress: cfg.Production,
 		Metrics:           metrics,
 		UploadReady:       uploadReady,
 		UploadSessions:    sessions,
+		Installation:      installation,
+		PublicHost:        publicHost,
 	})
 
 	var connContext func(context.Context, net.Conn) context.Context

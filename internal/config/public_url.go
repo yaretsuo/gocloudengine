@@ -55,3 +55,19 @@ func validatePublicURL(value string, production bool) error {
 	}
 	return nil
 }
+
+// OCI uses a host-loopback publication for both local access and host TLS
+// proxies. The public origin also fixes the Host accepted by the HTTP router.
+func validateOCIURL(value string, trustProxy bool) error {
+	u, err := url.Parse(value)
+	if err != nil || u.Path != "" || u.RawPath != "" {
+		return fmt.Errorf("OCI PUBLIC_BASE_URL must be an origin with no path")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Hostname() != "127.0.0.1" || trustProxy {
+		return fmt.Errorf("OCI HTTP requires a 127.0.0.1 origin without a trusted proxy")
+	}
+	return nil
+}

@@ -3,6 +3,8 @@
 \getenv runtime_password GCE_RUNTIME_PASSWORD
 \getenv migration_password GCE_MIGRATION_PASSWORD
 BEGIN;
+-- Serialize the bootstrap and grants jobs before they update pg_authid.
+SELECT pg_catalog.pg_advisory_xact_lock(1717367941, 1);
 SELECT 'CREATE ROLE gce_runtime LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='gce_runtime') \gexec
 SELECT 'CREATE ROLE gce_migration LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='gce_migration') \gexec
 ALTER ROLE gce_runtime WITH LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'runtime_password';

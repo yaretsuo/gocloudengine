@@ -60,15 +60,35 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ## Deployment
 
-The v1.0.0-rc.1 Linux amd64 kit supports the production profile with containerized TLS and the
-lightweight profile with two persistent containers, GoCloudEngine and PostgreSQL.
-Lightweight uses HAProxy on the host and a Unix socket authenticated by peer UID.
-Both profiles accept the versioned archive or a registry image pinned by digest.
-[Installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [Release notes](docs/RELEASE_NOTES.md)
+GoCloudEngine v1.0.0-rc.2 uses prebuilt Linux amd64 images and keeps two containers
+running, GoCloudEngine and PostgreSQL. Use Docker Engine 28+ and Docker Compose 2.34+.
+These commands use the versioned images once the RC2 packages are published.
 
-For the lightweight profile, RC1 requires **1 GiB RAM and 1 vCPU** for the whole server.
-**2 GiB RAM is recommended.** The 768 MiB profile is experimental and unsupported.
-[RC1 acceptance](docs/RC1_ACCEPTANCE.md)
+**Local Compose.** Download [compose.yaml](deploy/oci/compose.yaml) into an empty
+directory, optionally edit its settings, and run:
+
+```sh
+docker compose up -d
+docker compose run --rm --no-deps -T setup-token
+```
+
+**OCI Compose.** Run the same stack directly from the registry:
+
+```sh
+gce() { docker compose -f oci://ghcr.io/yaretsuo/gocloudengine-stack:v1.0.0-rc.2 "$@"; }
+gce up -d
+gce run --rm --no-deps -T setup-token
+```
+
+When Compose finishes starting the stack, open <http://127.0.0.1:8080/setup>.
+Paste the one-time token and set your email, password and quota. Compose pulls the
+images automatically and provisions the database, schema and volume-backed
+credentials. Use `GCE_PORT` to change the loopback port. The base profile passed
+local acceptance with **1 GiB RAM, 1 vCPU and swap disabled**.
+[HTTPS, backups, restore and upgrades](docs/DOCKER_DEPLOYMENT.md) · [RC2 release notes](docs/RELEASE_NOTES.md)
+
+The existing production and lightweight profiles remain available.
+[Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [RC1 acceptance](docs/RC1_ACCEPTANCE.md)
 
 In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
 items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Set up GoCloudEngine</title>
+	<script src="/static/js/theme-init.js"></script>
+	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
+	<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="signin-page">
+	<button id="theme-toggle" type="button" class="icon-btn signin-theme" aria-label="Dark theme" title="Switch to dark theme">
+		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+	</button>
+	<main class="signin-main">
+		<section class="signin-form" aria-labelledby="install-title">
+			<p class="signin-brand">GoCloudEngine</p>
+			<div class="signin-heading">
+				<h1 id="install-title" class="page-title">Set up your cloud</h1>
+			</div>
+			<form method="post" action="/setup">
+				<label class="field">
+					<span class="field-label">Setup token</span>
+					<input class="input" type="password" name="token" autocomplete="off" minlength="64" maxlength="64" required aria-describedby="token-hint">
+					<span id="token-hint" class="field-hint">Use the token from the <code>setup-token</code> command on your Docker host.</span>
+				</label>
+				<label class="field">
+					<span class="field-label">Email</span>
+					<input class="input" type="email" name="email" autocomplete="username" maxlength="254" required>
+				</label>
+				<label class="field">
+					<span class="field-label">Password</span>
+					<input class="input" type="password" name="password" autocomplete="new-password" minlength="8" maxlength="1024" required>
+				</label>
+				<label class="field">
+					<span class="field-label">Storage quota (GiB)</span>
+					<input class="input" type="number" name="quota_gib" min="1" max="8589934591" step="1" aria-describedby="quota-hint">
+					<span id="quota-hint" class="field-hint">Leave blank for unlimited storage.</span>
+				</label>
+				{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
+				<button class="btn btn-primary btn-block" type="submit">Create account</button>
+			</form>
+		</section>
+	</main>
+</body>
+</html>

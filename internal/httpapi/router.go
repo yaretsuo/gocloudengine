@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -43,6 +44,8 @@ type Deps struct {
 	Metrics           *diagnostics.Metrics
 	UploadReady       func(context.Context) error
 	UploadSessions    *upload.Sessions
+	Installation      *web.Installation
+	PublicHost        string
 }
 
 func NewRouter(d Deps) http.Handler {
@@ -66,6 +69,17 @@ func NewRouter(d Deps) http.Handler {
 	if d.RequireTLSIngress {
 		r.Use(httpx.RequireTLSIngress)
 	}
+	if d.PublicHost != "" {
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && !strings.EqualFold(r.Host, d.PublicHost) {
+					http.Error(w, "unexpected host", http.StatusMisdirectedRequest)
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+	}
 	if d.RequireReady {
 		r.Use(readinessGate(func(ctx context.Context) error { return checkReady(ctx, d.DB, d.Storage, d.UploadReady) }))
 	}
@@ -85,7 +99,13 @@ func NewRouter(d Deps) http.Handler {
 	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares"} {
 		r.Get(path, d.WebHandler.Index)
 	}
-	r.Get("/login", d.WebHandler.Login)
+	login := d.WebHandler.Login
+	if d.Installation != nil {
+		login = d.Installation.Login(login)
+		r.Get("/setup", d.Installation.ServeHTTP)
+		r.With(httpx.RateLimit(rate.Every(12*time.Second), 5)).Post("/setup", d.Installation.ServeHTTP)
+	}
+	r.Get("/login", login)
 	r.Get("/settings/2fa", d.WebHandler.Setup)
 	r.Mount("/static", http.FileServer(http.FS(web.StaticFS)))
 
