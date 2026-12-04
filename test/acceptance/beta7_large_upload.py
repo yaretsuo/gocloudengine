@@ -45,8 +45,10 @@ def stand(binary, work, socket_dir, maximum, log):
             env.update(MAX_UPLOAD_BYTES=str(maximum), UPLOAD_STAGING_MAX_BYTES=str(maximum))
         command([str(binary), "migrate", "up"], work, env)
         password = secrets.token_urlsafe(24)
-        command([str(binary), "user", "create", "--email", "upload-fixture@example.test", "--password-stdin"],
-                work, env, password+"\n")
+        temporary = secrets.token_urlsafe(24)
+        email = "upload-fixture@example.test"
+        command([str(binary), "user", "create", "--email", email, "--password-stdin"],
+                work, env, temporary+"\n")
         with log.open("w") as out:
             app = subprocess.Popen([str(binary), "serve"], cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
             try:
@@ -60,6 +62,12 @@ def stand(binary, work, socket_dir, maximum, log):
                         if app.poll() is not None or time.monotonic() >= until:
                             raise
                         time.sleep(.1)
+                complete = request.Request(url+"/api/v1/auth/password/complete",
+                                           data=json.dumps({"email": email, "temporary_password": temporary,
+                                                            "new_password": password}).encode(),
+                                           headers={"Content-Type": "application/json"})
+                with request.urlopen(complete, timeout=5) as response:
+                    assert response.status == 200
                 yield url, password
             finally:
                 app.terminate()

@@ -7,6 +7,15 @@ import (
 	"github.com/google/uuid"
 )
 
+// Role is the persisted account role.
+type Role string
+
+// Roles supported by the accounts schema.
+const (
+	RoleUser  Role = "user"
+	RoleAdmin Role = "admin"
+)
+
 // User is the persisted account. PasswordHash and OTPSecret must never be
 // serialized to API responses.
 type User struct {
@@ -26,6 +35,7 @@ type User struct {
 	OTPPendingUntil        *time.Time
 	BlockedAt              *time.Time
 	PasswordChangeRequired bool
+	Role                   Role
 }
 
 // Profile is a read model for GET /me.

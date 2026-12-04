@@ -52,14 +52,16 @@
    gce exec -T app /app healthcheck --ready
    ```
 
-6. Создайте первого пользователя через закрытый stdin. Повторный запуск для того же email вернёт конфликт. Для смены пароля используется CLI `user reset-password` с тем же способом ввода.
+6. Создайте первого пользователя с временным паролем через stdin. При первом входе пользователь выбирает постоянный пароль. Для сброса пароля используйте CLI `user reset-password` с тем же способом ввода.
 
    ```sh
-   read -rs -p 'Пароль: ' new_password
+   read -rs -p 'Временный пароль: ' new_password
    printf '\n'
    printf '%s\n' "$new_password" | gce run --rm --no-deps -T app user create --email operator@example.org --password-stdin
    unset new_password
    ```
+
+   Состояние первого назначения проверяет `gce exec -T app /app user status`. Если активного администратора ещё нет, назначьте существующий незаблокированный аккаунт командой `gce exec -T app /app user promote-admin --email operator@example.org`.
 
 7. Установите PEM с цепочкой сертификатов и ключом для публичного имени в `/etc/haproxy/gocloudengine.pem` с владельцем root и режимом 0600. На выделенном хосте установите `deploy/haproxy.lightweight.cfg` в `/etc/haproxy/haproxy.cfg`. Для общего HAProxy добавьте отдельные frontend/backend, сохранив ограничения и очистку заголовков. Проверьте конфигурацию `sudo haproxy -c -f /etc/haproxy/haproxy.cfg` и примените её через systemd. Настройте обновление сертификата с повторной проверкой и reload. Затем проверьте `curl --fail https://cloud.example.org/readyz`, вход и закрытый `/metrics` с ответом 404. При проверке публичного TLS используйте доверенную цепочку сертификата.
 

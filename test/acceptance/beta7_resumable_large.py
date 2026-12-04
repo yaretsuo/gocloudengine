@@ -98,7 +98,7 @@ def io_read_count(process):
 def run(binary, disk):
     image = json.loads((ROOT / "scripts/ci/images.lock.json").read_text())["postgres17"]
     name = "gce-beta7-large-" + secrets.token_hex(8)
-    db_password, password = secrets.token_hex(16), secrets.token_hex(16)
+    db_password, password, temporary = (secrets.token_hex(16) for _ in range(3))
     owner = "large-file-test@example.invalid"
     with tempfile.TemporaryDirectory(prefix="gce-beta7-run-") as work, \
             tempfile.TemporaryDirectory(prefix="gce-beta7-data-", dir=disk) as data, \
@@ -121,7 +121,7 @@ def run(binary, disk):
                    "UPLOAD_ROLLOUT_ENABLED": "true", "UPLOAD_JOURNAL_MAX_BYTES": str(64 << 20), "UPLOAD_RECONCILE_INTERVAL": "1s",
                    "GOMAXPROCS": "1", "LOG_LEVEL": "warn"}
             command(binary, "migrate", "up", cwd=work, env=env)
-            command(binary, "user", "create", "--email", owner, "--password-stdin", cwd=work, env=env, input=password.encode())
+            command(binary, "user", "create", "--email", owner, "--password-stdin", cwd=work, env=env, input=temporary.encode())
 
             def start():
                 app = subprocess.Popen([binary, "serve"], cwd=work, env=env, stdout=logs, stderr=subprocess.STDOUT)
@@ -138,6 +138,10 @@ def run(binary, disk):
                 assert free > max(3 * GIB, size * 5 // 4 + 2 * GIB), "insufficient test-space headroom"
                 process = start()
                 eventually(lambda: client.call("GET", "/readyz"))
+                if temporary:
+                    client.call("POST", f"{API}/auth/password/complete",
+                                {"email": owner, "temporary_password": temporary, "new_password": password})
+                    temporary = None
                 if not client.token:
                     client.token = client.call("POST", f"{API}/auth/login", {"email": owner, "password": password})["access_token"]
                 assert client.call("GET", f"{API}/me")["quota_unlimited"]

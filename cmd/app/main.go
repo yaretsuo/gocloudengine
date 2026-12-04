@@ -26,6 +26,9 @@ Usage:
   app user create --email x --password-stdin [--quota-bytes N | --unlimited]
   app user reset-password --email x --password-stdin
   app user set-quota --email x (--quota-bytes N | --unlimited)
+  app user promote-admin --email x
+  app user recover-admin-totp --email x
+  app user status                   check local administrator bootstrap state
   app fsck [--batch N] [--samples N] [--metadata-only]  read-only audit
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics

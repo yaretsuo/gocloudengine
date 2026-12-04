@@ -118,8 +118,15 @@ def main():
                 else:
                     raise AssertionError("runtime role accepted forbidden operation: " + sql)
 
-            source.compose("run", "--rm", "--no-deps", "app", "user", "create", "--email", "b2@example.com",
-                           "--password", "fixture-password-only")
+            with tempfile.TemporaryFile() as password:
+                password.write(b"fixture-temporary-password\n")
+                password.seek(0)
+                source.compose("run", "--rm", "--no-deps", "-T", "app", "user", "create", "--email", "b2@example.com",
+                               "--password-stdin", source=password)
+            status, _ = request(url, "/api/v1/auth/password/complete",
+                                data=b'{"email":"b2@example.com","temporary_password":"fixture-temporary-password","new_password":"fixture-password-only"}',
+                                headers={"Content-Type": "application/json"})
+            assert status == 200, "fixture password change failed"
             status, body = request(url, "/api/v1/auth/login", data=b'{"email":"b2@example.com","password":"fixture-password-only"}',
                                    headers={"Content-Type": "application/json"})
             assert status == 200, body

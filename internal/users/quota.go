@@ -2,8 +2,6 @@ package users
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 
 	"github.com/google/uuid"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
@@ -23,27 +21,35 @@ func SetQuota(ctx context.Context, tx database.Transactor, email string, quota i
 		return apperr.Validation("invalid storage quota")
 	}
 	return tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
-		var id uuid.UUID
-		if err := q.QueryRowContext(ctx, `SELECT id FROM users WHERE email=$1 FOR UPDATE`, email).Scan(&id); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return apperr.NotFound("user not found")
-			}
+		store := NewPostgresStore(q)
+		user, err := store.LockByEmail(ctx, email)
+		if err != nil {
 			return err
 		}
-		if quota != resource.UnlimitedQuota {
-			var fits bool
-			err := q.QueryRowContext(ctx, `SELECT
-				COALESCE((SELECT sum(size) FROM files WHERE owner_id=$1),0) +
-				COALESCE((SELECT sum(reserved_bytes) FROM upload_operations WHERE owner_id=$1 AND state='pending'),0)
-				<= $2::bigint`, id, quota).Scan(&fits)
-			if err != nil {
-				return err
-			}
-			if !fits {
-				return apperr.Conflict("quota must cover used bytes and active upload reservations")
-			}
-		}
-		_, err := q.ExecContext(ctx, `UPDATE users SET quota_bytes=$2 WHERE id=$1`, id, quota)
-		return err
+		return store.SetQuotaByID(ctx, user.ID, quota)
 	})
+}
+
+// SetQuotaByID checks and updates quota after the caller locks the user row.
+// The usage query must be a separate statement after that lock so it sees A02
+// reservations committed while the lock was being acquired.
+func (s *PostgresStore) SetQuotaByID(ctx context.Context, id uuid.UUID, quota int64) error {
+	if quota < resource.UnlimitedQuota {
+		return apperr.Validation("invalid storage quota")
+	}
+	if quota != resource.UnlimitedQuota {
+		var fits bool
+		err := s.db.QueryRowContext(ctx, `SELECT
+			COALESCE((SELECT sum(size) FROM files WHERE owner_id=$1),0) +
+			COALESCE((SELECT sum(reserved_bytes) FROM upload_operations WHERE owner_id=$1 AND state='pending'),0)
+			<= $2::bigint`, id, quota).Scan(&fits)
+		if err != nil {
+			return err
+		}
+		if !fits {
+			return apperr.Conflict("quota must cover used bytes and active upload reservations")
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET quota_bytes=$2 WHERE id=$1`, id, quota)
+	return err
 }

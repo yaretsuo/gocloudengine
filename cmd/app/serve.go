@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yaretsuo/gocloudengine/internal/administration"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
@@ -94,7 +95,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 			}
 		}()
 		check, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, err = web.InstallationPending(check, db)
+		_, err = administration.InstallationPending(check, db)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("check installation state: %w", err)
@@ -166,7 +167,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 
 	tx := database.NewTransactor(db)
 	if cfg.OCI {
-		installation = &web.Installation{DB: db, Tx: tx, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
+		installation = &web.Installation{DB: db, Admin: administration.New(db), Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
 	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)

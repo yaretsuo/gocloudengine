@@ -136,7 +136,7 @@ Registration is intentionally CLI-only. With the Compose stack running, use the 
 toolchain (it connects to the loopback-published database):
 
 ```bash
-read -r -s -p 'Password: ' gce_password
+read -r -s -p 'Temporary password: ' gce_password
 printf '\n'
 printf '%s\n' "$gce_password" | go run ./cmd/app user create --email you@example.com --password-stdin
 unset gce_password
@@ -145,7 +145,7 @@ unset gce_password
 The example reads the password without echoing it and sends it through stdin;
 the password itself is absent from shell history and command-line arguments.
 
-Sign in at **http://localhost:8080**. 🎉
+Sign in at **http://localhost:8080** and choose a permanent password when prompted.
 
 <details>
 <summary><b>Local development without the app container</b></summary>
@@ -153,7 +153,7 @@ Sign in at **http://localhost:8080**. 🎉
 ```bash
 docker compose up -d db
 go run ./cmd/app migrate up
-read -r -s -p 'Password: ' gce_password
+read -r -s -p 'Temporary password: ' gce_password
 printf '\n'
 printf '%s\n' "$gce_password" | go run ./cmd/app user create --email you@example.com --password-stdin
 unset gce_password
@@ -177,16 +177,22 @@ multi-stage (exact Go 1.27.4 → distroless Debian 12 nonroot, both pinned by di
 
 ### Reset a user's password
 
-An operator can reset a password by email. The command reads the new password from stdin, revokes existing sessions and keeps the active TOTP setup.
+An operator can reset a password by email. The command reads a temporary password from stdin, revokes existing sessions and keeps the active TOTP setup. The user chooses a permanent password at the next sign-in and supplies a fresh TOTP code if enabled.
 
 ```bash
-read -r -s -p 'New password: ' gce_new_password
+read -r -s -p 'Temporary password: ' gce_new_password
 printf '\n'
 printf '%s\n' "$gce_new_password" | docker compose exec -T app /app user reset-password --email you@example.com --password-stdin
 unset gce_new_password
 ```
 
 With a local binary, use `app user reset-password --email you@example.com --password-stdin` and the operator's database configuration.
+
+### Bootstrap or recover an administrator
+
+On a new OCI installation running RC3, `/setup` creates the first administrator with a permanent password. On an existing installation, `app user status` checks whether an active administrator exists. If needed, use `app user promote-admin --email you@example.com` to promote an existing unblocked account. Promotion revokes that account's sessions.
+
+If the sole active administrator loses access to TOTP, run `app user recover-admin-totp --email you@example.com` from a local Linux TTY. Enter the current password, add the displayed key to the new authenticator, and enter a code from it. Successful recovery replaces the factor and revokes existing sessions.
 
 ### Manage storage quotas
 

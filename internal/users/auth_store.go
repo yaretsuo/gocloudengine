@@ -28,7 +28,12 @@ func (s *PostgresStore) LockByID(ctx context.Context, id uuid.UUID) (User, error
 	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE id=$1 FOR UPDATE`, id))
 }
 
-const authColumns = `id,email,password_hash,quota_bytes,created_at,otp_secret,otp_secret_pending,security_version,otp_last_step,otp_pending_until,blocked_at,password_change_required`
+// LockByEmail loads and locks an account in the caller's transaction.
+func (s *PostgresStore) LockByEmail(ctx context.Context, email string) (User, error) {
+	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE email=$1 FOR UPDATE`, email))
+}
+
+const authColumns = `id,email,password_hash,quota_bytes,created_at,otp_secret,otp_secret_pending,security_version,otp_last_step,otp_pending_until,blocked_at,password_change_required,role`
 
 // CompletePasswordChange runs with the user row already locked. The trigger
 // revokes old sessions and sets the version for the new session.
@@ -46,6 +51,19 @@ func (s *PostgresStore) CompletePasswordChange(ctx context.Context, id uuid.UUID
 	return version, nil
 }
 
+// ResetPasswordByID sets a temporary password on a locked account. The B4
+// trigger revokes sessions and keeps the active TOTP secret and replay state.
+func (s *PostgresStore) ResetPasswordByID(ctx context.Context, id uuid.UUID, hash string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET password_hash=$2, password_change_required=true WHERE id=$1`, id, hash)
+	return err
+}
+
+// ReplaceOTP installs a verified factor and consumes its step on a locked
+// account. The B4 trigger revokes sessions and clears pending enrollment.
+func (s *PostgresStore) ReplaceOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET otp_secret=$2, otp_last_step=$3, security_version=security_version+1 WHERE id=$1`, id, secret, step)
+	return err
+}
 func (s *PostgresStore) ConsumeOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE users SET otp_last_step=$3 WHERE id=$1 AND otp_secret=$2 AND (otp_last_step IS NULL OR otp_last_step<$3)`, id, secret, step)
 	if err != nil {

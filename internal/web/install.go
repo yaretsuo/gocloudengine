@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/yaretsuo/gocloudengine/internal/administration"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
-	"github.com/yaretsuo/gocloudengine/internal/users"
 )
 
 var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install.html"))
@@ -23,17 +23,9 @@ var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install
 // Installation is enabled only by the OCI deployment.
 type Installation struct {
 	DB        database.Querier
-	Tx        database.Transactor
+	Admin     *administration.Service
 	Passwords *resource.Pool
 	TokenHash string
-}
-
-// InstallationPending reports whether the deployment can still create its first account.
-func InstallationPending(ctx context.Context, db database.Querier) (bool, error) {
-	var pending bool
-	err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT FROM gce_deploy.completed)
-		AND NOT EXISTS (SELECT FROM public.users)`).Scan(&pending)
-	return pending, err
 }
 
 // Login redirects to the setup wizard while installation is pending.
@@ -42,7 +34,7 @@ func (i *Installation) Login(next http.HandlerFunc) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		pending, err := InstallationPending(ctx, i.DB)
+		pending, err := administration.InstallationPending(ctx, i.DB)
 		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
@@ -59,7 +51,7 @@ func (i *Installation) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	pending, err := InstallationPending(ctx, i.DB)
+	pending, err := administration.InstallationPending(ctx, i.DB)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -98,27 +90,14 @@ func (i *Installation) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		quota = n << 30
 	}
-	err = i.Passwords.Do(ctx, func() error {
-		return i.Tx.WithTx(ctx, func(ctx context.Context, q database.Querier) error {
-			// This conflicts with all writers to users, including the operator CLI.
-			// The database records completion through the insert trigger in this transaction.
-			if _, err := q.ExecContext(ctx, `LOCK TABLE public.users IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-				return err
-			}
-			pending, err := InstallationPending(ctx, q)
-			if err != nil {
-				return err
-			}
-			if !pending {
-				return apperr.NotFound("installation is complete")
-			}
-			svc := users.NewService(users.NewPostgresStore(q), 0)
-			_, err = svc.Create(ctx, r.PostForm.Get("email"), r.PostForm.Get("password"), quota)
-			return err
-		})
-	})
+	err = i.Admin.Bootstrap(ctx, r.PostForm.Get("email"), r.PostForm.Get("password"), quota, i.Passwords)
 	if err == nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	var unknown *administration.CommitOutcomeUnknown
+	if errors.As(err, &unknown) {
+		httpx.WriteError(w, r, apperr.New(http.StatusInternalServerError, "commit_outcome_unknown", unknown.Error()))
 		return
 	}
 	var appError *apperr.Error

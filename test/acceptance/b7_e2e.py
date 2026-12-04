@@ -67,7 +67,8 @@ class BackendFixture(unittest.TestCase):
             cls.temp = Path(cls.cleanup.enter_context(tempfile.TemporaryDirectory(prefix="gce-b7-e2e-")))
             name = "gce-b7-e2e-"+uuid.uuid4().hex[:12]
             pg_password = secrets.token_hex(20)
-            image = json.loads((ROOT/"scripts/ci/images.lock.json").read_text())["postgres17"]
+            image = os.environ.get("GOCLOUD_TEST_POSTGRES_IMAGE") or json.loads(
+                (ROOT/"scripts/ci/images.lock.json").read_text())["postgres17"]
             # Ephemeral PGDATA in tmpfs; no existing/named volumes are touched.
             command(["docker", "run", "-d", "--name", name, "--tmpfs", "/var/lib/postgresql/data:rw,size=512m",
                      "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=b7", "-e", "POSTGRES_DB=b7",
@@ -183,8 +184,13 @@ class BackendFixture(unittest.TestCase):
         self.restart_server()
         self.email = "b7-"+uuid.uuid4().hex+"@example.invalid"
         self.password = secrets.token_hex(20)
+        temporary = secrets.token_hex(20)
         command([str(self.binary), "user", "create", "--email", self.email, "--password-stdin"],
-                input=self.password+"\n", cwd=self.temp, env=self.environment)
+                input=temporary+"\n", cwd=self.temp, env=self.environment)
+        status, _ = self.request("/api/v1/auth/password/complete", method="POST", data={
+            "email": self.email, "temporary_password": temporary, "new_password": self.password,
+        })
+        self.assertEqual(status, 200)
         self.owner = self.sql("SELECT id FROM users WHERE email='"+self.email+"';")
         self.assertEqual(str(uuid.UUID(self.owner)), self.owner)
         self.context = self.browser.new_context(accept_downloads=True)
