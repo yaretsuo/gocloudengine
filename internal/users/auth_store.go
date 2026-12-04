@@ -17,7 +17,7 @@ type AuthStore interface {
 	WithAuthTx(database.Querier) AuthStore
 	LockByID(context.Context, uuid.UUID) (User, error)
 	CompletePasswordChange(context.Context, uuid.UUID, string) (int64, error)
-	ConsumeOTP(context.Context, uuid.UUID, string, int64) error
+	ConsumeOTP(context.Context, uuid.UUID, int64) error
 	StageOTP(context.Context, uuid.UUID, string, time.Time) error
 	ActivateOTP(context.Context, uuid.UUID, string, int64) error
 	DisableOTP(context.Context, uuid.UUID) error
@@ -64,8 +64,11 @@ func (s *PostgresStore) ReplaceOTP(ctx context.Context, id uuid.UUID, secret str
 	_, err := s.db.ExecContext(ctx, `UPDATE users SET otp_secret=$2, otp_last_step=$3, security_version=security_version+1 WHERE id=$1`, id, secret, step)
 	return err
 }
-func (s *PostgresStore) ConsumeOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE users SET otp_last_step=$3 WHERE id=$1 AND otp_secret=$2 AND (otp_last_step IS NULL OR otp_last_step<$3)`, id, secret, step)
+
+// ConsumeOTP advances replay state after the caller matches a code against the
+// active secret of a locked user. Only the step is sent to PostgreSQL.
+func (s *PostgresStore) ConsumeOTP(ctx context.Context, id uuid.UUID, step int64) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE users SET otp_last_step=$2 WHERE id=$1 AND COALESCE(otp_secret,'')<>'' AND (otp_last_step IS NULL OR otp_last_step<$2)`, id, step)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

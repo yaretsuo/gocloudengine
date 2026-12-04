@@ -38,11 +38,13 @@ const (
 // Action identifies the kind of administrative operation.
 type Action string
 
-// Actions used for bootstrap and local account administration.
+// Administrative operation and audit actions.
 const (
 	ActionCreateUser       Action = "create_user"
 	ActionUpdateUser       Action = "update_user"
 	ActionResetPassword    Action = "reset_password"
+	ActionRevokeSessions   Action = "revoke_sessions"
+	ActionRevokeSession    Action = "revoke_session"
 	ActionBootstrapAdmin   Action = "bootstrap_admin"
 	ActionPromoteAdmin     Action = "promote_admin"
 	ActionRecoverAdminTOTP Action = "recover_admin_totp"
@@ -72,7 +74,8 @@ func (e *CommitOutcomeUnknown) Error() string {
 
 // Write acquires the common administration lock before any table or row locks.
 // Callbacks lock users in UUID order for multi-account writes, before any B4
-// refresh or A02 admission locks. Return nil audit only for a no-op.
+// refresh or A02 admission locks. A nil audit is reserved for no-ops and
+// confirmation issuance, which do not apply an administrative operation.
 func (s *Service) Write(ctx context.Context, change func(context.Context, database.Querier) (*AuditEvent, error)) error {
 	var operationID uuid.UUID
 	err := s.tx.WithTxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, q database.Querier) error {
@@ -113,6 +116,12 @@ func recordAudit(ctx context.Context, q database.Querier, id uuid.UUID, e AuditE
 func databaseError(ctx context.Context, err error, message string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
 	}
 	var appErr *apperr.Error
 	if errors.As(err, &appErr) {

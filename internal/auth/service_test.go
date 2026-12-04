@@ -97,12 +97,12 @@ func (f *fakeUserStore) CompletePasswordChange(ctx context.Context, id uuid.UUID
 	f.save(u)
 	return u.SecurityVersion, nil
 }
-func (f *fakeUserStore) ConsumeOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
+func (f *fakeUserStore) ConsumeOTP(ctx context.Context, id uuid.UUID, step int64) error {
 	u, e := f.ByID(ctx, id)
 	if e != nil {
 		return e
 	}
-	if u.OTPSecret != secret || (u.OTPLastStep != nil && step <= *u.OTPLastStep) {
+	if u.OTPSecret == "" || (u.OTPLastStep != nil && step <= *u.OTPLastStep) {
 		return apperr.New(401, "invalid_otp", "invalid or already used otp code")
 	}
 	u.OTPLastStep = &step

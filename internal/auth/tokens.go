@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -127,38 +128,50 @@ func (i *TokenIssuer) VerifyAccess(ctx context.Context, raw string) (httpx.Sessi
 	if err != nil {
 		return httpx.SessionIdentity{}, err
 	}
-	role, err := i.validateSession(ctx, id, claims)
-	if err != nil {
-		return httpx.SessionIdentity{}, err
-	}
-	return httpx.SessionIdentity{UserID: id, Role: role}, nil
+	return i.validateSession(ctx, id, claims)
 }
 
 // validateSession is shared by ordinary access verification and scoped downloads.
-func (i *TokenIssuer) validateSession(ctx context.Context, id uuid.UUID, claims accessClaims) (string, error) {
+func (i *TokenIssuer) validateSession(ctx context.Context, id uuid.UUID, claims accessClaims) (httpx.SessionIdentity, error) {
 	if i.sessionDB == nil {
-		return "", ErrInvalidToken
+		return httpx.SessionIdentity{}, ErrInvalidToken
 	}
 	familyID, err := uuid.Parse(claims.FamilyID)
 	if err != nil {
-		return "", ErrInvalidToken
+		return httpx.SessionIdentity{}, ErrInvalidToken
 	}
+	session := httpx.SessionIdentity{
+		UserID: id, FamilyID: familyID, SecurityVersion: claims.SecurityVersion, MFA: claims.MFA,
+	}
+	session.Role, err = CheckSession(ctx, i.sessionDB, session)
+	if err != nil {
+		return httpx.SessionIdentity{}, err
+	}
+	return session, nil
+}
+
+// CheckSession revalidates the signed identity against current account and
+// family state and returns the current role. Write callers hold the user lock.
+func CheckSession(ctx context.Context, q database.Querier, session httpx.SessionIdentity) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	var role string
 	var version int64
 	var mfa, blocked, passwordChangeRequired, live bool
-	err = i.sessionDB.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT role, security_version, COALESCE(otp_secret,'')<>'', blocked_at IS NOT NULL, password_change_required,
 		       EXISTS(SELECT 1 FROM refresh_tokens WHERE user_id=users.id AND family_id=$2
 		              AND security_version=users.security_version AND mfa=$3 AND revoked_at IS NULL
 		              AND expires_at>clock_timestamp() AND family_expires_at>clock_timestamp())
-		FROM users WHERE id=$1`, id, familyID, claims.MFA).Scan(&role, &version, &mfa, &blocked, &passwordChangeRequired, &live)
+		FROM users WHERE id=$1`, session.UserID, session.FamilyID, session.MFA).Scan(&role, &version, &mfa, &blocked, &passwordChangeRequired, &live)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrInvalidToken
+	}
 	if err != nil {
 		return "", err
 	}
-	if blocked || passwordChangeRequired || claims.SecurityVersion != version || claims.MFA != mfa || !live {
+	if blocked || passwordChangeRequired || session.SecurityVersion != version || session.MFA != mfa || !live {
 		return "", ErrInvalidToken
 	}
 	return role, nil

@@ -135,6 +135,10 @@ func newUploadHarness(t *testing.T, build uploadBuilder, http2 bool) *harness {
 	return newDBHarness(t, testDB, nil, build, http2)
 }
 func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBuilder, http2 bool, sessions ...*upload.Sessions) *harness {
+	return newConfiguredDBHarness(t, db, blobs, build, http2, nil, sessions...)
+}
+
+func newConfiguredDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBuilder, http2 bool, configure func(*httpapi.Deps, *auth.Service), sessions ...*upload.Sessions) *harness {
 	t.Helper()
 
 	var err error
@@ -178,6 +182,9 @@ func newDBHarness(t testing.TB, db *sql.DB, blobs *storage.Local, build uploadBu
 	}
 	if len(sessions) != 0 {
 		deps.UploadSessions = sessions[0]
+	}
+	if configure != nil {
+		configure(&deps, authSvc)
 	}
 	router := httpapi.NewRouter(deps)
 

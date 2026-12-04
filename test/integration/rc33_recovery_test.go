@@ -102,7 +102,7 @@ func TestRC33RecoverAdminTOTP(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return txStore.ConsumeOTP(ctx, u.ID, u.OTPSecret, *u.OTPLastStep+1)
+			return txStore.ConsumeOTP(ctx, u.ID, *u.OTPLastStep+1)
 		}))
 		return auth.NewTOTP(secret).GenerateCode()
 	}}

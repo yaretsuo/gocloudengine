@@ -166,8 +166,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 
 	tx := database.NewTransactor(db)
+	admin := administration.New(db)
 	if cfg.OCI {
-		installation = &web.Installation{DB: db, Admin: administration.New(db), Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
+		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
 	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)
@@ -180,6 +181,10 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 	if cfg.RefreshFamilyMaxAge > 0 {
 		authSvc = authSvc.WithFamilyLifetime(cfg.RefreshFamilyMaxAge)
+	}
+	confirmations, err := administration.NewConfirmations(admin, authSvc, cfg.JWTSecret)
+	if err != nil {
+		return err
 	}
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
@@ -242,6 +247,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		Storage:           store,
 		Issuer:            issuer,
 		AuthHandler:       auth.NewHandler(authSvc),
+		Confirmations:     confirmations,
 		UserHandler:       users.NewHandler(userSvc),
 		FilesHandler:      files.NewHandler(fileSvc, multipartLimit),
 		SharesHandler:     shares.NewHandler(shareSvc),

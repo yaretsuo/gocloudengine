@@ -16,8 +16,17 @@ type AccessVerifier interface {
 
 // SessionIdentity is the identity established by access verification.
 type SessionIdentity struct {
-	UserID uuid.UUID
-	Role   string
+	UserID          uuid.UUID
+	Role            string
+	FamilyID        uuid.UUID
+	SecurityVersion int64
+	MFA             bool
+}
+
+// SessionFrom returns the access identity established by RequireAuth.
+func SessionFrom(ctx context.Context) (SessionIdentity, bool) {
+	session, ok := ctx.Value(sessionIdentityKey).(SessionIdentity)
+	return session, ok
 }
 
 // RequireAuth validates the Bearer session and stores its identity in context.
@@ -63,7 +72,7 @@ func RequireAdmin(next http.Handler) http.Handler {
 
 // UserRole returns the role from the verified session snapshot.
 func UserRole(ctx context.Context) string {
-	session, _ := ctx.Value(sessionIdentityKey).(SessionIdentity)
+	session, _ := SessionFrom(ctx)
 	return session.Role
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/time/rate"
 
+	"github.com/yaretsuo/gocloudengine/internal/administration"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/diagnostics"
@@ -33,6 +34,7 @@ type Deps struct {
 	Storage           storage.Storage
 	Issuer            *auth.TokenIssuer
 	AuthHandler       *auth.Handler
+	Confirmations     *administration.Confirmations
 	UserHandler       *users.Handler
 	FilesHandler      *files.Handler
 	SharesHandler     *shares.Handler
@@ -131,6 +133,9 @@ func NewRouter(d Deps) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			r.Get("/me", d.UserHandler.Me)
+			if d.Confirmations != nil {
+				r.With(httpx.RequireAdmin, otpLimit).Post("/admin/reauth", d.Confirmations.ReauthHTTP)
+			}
 
 			// Enrollment is session-bound: requiring a valid access token is
 			// what prevents a password-only attacker from replacing the second

@@ -219,13 +219,15 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 		return users.User{}, apperr.Unauthorized("invalid email or password")
 	}
 
-	if err := s.verifyUserPassword(ctx, user, password); err != nil {
+	if err := s.VerifyAccountPassword(ctx, user, password); err != nil {
 		return users.User{}, err
 	}
 	return user, nil
 }
 
-func (s *Service) verifyUserPassword(ctx context.Context, user users.User, password string) error {
+// VerifyAccountPassword checks the snapshot using the shared Argon2 pool.
+// Callers must recheck the account under lock before making security changes.
+func (s *Service) VerifyAccountPassword(ctx context.Context, user users.User, password string) error {
 	var ok bool
 	err := s.passwords.Do(ctx, func() error {
 		var err error
@@ -268,7 +270,7 @@ func (s *Service) consumeOTP(ctx context.Context, store users.AuthStore, user us
 	if err != nil {
 		return apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
 	}
-	return store.ConsumeOTP(ctx, user.ID, user.OTPSecret, step)
+	return store.ConsumeOTP(ctx, user.ID, step)
 }
 
 // SetupTOTP verifies the caller's password and stages a freshly generated TOTP
@@ -282,7 +284,7 @@ func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password stri
 	if err != nil {
 		return TOTPSetup{}, err
 	}
-	if err := s.verifyUserPassword(ctx, user, password); err != nil {
+	if err := s.VerifyAccountPassword(ctx, user, password); err != nil {
 		return TOTPSetup{}, err
 	}
 	key, err := GenerateTOTPKey(user.Email)
@@ -350,7 +352,7 @@ func (s *Service) DisableTOTP(ctx context.Context, id uuid.UUID, password, code 
 	if err != nil {
 		return err
 	}
-	if err := s.verifyUserPassword(ctx, user, password); err != nil {
+	if err := s.VerifyAccountPassword(ctx, user, password); err != nil {
 		return err
 	}
 	return s.withTx(ctx, func(ctx context.Context, q database.Querier) error {

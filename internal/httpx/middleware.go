@@ -39,7 +39,7 @@ func RequestIDFrom(ctx context.Context) string {
 
 // UserID returns the owner admitted by Bearer authentication or a download ticket.
 func UserID(ctx context.Context) (uuid.UUID, bool) {
-	session, ok := ctx.Value(sessionIdentityKey).(SessionIdentity)
+	session, ok := SessionFrom(ctx)
 	return session.UserID, ok
 }
 

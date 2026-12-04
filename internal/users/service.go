@@ -27,6 +27,7 @@ func NewService(store Store, defaultQuota int64) *Service {
 	return &Service{store: store, defaultQuota: defaultQuota}
 }
 
+// Create provisions an ordinary account using the configured default quota.
 func (s *Service) Create(ctx context.Context, email, password string, quotaBytes int64) (User, error) {
 	email, err := NormalizeEmail(email)
 	if err != nil {
