@@ -97,13 +97,21 @@ func TestSlowValidAndCancelledJSONOnRealHTTP(t *testing.T) {
 		t.Run(map[bool]string{false: "http1", true: "http2"}[h2], func(t *testing.T) {
 			started := make(chan struct{}, 1)
 			done := make(chan struct{}, 1)
+			cancelledDecodeDone := make(chan struct{})
+			cancelledClientDone := make(chan struct{})
 			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				started <- struct{}{}
 				defer func() { done <- struct{}{} }()
 				var payload struct {
 					Name string `json:"name"`
 				}
-				if err := decodeJSONWithTimeout(w, r, &payload, 1024, 300*time.Millisecond); err != nil {
+				err := decodeJSONWithTimeout(w, r, &payload, 1024, 300*time.Millisecond)
+				if r.URL.Path == "/cancel" {
+					close(cancelledDecodeDone)
+					// net/http can prefer a response already available when cancellation is observed.
+					<-cancelledClientDone
+				}
+				if err != nil {
 					WriteError(w, r, err)
 					return
 				}
@@ -135,26 +143,35 @@ func TestSlowValidAndCancelledJSONOnRealHTTP(t *testing.T) {
 			<-done
 			<-started
 
-			pr, pw = io.Pipe()
+			cancelReader, cancelWriter := io.Pipe()
+			defer func() { _ = cancelWriter.Close() }()
 			ctx, cancel := context.WithCancel(t.Context())
-			req, err = http.NewRequestWithContext(ctx, http.MethodPost, s.URL, pr)
+			defer cancel()
+			req, err = http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/cancel", cancelReader)
 			require.NoError(t, err)
 			result := make(chan error, 1)
 			go func() {
 				response, requestErr := client.Do(req)
+				close(cancelledClientDone)
 				if response != nil {
 					_ = response.Body.Close()
 				}
 				result <- requestErr
 			}()
-			go func() { _, _ = pw.Write([]byte(`{"name":`)) }()
+			go func() { _, _ = cancelWriter.Write([]byte(`{"name":`)) }()
 			select {
 			case <-started:
 			case <-time.After(time.Second):
 				t.Fatal("cancelled request did not reach the handler")
 			}
 			cancel()
-			_ = pw.Close()
+			// Keep the request incomplete until the decoder has stopped reading.
+			select {
+			case <-cancelledDecodeDone:
+			case <-time.After(time.Second):
+				t.Fatal("cancelled JSON decoder did not finish")
+			}
+			require.NoError(t, cancelWriter.Close())
 			select {
 			case err := <-result:
 				require.ErrorIs(t, err, context.Canceled)

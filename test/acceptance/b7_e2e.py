@@ -342,11 +342,14 @@ class RealBackend(BackendFixture):
         self.assertEqual(self.page.locator(".folder-card").count(),1001)
         png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
         self.page.locator("#file-input").set_input_files({"name":"image.png","mimeType":"image/png","buffer":png})
-        card = self.page.get_by_role("button",name="Preview image.png", exact=True)
+        # Upload verification is asynchronous. The preview appears after the
+        # client observes the commit and reloads the file listing.
+        expect(self.page.locator("#upload-summary")).to_have_text("1 of 1 uploaded to My files", timeout=20000)
+        card = self.page.locator("#file-list").get_by_role("button", name="Preview image.png", exact=True)
         expect(card).to_be_visible()
         card.click()
-        expect(self.page.locator("#preview-image")).to_be_visible()
         self.page.wait_for_function("() => document.getElementById('preview-image').naturalWidth===1")
+        expect(self.page.locator("#preview-image")).to_be_visible()
         with self.page.expect_download() as received:
             self.page.locator("#preview-download").click()
         download = received.value
