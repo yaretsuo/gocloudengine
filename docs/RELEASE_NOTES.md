@@ -9,7 +9,9 @@ GoCloudEngine is a single-host file cloud with isolated user accounts, TOTP, pub
 
 ## Acceptance status
 
-**NO-GO for publication.** On Debian 13 with 768 MiB RAM, 1 vCPU and no swap, the hour of normal load completed. Peak authentication left 59.43 MiB of available memory against a 64 MiB target. The minimum for RC1 remains unconfirmed. The full qualification at 1 GiB and GitHub Actions results for the tested revision are pending.
+The lightweight profile passed resource acceptance on Debian 13 with **1 GiB RAM and 1 vCPU** and swap disabled. Available memory stayed above 401.9 MiB during normal load and 311.0 MiB at peak. **2 GiB RAM is recommended.** The 768 MiB profile is experimental and unsupported.
+
+**NO-GO for publication** pending GitHub Actions CI, Security and Release results for the tested revision.
 
 Offline upgrades and rollback were exercised from Beta 3 (schema 12), Beta 5 (13), Beta 7 (14) and Beta 7 Final (15). The Beta 7 Final drill resumed a restored upload session and checked the completed file by SHA-256. [Upgrade and rollback](UPGRADE.md)
 

@@ -48,4 +48,4 @@ go build -mod=readonly -buildvcs=false -trimpath -o "$gce_bench/beta7" ./cmd/app
   --output artifacts/beta7/performance
 ```
 
-Локальные сырые данные сохранены в `artifacts/beta7/performance/{beta6,beta7,host}.json`. Это замеры клиента. Подтверждённый профиль сервера остаётся 768 МиБ RAM и 1 vCPU, с рекомендацией 1 ГиБ. Ресурсные испытания точного финального образа относятся к RC1. [Beta 6](BETA6_BENCHMARKS.md)
+Локальные сырые данные клиентских замеров сохранены в `artifacts/beta7/performance/{beta6,beta7,host}.json`. Ресурсные требования к серверу приведены отдельно для Beta 6 и RC1. [Beta 6](BETA6_BENCHMARKS.md) · [Приёмка RC1](RC1_ACCEPTANCE.md)

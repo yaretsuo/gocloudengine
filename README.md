@@ -66,9 +66,9 @@ Lightweight uses HAProxy on the host and a Unix socket authenticated by peer UID
 Both profiles accept the versioned archive or a registry image pinned by digest.
 [Installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [Release notes](docs/RELEASE_NOTES.md)
 
-RC1 completed the normal-load hour on **768 MiB RAM and 1 vCPU**. Peak authentication left
-59.43 MiB available against a 64 MiB target. The minimum for RC1 remains unconfirmed and
-the full 1 GiB qualification is pending. [RC1 acceptance](docs/RC1_ACCEPTANCE.md) · [Beta 6 benchmarks](docs/BETA6_BENCHMARKS.md)
+For the lightweight profile, RC1 requires **1 GiB RAM and 1 vCPU** for the whole server.
+**2 GiB RAM is recommended.** The 768 MiB profile is experimental and unsupported.
+[RC1 acceptance](docs/RC1_ACCEPTANCE.md)
 
 In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
 items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
