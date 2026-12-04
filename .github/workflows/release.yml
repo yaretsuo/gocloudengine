@@ -60,9 +60,11 @@ jobs:
             version="${CANDIDATE_VERSION:-dry-run-$GITHUB_SHA}"
           fi
           [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$ ]]
-          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
-          printf 'GHCR_IMAGE=ghcr.io/%s:%s\n' "${GITHUB_REPOSITORY,,}" "$version" >> "$GITHUB_ENV"
-          printf 'GHCR_DB_IMAGE=ghcr.io/%s-db:%s\n' "${GITHUB_REPOSITORY,,}" "$version" >> "$GITHUB_ENV"
+          {
+            printf 'VERSION=%s\n' "$version"
+            printf 'GHCR_IMAGE=ghcr.io/%s:%s\n' "${GITHUB_REPOSITORY,,}" "$version"
+            printf 'GHCR_DB_IMAGE=ghcr.io/%s-db:%s\n' "${GITHUB_REPOSITORY,,}" "$version"
+          } >> "$GITHUB_ENV"
       - name: Repeated reproducible binary build, SBOM, archive and checksums
         run: python3 scripts/ci/release.py --version "$VERSION"
       - name: Build linux/amd64 image with a local GHCR tag
