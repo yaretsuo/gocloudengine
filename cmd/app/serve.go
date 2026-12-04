@@ -54,6 +54,7 @@ func runServe(args []string) error {
 // A supplied listener lets integration tests exercise the production composition
 // without a port-reservation race. Production passes nil and binds the configured listener.
 func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
+	startedAt := time.Now()
 	log := newLogger(cfg)
 	slog.SetDefault(log)
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -186,7 +187,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	if err != nil {
 		return err
 	}
-	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
+	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log).
+		WithAdminCleanup(confirmations, cfg.AuditRetention)
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
 	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
 		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
@@ -248,6 +250,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		Issuer:            issuer,
 		AuthHandler:       auth.NewHandler(authSvc),
 		Confirmations:     confirmations,
+		Statistics:        administration.StatisticsOptions{Version: Version, StartedAt: startedAt, Reconciler: reconciler},
 		DefaultQuota:      cfg.DefaultQuota,
 		UserHandler:       users.NewHandler(userSvc),
 		FilesHandler:      files.NewHandler(fileSvc, multipartLimit),

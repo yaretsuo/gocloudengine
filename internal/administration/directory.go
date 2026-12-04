@@ -82,12 +82,21 @@ func collectPage[T any](rows *sql.Rows, limit int, scan func(*sql.Rows) (T, uuid
 	return p, rows.Err()
 }
 
-func (s *Service) listAccounts(ctx context.Context, p pageRequest, search string, role users.Role, blocked *bool) (page[accountView], error) {
-	// A literal case-insensitive substring keeps wildcard characters in emails literal.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+accountColumns+` FROM users
+type accountFilters struct {
+	search  string
+	role    users.Role
+	blocked *bool
+}
+
+// A literal case-insensitive substring keeps wildcard characters in emails literal.
+const accountPageSQL = `FROM users
 		WHERE id>$1 AND ($2='' OR strpos(email,lower($2))>0)
 		  AND ($3='' OR role=$3) AND ($4::boolean IS NULL OR (blocked_at IS NOT NULL)=$4)
-		ORDER BY id LIMIT $5`, p.after, search, role, blocked, p.limit+1)
+		ORDER BY id LIMIT $5`
+
+func (s *Service) listAccounts(ctx context.Context, p pageRequest, filters accountFilters) (page[accountView], error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+accountColumns+` `+accountPageSQL,
+		p.after, filters.search, filters.role, filters.blocked, p.limit+1)
 	if err != nil {
 		return page[accountView]{}, err
 	}
@@ -104,6 +113,13 @@ type sessionView struct {
 	FamilyExpiresAt  time.Time `json:"family_expires_at"`
 }
 
+// Shared by the RC3.5 directory and the security summary. These predicates
+// match the account and refresh-family eligibility checks of B4.
+const activeSessionSQL = `t.revoked_at IS NULL
+	AND t.expires_at>statement_timestamp() AND t.family_expires_at>statement_timestamp()
+	AND u.blocked_at IS NULL AND NOT u.password_change_required
+	AND t.security_version=u.security_version AND t.mfa=(COALESCE(u.otp_secret,'')<>'')`
+
 func (s *Service) listSessions(ctx context.Context, id uuid.UUID, p pageRequest) (page[sessionView], error) {
 	var exists bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM users WHERE id=$1)`, id).Scan(&exists); err != nil {
@@ -117,10 +133,7 @@ func (s *Service) listSessions(ctx context.Context, id uuid.UUID, p pageRequest)
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON (t.family_id)
 		t.family_id,t.created_at,t.expires_at,t.family_expires_at
 		FROM refresh_tokens t JOIN users u ON u.id=t.user_id
-		WHERE t.user_id=$1 AND t.family_id>$2 AND t.revoked_at IS NULL
-		  AND t.expires_at>statement_timestamp() AND t.family_expires_at>statement_timestamp()
-		  AND u.blocked_at IS NULL AND NOT u.password_change_required
-		  AND t.security_version=u.security_version AND t.mfa=(COALESCE(u.otp_secret,'')<>'')
+		WHERE t.user_id=$1 AND t.family_id>$2 AND `+activeSessionSQL+`
 		ORDER BY t.family_id,t.created_at DESC,t.id DESC LIMIT $3`, id, p.after, p.limit+1)
 	if err != nil {
 		return page[sessionView]{}, err

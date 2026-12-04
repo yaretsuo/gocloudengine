@@ -373,6 +373,14 @@ func TestRC35AdminAuditRollbackAndUnknownCommit(t *testing.T) {
 	outcome := decodeJSON[commitResult](t, r.Body)
 	require.NotEqual(t, uuid.Nil, outcome.OperationID)
 	require.NotEqual(t, newID, outcome.OperationID)
+	synced := rc36Read(t, f.h, "audit?operation_id="+outcome.OperationID.String(), access, 200)
+	entries := decodeJSON[rc35Page](t, synced.Body).Items
+	require.Len(t, entries, 1)
+	entry := entries[0]
+	require.Equal(t, outcome.OperationID.String(), entry["operation_id"])
+	require.Equal(t, newID.String(), entry["target_id"])
+	require.Equal(t, "create_user", entry["action"])
+	require.NotContains(t, string(synced.Body), rc35Temp)
 	var targetID uuid.UUID
 	require.NoError(t, f.admin.QueryRow(`SELECT target_id FROM admin_audit WHERE id=$1 AND action='create_user'`, outcome.OperationID).Scan(&targetID))
 	require.Equal(t, newID, targetID)

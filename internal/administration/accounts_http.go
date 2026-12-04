@@ -26,12 +26,7 @@ const confirmationHeader = "X-Admin-Confirmation"
 // AccountRoutes attaches the account API to the authenticated admin router.
 func (c *Confirmations) AccountRoutes(r chi.Router, defaultQuota int64) {
 	r.Group(func(r chi.Router) {
-		r.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "no-store")
-				next.ServeHTTP(w, r)
-			})
-		})
+		r.Use(noStore)
 		r.Get("/users", c.listAccountsHTTP)
 		r.Post("/users", c.accountWrite(ActionCreateUser, defaultQuota))
 		r.Get("/users/{id}", c.readAccountHTTP)
@@ -44,35 +39,41 @@ func (c *Confirmations) AccountRoutes(r chi.Router, defaultQuota int64) {
 }
 
 func (c *Confirmations) listAccountsHTTP(w http.ResponseWriter, r *http.Request) {
-	query, p, err := readPageRequest(r)
+	p, filters, err := readAccountPage(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	search := strings.TrimSpace(query.Get("q"))
-	role := users.Role(query.Get("role"))
-	if len(search) > 254 || !utf8.ValidString(search) || strings.ContainsRune(search, 0) ||
-		(role != "" && role != users.RoleUser && role != users.RoleAdmin) {
-		httpx.WriteError(w, r, apperr.Validation("invalid user search or role filter"))
-		return
-	}
-	var blocked *bool
-	if raw := query.Get("blocked"); raw != "" {
-		if raw != "true" && raw != "false" {
-			httpx.WriteError(w, r, apperr.Validation("blocked must be true or false"))
-			return
-		}
-		value := raw == "true"
-		blocked = &value
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	result, err := c.admin.listAccounts(ctx, p, search, role, blocked)
+	result, err := c.admin.listAccounts(ctx, p, filters)
 	if err != nil {
 		httpx.WriteError(w, r, databaseError(ctx, err, "could not list accounts"))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, result)
+}
+
+func readAccountPage(r *http.Request) (pageRequest, accountFilters, error) {
+	query, p, err := readPageRequest(r)
+	if err != nil {
+		return p, accountFilters{}, err
+	}
+	search := strings.TrimSpace(query.Get("q"))
+	role := users.Role(query.Get("role"))
+	if len(search) > 254 || !utf8.ValidString(search) || strings.ContainsRune(search, 0) ||
+		(role != "" && role != users.RoleUser && role != users.RoleAdmin) {
+		return p, accountFilters{}, apperr.Validation("invalid user search or role filter")
+	}
+	var blocked *bool
+	if raw := query.Get("blocked"); raw != "" {
+		if raw != "true" && raw != "false" {
+			return p, accountFilters{}, apperr.Validation("blocked must be true or false")
+		}
+		value := raw == "true"
+		blocked = &value
+	}
+	return p, accountFilters{search: search, role: role, blocked: blocked}, nil
 }
 
 func (c *Confirmations) readAccountHTTP(w http.ResponseWriter, r *http.Request) {
@@ -113,16 +114,14 @@ func (c *Confirmations) listSessionsHTTP(w http.ResponseWriter, r *http.Request)
 }
 
 func readPageRequest(r *http.Request) (url.Values, pageRequest, error) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
+	query, err := parsePageQuery(r)
 	if err != nil {
-		return nil, pageRequest{}, apperr.Validation("invalid query parameters")
+		return nil, pageRequest{}, err
 	}
 	p := pageRequest{limit: 50}
-	if query.Has("limit") {
-		p.limit, err = strconv.Atoi(query.Get("limit"))
-		if err != nil || p.limit < 1 || p.limit > maxPageSize {
-			return nil, pageRequest{}, apperr.Validation("limit must be between 1 and 100")
-		}
+	p.limit, err = pageLimit(query)
+	if err != nil {
+		return nil, pageRequest{}, err
 	}
 	if query.Has("cursor") {
 		p.after, err = parseOperationID(query.Get("cursor"))
@@ -131,6 +130,32 @@ func readPageRequest(r *http.Request) (url.Values, pageRequest, error) {
 		}
 	}
 	return query, p, nil
+}
+
+func parsePageQuery(r *http.Request) (url.Values, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, apperr.Validation("invalid query parameters")
+	}
+	return query, nil
+}
+
+func pageLimit(query url.Values) (int, error) {
+	if !query.Has("limit") {
+		return 50, nil
+	}
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil || limit < 1 || limit > maxPageSize {
+		return 0, apperr.Validation("limit must be between 1 and 100")
+	}
+	return limit, nil
+}
+
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (c *Confirmations) accountWrite(action Action, defaultQuota int64) http.HandlerFunc {

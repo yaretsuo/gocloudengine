@@ -66,6 +66,11 @@ func (l *rc34Log) String() string {
 
 func newRC34Fixture(t *testing.T) *rc34Fixture {
 	t.Helper()
+	return newRC34FixtureWithDeps(t, nil)
+}
+
+func newRC34FixtureWithDeps(t *testing.T, configure func(*httpapi.Deps)) *rc34Fixture {
+	t.Helper()
 	f := &rc34Fixture{rc33DB: newRC33DB(t, true), tag: "rc34_" + uuid.NewString()}
 	db := rc33Open(t, f.taggedDSN(t, f.tag))
 	require.NoError(t, database.CheckRuntimeRole(t.Context(), db))
@@ -78,6 +83,9 @@ func newRC34Fixture(t *testing.T) *rc34Fixture {
 		deps.Confirmations = f.confirmations
 		deps.DefaultQuota = 1 << 30
 		deps.Log = slog.New(slog.NewTextHandler(&f.log, nil))
+		if configure != nil {
+			configure(deps)
+		}
 	})
 	var err error
 	f.hash, err = users.HashPassword(testPassword)

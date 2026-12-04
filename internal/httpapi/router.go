@@ -19,6 +19,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/downloads"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
@@ -35,6 +36,7 @@ type Deps struct {
 	Issuer            *auth.TokenIssuer
 	AuthHandler       *auth.Handler
 	Confirmations     *administration.Confirmations
+	Statistics        administration.StatisticsOptions
 	DefaultQuota      int64
 	UserHandler       *users.Handler
 	FilesHandler      *files.Handler
@@ -139,6 +141,13 @@ func NewRouter(d Deps) http.Handler {
 					r.Use(httpx.RequireAdmin)
 					r.With(otpLimit).Post("/reauth", d.Confirmations.ReauthHTTP)
 					d.Confirmations.AccountRoutes(r, d.DefaultQuota)
+					options := d.Statistics
+					if store, ok := d.Storage.(interface {
+						Capacity() (resource.Capacity, error)
+					}); ok && options.Capacity == nil {
+						options.Capacity = store.Capacity
+					}
+					d.Confirmations.ReadRoutes(r, options)
 				})
 			}
 
@@ -228,6 +237,12 @@ func readinessGate(check func(context.Context) error) func(http.Handler) http.Ha
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/healthz", "/readyz", "/metrics":
+				next.ServeHTTP(w, r)
+				return
+			}
+			// A valid administrator can inspect PostgreSQL readiness and pool
+			// state while applications on the readiness gate are unavailable.
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/overview" {
 				next.ServeHTTP(w, r)
 				return
 			}
