@@ -66,9 +66,9 @@ Lightweight uses HAProxy on the host and a Unix socket authenticated by peer UID
 Both profiles accept the versioned archive or a registry image pinned by digest.
 [Installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [Release notes](docs/RELEASE_NOTES.md)
 
-Beta 6 confirmed **768 MiB RAM and 1 vCPU** for the entire lightweight server.
-The RC1 acceptance report records the minimum for the candidate with chunked uploads, the
-tested digest and the release decision. [RC1 acceptance](docs/RC1_ACCEPTANCE.md) · [Beta 6 benchmarks](docs/BETA6_BENCHMARKS.md)
+RC1 completed the normal-load hour on **768 MiB RAM and 1 vCPU**. Peak authentication left
+59.43 MiB available against a 64 MiB target. The minimum for RC1 remains unconfirmed and
+the full 1 GiB qualification is pending. [RC1 acceptance](docs/RC1_ACCEPTANCE.md) · [Beta 6 benchmarks](docs/BETA6_BENCHMARKS.md)
 
 In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
 items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
@@ -365,7 +365,7 @@ Upgrade to schema 15 with writers and maintenance stopped and a verified paired 
 
 Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
 
-The browser uses `/api/v1/upload-sessions`. Old clients can continue to use `POST /api/v1/files` with its finite multipart budget. A positive `MAX_UPLOAD_BYTES` limits both paths. The largest completed upload and download in the local acceptance run was 10 GiB. [Configuration and measured limits](docs/BETA7_LARGE_FILES.md)
+The browser uses `/api/v1/upload-sessions`. Old clients can continue to use `POST /api/v1/files` with its finite multipart budget. A positive `MAX_UPLOAD_BYTES` limits both paths. Beta 7 Final completed a 10 GiB upload and download. The RC1 acceptance report records the transfers repeated on the release candidate. [Beta 7 limits](docs/BETA7_LARGE_FILES.md) · [RC1 acceptance](docs/RC1_ACCEPTANCE.md)
 
 The supported deployment uses one application instance with local storage. Folder pages max/default 1000, UI pages
 200. Live keyset pages reflect current data. Browser-native downloads stream directly, PDF preview uses bounded Range reads, and image preview uses a bounded Blob. Local Put success means file and required

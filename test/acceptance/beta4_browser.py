@@ -279,7 +279,7 @@ class Beta4(BackendFixture):
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         toggle = page.locator("#sidebar-toggle")
         expect(toggle).to_have_attribute("aria-expanded", "false")
-        self.assertTrue(page.locator("#sidebar").evaluate("el => el.inert"))
+        expect(page.locator("#sidebar")).to_have_attribute("inert", "")
         toggle.focus()
         page.keyboard.press("Enter")
         expect(page.locator("#sidebar-close")).to_be_focused()

@@ -1,6 +1,8 @@
 # Установка и эксплуатация lightweight
 
-Beta 6 подтвердила **768 МиБ RAM и 1 vCPU** для всего сервера с Docker, PostgreSQL и HAProxy. На 512 МиБ пиковый вход с Argon2id вызывал системный OOM. Применимость минимума к схеме 15 и нагрузке с Chunked Upload указана в приёмке RC1. Профиль рассчитан на Linux amd64, rootful Docker Engine 29.7+ с cgroup v2, Docker Compose, один экземпляр GoCloudEngine, PostgreSQL 16 или 17 и локальное хранилище. HAProxy 3.0+ работает на хосте. Для подготовки секретов и backup используется Python 3. [Приёмка RC1](RC1_ACCEPTANCE.md) · [Результаты Beta 6](BETA6_BENCHMARKS.md)
+Для RC1 минимум **768 МиБ RAM и 1 vCPU** пока не подтверждён. Час штатной нагрузки на этом стенде завершён, а пик оставил 59,43 МиБ `MemAvailable` при цели 64 МиБ. Следующий профиль для полной проверки — **1 ГиБ RAM и 1 vCPU**. [Приёмка RC1](RC1_ACCEPTANCE.md)
+
+Профиль рассчитан на Linux amd64, rootful Docker Engine 29.7+ с cgroup v2, Docker Compose, один экземпляр GoCloudEngine, PostgreSQL 16 или 17 и локальное хранилище. HAProxy 3.0+ работает на хосте. Для подготовки секретов и backup используется Python 3. [Исторические результаты Beta 6](BETA6_BENCHMARKS.md)
 
 В Compose постоянно работают `app` и `db`. Портов на хосте у них нет. HAProxy принимает TLS и открывает Unix-сокет из выделенного каталога. Приложение сверяет Linux UID соединения с `TLS_PROXY_UID`. Требуется отдельный пользователь прокси. Этот профиль проверен с отображением UID rootful Docker по умолчанию. Для user namespace remapping или rootless Docker нужен отдельный стенд проверки идентификаторов и прав. [Профиль Compose](../docker-compose.lightweight.yml)
 
