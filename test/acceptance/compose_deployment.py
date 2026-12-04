@@ -16,9 +16,11 @@ import secrets
 import socket
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -63,11 +65,27 @@ class Stack:
         self.compose("up", "-d", "--wait", "--wait-timeout", "60", *services,
                      input=b"y\ny\ny\n")
 
-    def request(self, path, *, headers=None, data=None, token=None):
+    def restart_all(self):
+        self.compose("restart")
+        # Compose may return while one-shot commands are still executing.
+        jobs = {"secrets-init", "db-bootstrap", "migrate", "db-grants"}
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            output = self.compose("ps", "-a", "--format", "{{.Service}} {{.State}} {{.ExitCode}}",
+                                  stdout=subprocess.PIPE, text=True).stdout
+            outcomes = {service: (state, code) for service, state, code in
+                        map(str.split, output.splitlines()) if service in jobs}
+            if outcomes.keys() == jobs and all(state == "exited" for state, _ in outcomes.values()):
+                assert all(code == "0" for _, code in outcomes.values()), outcomes
+                return
+            time.sleep(.5)
+        raise AssertionError(f"one-shot services did not finish after restart: {outcomes}")
+
+    def request(self, path, *, headers=None, data=None, token=None, method=None):
         headers = dict(headers or {})
         if token:
             headers["Authorization"] = "Bearer " + token
-        request = urllib.request.Request(self.url + path, headers=headers, data=data)
+        request = urllib.request.Request(self.url + path, headers=headers, data=data, method=method)
         try:
             response = self.opener.open(request, timeout=15)
         except urllib.error.HTTPError as error:
@@ -95,6 +113,49 @@ class Stack:
 
     def close(self):
         self.compose("down", "--volumes", "--remove-orphans")
+
+
+def start_upload(stack, access, chunk, tail):
+    status, body = stack.request("/api/v1/upload-sessions", token=access,
+                                 data=json.dumps(dict(request_id=str(uuid.uuid4()),
+                                                      name="resume-after-restore.bin",
+                                                      size=len(chunk) + len(tail))).encode(),
+                                 headers={"Content-Type": "application/json"})
+    assert status == 201
+    upload = json.loads(body)
+    assert upload["chunk_bytes"] == len(chunk)
+    path = "/api/v1/upload-sessions/" + upload["id"]
+    status, body = stack.request(path + "/parts/0", token=access, data=chunk, method="PUT")
+    assert status == 200
+    confirmed = json.loads(body)
+    assert confirmed["confirmed_bytes"] == len(chunk)
+    return path, confirmed["prefix_sha256"]
+
+
+def resume_upload(stack, access, path, prefix, chunk, tail):
+    status, body = stack.request(path, token=access)
+    assert status == 200
+    saved = json.loads(body)
+    assert (saved["confirmed_bytes"], saved["prefix_sha256"]) == (len(chunk), prefix)
+    status, body = stack.request(f"{path}/parts/{len(chunk)}", token=access, data=tail, method="PUT")
+    assert status == 200 and json.loads(body)["confirmed_bytes"] == len(chunk) + len(tail)
+    assert stack.request(path + "/finalize", token=access, method="POST")[0] in (200, 202)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        status, body = stack.request(path, token=access)
+        assert status == 200
+        state = json.loads(body)
+        assert not state.get("finalize_error") and state["state"] not in ("aborted", "expired")
+        if state["state"] == "committed":
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError("restored upload did not finalize")
+    status, body = stack.request(f"/api/v1/files/{state['file_id']}/content", token=access)
+    expected = hashlib.sha256(chunk)
+    expected.update(tail)
+    assert status == 200 and len(body) == len(chunk) + len(tail)
+    assert hashlib.sha256(body).digest() == expected.digest()
 
 
 def drill(source, restored, archive):
@@ -142,11 +203,13 @@ def drill(source, restored, archive):
     assert file["sha256"] == hashlib.sha256(payload).hexdigest()
     download = f"/api/v1/files/{file['id']}/content"
 
-    source.compose("down")
+    source.restart_all()
     source.start()
     assert source.request("/setup")[0] == 404
     assert source.request(download, token=access) == (200, payload)
 
+    chunk, tail = b"x" * (32 << 20), b"restored upload"
+    session, prefix = start_upload(source, access, chunk, tail)
     blocked = source.operations("run", "--rm", "--no-deps", "-T", "backup",
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     assert blocked.returncode != 0 and not blocked.stdout and b"storage is busy" in blocked.stderr
@@ -163,8 +226,10 @@ def drill(source, restored, archive):
     restored.start()
     assert restored.request("/setup")[0] == 404
     assert restored.request(download, token=access)[0] == 401
-    assert restored.request(download, token=restored.login(winner, password)) == (200, payload)
-    print("PASS: schema 15, one-time setup, race and replay, restart, upload/download, backup and restore")
+    access = restored.login(winner, password)
+    assert restored.request(download, token=access) == (200, payload)
+    resume_upload(restored, access, session, prefix, chunk, tail)
+    print("PASS: schema 15, one-time setup, restart, backup/restore, resumed upload and SHA-256")
 
 
 def main():

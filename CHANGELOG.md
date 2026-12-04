@@ -8,6 +8,8 @@
 - Publish HTTP on loopback by default and support a host HTTPS reverse proxy.
 - Back up and restore PostgreSQL and files together, including resumable upload state.
 - Keep the RC1 production and lightweight profiles and support importing a verified RC1 backup.
+- Wait for PostgreSQL before one-shot jobs connect and serialize role provisioning during restart.
+- Use PostgreSQL 16.16, patched Alpine packages and a Distroless Debian 13 runtime.
 
 ## v1.0.0-rc.1
 

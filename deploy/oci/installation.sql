@@ -1,6 +1,8 @@
 -- Run by the Docker deployment after application migrations. This schema is
 -- independent of the RC1/A02 migration catalog and is included in backups.
 BEGIN;
+-- Match the lock in roles.sql while changing deployment schema and grants.
+SELECT pg_catalog.pg_advisory_xact_lock(1717367941, 1);
 SET LOCAL ROLE gce_migration;
 CREATE SCHEMA IF NOT EXISTS gce_deploy AUTHORIZATION gce_migration;
 REVOKE ALL ON SCHEMA gce_deploy FROM PUBLIC, gce_runtime;

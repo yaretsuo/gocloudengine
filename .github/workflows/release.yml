@@ -62,6 +62,7 @@ jobs:
           [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$ ]]
           printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'GHCR_IMAGE=ghcr.io/%s:%s\n' "${GITHUB_REPOSITORY,,}" "$version" >> "$GITHUB_ENV"
+          printf 'GHCR_DB_IMAGE=ghcr.io/%s-db:%s\n' "${GITHUB_REPOSITORY,,}" "$version" >> "$GITHUB_ENV"
       - name: Repeated reproducible binary build, SBOM, archive and checksums
         run: python3 scripts/ci/release.py --version "$VERSION"
       - name: Build linux/amd64 image with a local GHCR tag
@@ -75,7 +76,7 @@ jobs:
         run: |
           docker build --platform linux/amd64 --target deployment-db \
             --build-arg VERSION="$VERSION" --build-arg REVISION="$REVISION" \
-            -t "ghcr.io/${GITHUB_REPOSITORY,,}-db:$VERSION" . > dist/deployment-db-build.log 2>&1
+            -t "$GHCR_DB_IMAGE" . > dist/deployment-db-build.log 2>&1
       - name: Production TLS/readiness/grants and isolated paired restore drill
         run: python3 test/acceptance/b2_smoke.py --version "$VERSION" > dist/production-restore.log 2>&1
       - name: Lightweight TLS, Unix ingress and resumable upload
@@ -89,13 +90,24 @@ jobs:
       - name: Test dependency audit (independently visible and blocking)
         if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
         run: python3 scripts/ci/scan.py --output dist/security --check-gate test
+      - name: Deployment PostgreSQL image vulnerability gate
+        run: |
+          trivy="$(python3 scripts/ci/tools.py trivy)"
+          "$trivy" image --image-src docker --platform linux/amd64 --scanners vuln \
+            --skip-db-update --cache-dir .tools/trivy-cache --ignorefile= --no-progress \
+            --list-all-pkgs --severity HIGH,CRITICAL --exit-code 1 \
+            --format json --output dist/security/deployment-db-vulnerabilities.json "$GHCR_DB_IMAGE"
+          python3 -c 'import json; inventory = json.load(open("dist/security/deployment-db-vulnerabilities.json")); assert {"alpine", "gobinary"} <= {r["Type"] for r in inventory["Results"] if r.get("Packages")}'
       - name: Export candidate image, installation kit and final checksums
         run: |
           python3 scripts/ci/bundle.py --version "$VERSION" --output dist/deployment
-          sed "s/:v1\.0\.0-rc\.2$/:$VERSION/" deploy/oci/compose.yaml > dist/deployment/compose.yaml
+          sed -e "s|ghcr.io/yaretsuo/gocloudengine-db:v1.0.0-rc.2|$GHCR_DB_IMAGE|" \
+              -e "s|ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.2|$GHCR_IMAGE|" \
+              deploy/oci/compose.yaml > dist/deployment/compose.yaml
           docker compose --env-file /dev/null -f dist/deployment/compose.yaml --profile ops config --quiet
-          docker image save -o "dist/deployment/gocloudengine-db-$VERSION-linux-amd64.tar" "ghcr.io/${GITHUB_REPOSITORY,,}-db:$VERSION"
-          PYTHONPATH=scripts/ci python3 -c 'from pathlib import Path; from release import checksums; checksums(Path("dist"))'
+          python3 test/acceptance/compose_deployment.py dist/deployment/compose.yaml > dist/docker-deployment.log 2>&1
+          docker image save --platform linux/amd64 -o "dist/deployment/gocloudengine-db-$VERSION-linux-amd64.tar" "$GHCR_DB_IMAGE"
+          PYTHONPATH=scripts/ci python3 -c 'from pathlib import Path; from release import checksums; checksums(Path("dist/deployment")); checksums(Path("dist"))'
           (cd dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('dist/**', 'artifacts/docker/**') != '' }}

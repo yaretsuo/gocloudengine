@@ -1,5 +1,7 @@
 name: gocloudengine
 
+x-postgres-image: &postgres-image ghcr.io/yaretsuo/gocloudengine-db:v1.0.0-rc.2
+
 x-sandbox: &sandbox
   platform: linux/amd64
   read_only: true
@@ -21,7 +23,7 @@ x-app: &app
 
 x-postgres: &postgres
   <<: *sandbox
-  image: ghcr.io/yaretsuo/gocloudengine-db:v1.0.0-rc.2
+  image: *postgres-image
   user: "70:70"
   networks: [database]
   tmpfs:
@@ -30,7 +32,7 @@ x-postgres: &postgres
 
 x-db-roles: &db-roles
   <<: *postgres
-  entrypoint: [sh, /opt/gce/roles.sh]
+  entrypoint: [sh, /opt/gce/wait-db.sh, sh, /opt/gce/roles.sh]
   environment:
     PGHOST: db
     PGDATABASE: gocloudengine
@@ -134,8 +136,13 @@ services:
 
   migrate:
     <<: *app
+    image: *postgres-image
+    entrypoint: [sh, /opt/gce/wait-db.sh, /app]
     command: [migrate, up]
     environment:
+      PGHOST: db
+      PGUSER: gce_migration
+      PGDATABASE: gocloudengine
       DATABASE_URL_FILE: /run/gce/migration/private/dsn
       GOMAXPROCS: "1"
     volumes: [migration:/run/gce/migration:ro]

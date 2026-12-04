@@ -168,17 +168,46 @@ cd /protected/rc1-backup
 RC2 использует PostgreSQL 16.
 [Production](INSTALL.md) · [Lightweight](LIGHTWEIGHT.md)
 
+## Перезапуск
+
+Сохраняйте имя проекта и тома. Для перезапуска только приложения остановите
+`app` и дождитесь его готовности через `up`.
+
+```sh
+gce stop app
+gce up -d --wait app
+```
+
+Для перезапуска приложения вместе с PostgreSQL выполните полный цикл.
+
+```sh
+gce stop app db
+gce up -d --wait
+```
+
+`up --wait` учитывает готовность PostgreSQL и результаты одноразовых задач.
+Команда `restart` по всему проекту запускает и одноразовые задачи, а их
+успешное завершение не входит в результат команды. После такого запуска
+выполните `gce up -d --wait` и проверьте состояние контейнеров через `gce ps -a`.
+
 ## Подготовка артефакта к публикации
 
 Сборочная цель Dockerfile по умолчанию создаёт приложение, цель
 `deployment-db` создаёт образ PostgreSQL с SQL и командами обслуживания.
-После отдельного разрешения публикации загрузите оба образа с тегами из
-`deploy/oci/compose.yaml`. Затем упакуйте тот же файл штатным Compose в
-формате OCI 1.1. Упаковка проверена на Docker Compose 5.8.1. Используйте
-пустой env-файл при публикации.
+Workflow Release candidate собирает оба образа и выдаёт проверенный
+`dist/deployment/compose.yaml` рядом с архивами и контрольными суммами.
+Используйте архивы и файл Compose из одной успешной сборки нужного SHA.
+После отдельного разрешения на публикацию войдите в GHCR и выполните команды
+из каталога `dist/deployment`. Упаковка OCI 1.1 проверена на Compose 5.8.1.
 
 ```sh
-docker compose --env-file /dev/null -f deploy/oci/compose.yaml --profile ops publish \
+sha256sum -c SHA256SUMS
+docker load -i gocloudengine-v1.0.0-rc.2-linux-amd64-image.tar.gz
+docker load -i gocloudengine-db-v1.0.0-rc.2-linux-amd64.tar
+docker tag gocloudengine:v1.0.0-rc.2 ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.2
+docker push ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.2
+docker push ghcr.io/yaretsuo/gocloudengine-db:v1.0.0-rc.2
+docker compose --env-file /dev/null -f compose.yaml --profile ops publish \
   --oci-version 1.1 --resolve-image-digests \
   ghcr.io/yaretsuo/gocloudengine-stack:v1.0.0-rc.2
 ```

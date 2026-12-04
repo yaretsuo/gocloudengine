@@ -83,8 +83,9 @@ gce run --rm --no-deps -T setup-token
 When Compose finishes starting the stack, open <http://127.0.0.1:8080/setup>.
 Paste the one-time token and set your email, password and quota. Compose pulls the
 images automatically and provisions the database, schema and volume-backed
-credentials. Use `GCE_PORT` to change the loopback port. The target for the base
-profile is **1 GiB RAM and 1 vCPU**. [HTTPS, backups, restore and upgrades](docs/DOCKER_DEPLOYMENT.md)
+credentials. Use `GCE_PORT` to change the loopback port. The base profile passed
+local acceptance with **1 GiB RAM, 1 vCPU and swap disabled**.
+[HTTPS, backups, restore and upgrades](docs/DOCKER_DEPLOYMENT.md) · [RC2 release notes](docs/RELEASE_NOTES.md)
 
 The existing production and lightweight profiles remain available.
 [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [RC1 acceptance](docs/RC1_ACCEPTANCE.md)
