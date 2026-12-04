@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -47,6 +48,8 @@ type Config struct {
 	TrustProxy       bool
 	TrustedProxies   []netip.Prefix
 	Production       bool
+	OCI              bool
+	SetupTokenHash   string
 	MetricsEnabled   bool
 	ArgonHeapReclaim bool
 
@@ -112,7 +115,15 @@ func Load() (Config, error) {
 	if cfg.JWTSecret, err = secret("JWT_SECRET"); err != nil {
 		return Config{}, err
 	}
-	cfg.Production = env("APP_ENV", "development") == "production"
+	appEnv := env("APP_ENV", "development")
+	cfg.OCI = appEnv == "oci"
+	cfg.Production = appEnv == "production" || (cfg.OCI && strings.HasPrefix(cfg.PublicURL, "https://"))
+	if cfg.OCI {
+		cfg.SetupTokenHash, err = secret("SETUP_TOKEN_HASH")
+		if err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.TrustedProxies, err = httpx.ParseTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS")); err != nil {
 		return Config{}, err
 	}
@@ -258,6 +269,14 @@ func (c Config) validate() error {
 	}
 	if err := validatePublicURL(c.PublicURL, c.Production); err != nil {
 		return err
+	}
+	if c.OCI {
+		if err := validateOCIURL(c.PublicURL, c.TrustProxy); err != nil {
+			return err
+		}
+		if _, err := hex.DecodeString(c.SetupTokenHash); err != nil || len(c.SetupTokenHash) != 64 {
+			return fmt.Errorf("OCI deployment requires a SHA-256 setup token digest")
+		}
 	}
 	if c.Production {
 		if !c.TrustProxy {

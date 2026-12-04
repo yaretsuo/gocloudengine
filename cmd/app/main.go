@@ -29,6 +29,7 @@ Usage:
   app fsck [--batch N] [--samples N] [--metadata-only]  read-only audit
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics
+  app setup-token                   show the pending OCI installation token
   app version                       print the build version
 
 Environment is documented in .env.example.
@@ -62,6 +63,12 @@ func run(args []string) error {
 		return runHealthcheck(args[1:])
 	case "diagnostics":
 		return runDiagnostics(args[1:])
+	case "setup-token":
+		return runSetupToken(args[1:])
+	case "deployment-init":
+		return runDeploymentInit(args[1:])
+	case "deployment-unpack":
+		return runDeploymentUnpack(args[1:])
 	case "version":
 		fmt.Println(Version)
 		return nil

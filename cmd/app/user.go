@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/deployment"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 )
@@ -68,6 +69,11 @@ func runUser(args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockUserWrites(cfg)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -104,6 +110,11 @@ func runSetQuota(args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockUserWrites(cfg)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db, err := database.Open(ctx, cfg.DatabaseURL)
@@ -159,6 +170,11 @@ func runResetPassword(args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockUserWrites(cfg)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db, err := database.Open(ctx, cfg.DatabaseURL)
@@ -172,4 +188,15 @@ func runResetPassword(args []string) error {
 	}
 	fmt.Println("Password reset. Existing sessions were revoked.")
 	return nil
+}
+
+func lockUserWrites(cfg config.Config) (func(), error) {
+	if !cfg.OCI {
+		return func() {}, nil
+	}
+	file, err := deployment.LockWriters(cfg.StorageRoot)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
 }

@@ -14,6 +14,23 @@ RUN go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w -buildid= -
 	&& touch /out/data/.keep \
 	&& chown -R 65532:65532 /out/data
 
+FROM postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139 AS deployment-db
+
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source="https://github.com/yaretsuo/gocloudengine" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
+COPY deploy/postgres/lightweight.conf /opt/gce/postgres.conf
+COPY deploy/postgres/roles.sh deploy/postgres/roles.sql deploy/oci/installation.sql deploy/oci/ops.sh /opt/gce/
+COPY --from=builder /out/app /app
+RUN mkdir -p /work /data && touch /work/.keep /data/.keep \
+    && chown -R 65532:65532 /work /data
+ENV STORAGE_ROOT=/data
+# PostgreSQL starts as its own UID. One-shot tools explicitly use their own UID.
+USER 70:70
+
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 ARG VERSION=dev

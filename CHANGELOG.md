@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-rc.2
+
+- Install the same prebuilt Linux images from a standalone Compose file or an OCI artifact.
+- Provision PostgreSQL, separate database roles and volume-backed credentials automatically.
+- Create the first account with a one-time web setup token and choose a storage quota.
+- Publish HTTP on loopback by default and support a host HTTPS reverse proxy.
+- Back up and restore PostgreSQL and files together, including resumable upload state.
+- Keep the RC1 production and lightweight profiles and support importing a verified RC1 backup.
+
 ## v1.0.0-rc.1
 
 - The release workflow builds a Linux amd64 candidate with a local GHCR tag, checks both deployment profiles and assembles one installer for production and lightweight.
