@@ -124,6 +124,7 @@ func NewRouter(d Deps) http.Handler {
 		otpLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
 
 		r.With(loginLimit).Post("/auth/login", d.AuthHandler.Login)
+		r.With(loginLimit).Post("/auth/password/complete", d.AuthHandler.CompletePasswordChange)
 		r.Post("/auth/refresh", d.AuthHandler.Refresh)
 		r.Post("/auth/logout", d.AuthHandler.Logout)
 

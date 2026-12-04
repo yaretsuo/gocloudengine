@@ -86,6 +86,17 @@ func (f *fakeUserStore) WithAuthTx(database.Querier) users.AuthStore { return f 
 func (f *fakeUserStore) LockByID(ctx context.Context, id uuid.UUID) (users.User, error) {
 	return f.ByID(ctx, id)
 }
+func (f *fakeUserStore) CompletePasswordChange(ctx context.Context, id uuid.UUID, hash string) (int64, error) {
+	u, err := f.ByID(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	u.PasswordHash = hash
+	u.PasswordChangeRequired = false
+	u.SecurityVersion++
+	f.save(u)
+	return u.SecurityVersion, nil
+}
 func (f *fakeUserStore) ConsumeOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
 	u, e := f.ByID(ctx, id)
 	if e != nil {

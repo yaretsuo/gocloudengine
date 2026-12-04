@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -74,6 +75,39 @@ func rc3Session(t *testing.T, db *sql.DB, owner uuid.UUID) auth.TokenPair {
 	return session
 }
 
+// Schema 15 is offline during the migration. Seed the RC2 token format before
+// upgrading, then verify both credentials through the RC3 service.
+func rc3LegacySession(t *testing.T, db *sql.DB, owner uuid.UUID) auth.TokenPair {
+	t.Helper()
+	raw, hash, err := auth.GenerateRefreshToken()
+	require.NoError(t, err)
+	family := uuid.New()
+	now := time.Now()
+	var version int64
+	var mfa bool
+	require.NoError(t, db.QueryRow(`SELECT security_version,COALESCE(otp_secret,'')<>'' FROM users WHERE id=$1`, owner).Scan(&version, &mfa))
+	tokens := auth.NewPostgresTokenStore(db)
+	active := auth.RefreshToken{
+		ID: uuid.New(), UserID: owner, FamilyID: family, TokenHash: hash,
+		ExpiresAt: now.Add(testRefreshTTL), FamilyExpiresAt: now.Add(48 * time.Hour),
+		SecurityVersion: version, MFA: mfa,
+	}
+	old := active
+	_, old.TokenHash, err = auth.GenerateRefreshToken()
+	require.NoError(t, err)
+	old.ID = uuid.New()
+	require.NoError(t, tokens.Create(t.Context(), old))
+	require.NoError(t, tokens.Revoke(t.Context(), old.ID, time.Now()))
+	require.NoError(t, tokens.Create(t.Context(), active))
+	access, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": owner.String(), "iss": "gocloudengine", "aud": []string{"gocloudengine-api"},
+		"exp": now.Add(testTokenTTL).Unix(), "iat": now.Unix(), "jti": uuid.NewString(),
+		"typ": "access", "sid": family.String(), "sv": version, "mfa": mfa,
+	}).SignedString([]byte(testJWTSecret))
+	require.NoError(t, err)
+	return auth.TokenPair{AccessToken: access, RefreshToken: raw}
+}
+
 func TestRC3UpgradePreservesUsersAndSessions(t *testing.T) {
 	db, owner := legacyMigrationFixture(t, 15)
 	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 16")
@@ -82,7 +116,7 @@ func TestRC3UpgradePreservesUsersAndSessions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO users(email,password_hash,quota_bytes) VALUES('second@test.invalid','other fixture',0)`)
 	require.NoError(t, err)
-	session := rc3Session(t, db, owner)
+	session := rc3LegacySession(t, db, owner)
 
 	const usersQuery = `SELECT jsonb_agg(to_jsonb(u) - ARRAY['role','blocked_at','password_change_required'] ORDER BY id)::text FROM users u`
 	const sessionsQuery = `SELECT jsonb_agg(to_jsonb(r) ORDER BY id)::text FROM refresh_tokens r`

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -92,11 +93,6 @@ func (s *Service) withTx(ctx context.Context, fn func(context.Context, database.
 }
 
 func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgent string) (TokenPair, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	if email == "" || password == "" {
-		return TokenPair{}, apperr.Unauthorized("invalid email or password")
-	}
-
 	user, err := s.verifyPassword(ctx, email, password)
 	if err != nil {
 		return TokenPair{}, err
@@ -105,12 +101,12 @@ func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgen
 	var pair TokenPair
 	err = s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
 		store := s.users.WithAuthTx(q)
-		fresh, e := store.LockByID(ctx, user.ID)
+		fresh, e := lockPasswordAccount(ctx, store, user)
 		if e != nil {
 			return e
 		}
-		if fresh.PasswordHash != user.PasswordHash || fresh.SecurityVersion != user.SecurityVersion {
-			return apperr.Unauthorized("authentication changed; sign in again")
+		if fresh.PasswordChangeRequired {
+			return apperr.New(http.StatusForbidden, "password_change_required", "change the temporary password to sign in")
 		}
 		if fresh.OTPSecret != "" {
 			if e := s.consumeOTP(ctx, store, fresh, totpCode); e != nil {
@@ -120,7 +116,78 @@ func (s *Service) Login(ctx context.Context, email, password, totpCode, userAgen
 		pair, e = s.newPair(ctx, s.tokens.WithTx(q), fresh, uuid.New(), s.now().Add(s.familyMaxAge), userAgent)
 		return e
 	})
-	return pair, err
+	if err != nil {
+		return TokenPair{}, err
+	}
+	return pair, nil
+}
+
+// CompletePasswordChange replaces a verified temporary password and starts a
+// session with the version produced by the password change.
+func (s *Service) CompletePasswordChange(ctx context.Context, email, temporaryPassword, newPassword, totpCode, userAgent string) (TokenPair, error) {
+	if err := users.ValidatePassword(newPassword); err != nil {
+		return TokenPair{}, err
+	}
+	user, err := s.verifyPassword(ctx, email, temporaryPassword)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	if !user.PasswordChangeRequired {
+		return TokenPair{}, apperr.Unauthorized("invalid email or password")
+	}
+	if newPassword == temporaryPassword {
+		return TokenPair{}, apperr.Validation("new password must differ from the temporary password")
+	}
+
+	var hash string
+	if err := s.passwords.Do(ctx, func() error {
+		var err error
+		hash, err = users.HashPassword(newPassword)
+		return err
+	}); err != nil {
+		return TokenPair{}, err
+	}
+
+	var pair TokenPair
+	err = s.withTx(ctx, func(ctx context.Context, q database.Querier) error {
+		store := s.users.WithAuthTx(q)
+		fresh, err := lockPasswordAccount(ctx, store, user)
+		if err != nil {
+			return err
+		}
+		if !fresh.PasswordChangeRequired {
+			return apperr.Unauthorized("invalid email or password")
+		}
+		if fresh.OTPSecret != "" {
+			if err := s.consumeOTP(ctx, store, fresh, totpCode); err != nil {
+				return err
+			}
+		}
+		fresh.SecurityVersion, err = store.CompletePasswordChange(ctx, fresh.ID, hash)
+		if err != nil {
+			return err
+		}
+		pair, err = s.newPair(ctx, s.tokens.WithTx(q), fresh, uuid.New(), s.now().Add(s.familyMaxAge), userAgent)
+		return err
+	})
+	if err != nil {
+		return TokenPair{}, err
+	}
+	return pair, nil
+}
+
+func lockPasswordAccount(ctx context.Context, store users.AuthStore, verified users.User) (users.User, error) {
+	fresh, err := store.LockByID(ctx, verified.ID)
+	if err != nil {
+		if apperr.IsNotFound(err) {
+			return users.User{}, apperr.Unauthorized("invalid email or password")
+		}
+		return users.User{}, err
+	}
+	if fresh.BlockedAt != nil || fresh.PasswordHash != verified.PasswordHash || fresh.SecurityVersion != verified.SecurityVersion {
+		return users.User{}, apperr.Unauthorized("invalid email or password")
+	}
+	return fresh, nil
 }
 
 // validateTOTP checks a TOTP code against a user secret, using the service's
@@ -132,18 +199,24 @@ func (s *Service) validateTOTP(secret, code string) error {
 }
 
 // verifyPassword resolves the account by email and checks the password,
-// equalizing the unknown-email and wrong-password paths via a dummy hash.
+// using a dummy hash for unknown emails and blocked accounts.
 func (s *Service) verifyPassword(ctx context.Context, email, password string) (users.User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || password == "" {
+		return users.User{}, apperr.Unauthorized("invalid email or password")
+	}
 	user, err := s.users.ByEmail(ctx, email)
-	if err != nil {
-		if apperr.IsNotFound(err) {
-			// Equalize timing with the existing-user path.
-			if err := s.passwords.Do(ctx, func() error { _, e := s.verifyHash(users.DummyPasswordHash(), password); return e }); err != nil {
-				return users.User{}, err
-			}
-			return users.User{}, apperr.Unauthorized("invalid email or password")
-		}
+	if err != nil && !apperr.IsNotFound(err) {
 		return users.User{}, err
+	}
+	if apperr.IsNotFound(err) || user.BlockedAt != nil {
+		if err := s.passwords.Do(ctx, func() error {
+			_, err := s.verifyHash(users.DummyPasswordHash(), password)
+			return err
+		}); err != nil {
+			return users.User{}, err
+		}
+		return users.User{}, apperr.Unauthorized("invalid email or password")
 	}
 
 	if err := s.verifyUserPassword(ctx, user, password); err != nil {
@@ -154,7 +227,14 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 
 func (s *Service) verifyUserPassword(ctx context.Context, user users.User, password string) error {
 	var ok bool
-	err := s.passwords.Do(ctx, func() error { var e error; ok, e = s.verifyHash(user.PasswordHash, password); return e })
+	err := s.passwords.Do(ctx, func() error {
+		var err error
+		ok, err = s.verifyHash(user.PasswordHash, password)
+		if err != nil {
+			return errors.New("stored password verification failed")
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("verify password: %w", err)
 	}
@@ -219,7 +299,7 @@ func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password stri
 		if e != nil {
 			return e
 		}
-		if fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
+		if fresh.BlockedAt != nil || fresh.PasswordChangeRequired || fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
 			return apperr.Unauthorized("authentication changed; sign in again")
 		}
 		if fresh.OTPSecret != "" {
@@ -245,6 +325,9 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string
 		user, err := store.LockByID(ctx, userID)
 		if err != nil {
 			return err
+		}
+		if user.BlockedAt != nil || user.PasswordChangeRequired {
+			return apperr.Unauthorized("authentication changed; sign in again")
 		}
 		if user.OTPSecretPending == "" || user.OTPPendingUntil == nil || !user.OTPPendingUntil.After(s.now()) {
 			return apperr.Validation("two-factor enrollment expired or has not been started")
@@ -276,7 +359,7 @@ func (s *Service) DisableTOTP(ctx context.Context, id uuid.UUID, password, code 
 		if err != nil {
 			return err
 		}
-		if fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
+		if fresh.BlockedAt != nil || fresh.PasswordChangeRequired || fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
 			return apperr.Unauthorized("authentication changed; sign in again")
 		}
 		if fresh.OTPSecret == "" {
@@ -319,6 +402,9 @@ func (s *Service) Refresh(ctx context.Context, raw, userAgent string) (TokenPair
 		user, err := s.users.WithAuthTx(q).LockByID(ctx, tok.UserID)
 		if err != nil {
 			return err
+		}
+		if user.BlockedAt != nil || user.PasswordChangeRequired {
+			return apperr.Unauthorized("invalid refresh token")
 		}
 		if tok.RevokedAt != nil || !tok.ExpiresAt.After(now) || !tok.FamilyExpiresAt.After(now) || tok.SecurityVersion != user.SecurityVersion || tok.MFA != (user.OTPSecret != "") {
 			if err := store.RevokeFamily(ctx, tok.FamilyID, now); err != nil {

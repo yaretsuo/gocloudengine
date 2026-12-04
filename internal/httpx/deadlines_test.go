@@ -311,7 +311,9 @@ func TestContextErrorsAreNotInternalErrors(t *testing.T) {
 
 type testVerifier struct{ id uuid.UUID }
 
-func (v testVerifier) VerifyAccess(context.Context, string) (uuid.UUID, error) { return v.id, nil }
+func (v testVerifier) VerifyAccess(context.Context, string) (SessionIdentity, error) {
+	return SessionIdentity{UserID: v.id, Role: "user"}, nil
+}
 
 func TestAccessLogGetsVerifiedIdentity(t *testing.T) {
 	var logs bytes.Buffer

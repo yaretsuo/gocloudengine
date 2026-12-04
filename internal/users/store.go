@@ -140,6 +140,7 @@ func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 	)
 	err := row.Scan(
 		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret, &otpPending, &u.SecurityVersion, &u.OTPLastStep, &u.OTPPendingUntil,
+		&u.BlockedAt, &u.PasswordChangeRequired,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, apperr.NotFound("user not found")

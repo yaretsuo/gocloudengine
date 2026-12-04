@@ -19,7 +19,7 @@ import (
 type ctxKey int
 
 const (
-	userIDKey ctxKey = iota
+	sessionIdentityKey ctxKey = iota
 	requestIDKey
 	loggerKey
 	accessIdentityKey
@@ -28,7 +28,7 @@ const (
 type accessIdentity struct{ userID uuid.UUID }
 
 func WithUserID(ctx context.Context, id uuid.UUID) context.Context {
-	return context.WithValue(ctx, userIDKey, id)
+	return context.WithValue(ctx, sessionIdentityKey, SessionIdentity{UserID: id})
 }
 
 // RequestID returns the request id assigned by the RequestID middleware.
@@ -37,10 +37,10 @@ func RequestIDFrom(ctx context.Context) string {
 	return id
 }
 
-// UserID returns the authenticated user id, if the request passed RequireAuth.
+// UserID returns the owner admitted by Bearer authentication or a download ticket.
 func UserID(ctx context.Context) (uuid.UUID, bool) {
-	id, ok := ctx.Value(userIDKey).(uuid.UUID)
-	return id, ok
+	session, ok := ctx.Value(sessionIdentityKey).(SessionIdentity)
+	return session.UserID, ok
 }
 
 func LoggerFrom(ctx context.Context) *slog.Logger {

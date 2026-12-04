@@ -27,6 +27,13 @@ type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type completePasswordRequest struct {
+	Email             string `json:"email"`
+	TemporaryPassword string `json:"temporary_password"`
+	NewPassword       string `json:"new_password"`
+	TOTPCode          string `json:"totp_code"`
+}
+
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -43,6 +50,30 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 	defer cancel()
 	pair, err := h.svc.Login(ctx, req.Email, req.Password, req.TOTPCode, r.UserAgent())
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, pair)
+}
+
+// CompletePasswordChange replaces a temporary password and returns a session.
+func (h *Handler) CompletePasswordChange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	var req completePasswordRequest
+	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.Email == "" || req.TemporaryPassword == "" || req.NewPassword == "" {
+		httpx.WriteError(w, r, apperr.Validation("email, temporary_password and new_password are required"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
+	defer cancel()
+	pair, err := h.svc.CompletePasswordChange(ctx, req.Email, req.TemporaryPassword, req.NewPassword, req.TOTPCode, r.UserAgent())
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

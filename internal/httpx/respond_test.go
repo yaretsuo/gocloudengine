@@ -41,8 +41,8 @@ type fakeVerifier struct {
 	err error
 }
 
-func (f fakeVerifier) VerifyAccess(_ context.Context, _ string) (uuid.UUID, error) {
-	return f.id, f.err
+func (f fakeVerifier) VerifyAccess(_ context.Context, _ string) (httpx.SessionIdentity, error) {
+	return httpx.SessionIdentity{UserID: f.id, Role: "user"}, f.err
 }
 
 func TestRequireAuth(t *testing.T) {

@@ -2,6 +2,7 @@ package users
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ type AuthStore interface {
 	ByID(context.Context, uuid.UUID) (User, error)
 	WithAuthTx(database.Querier) AuthStore
 	LockByID(context.Context, uuid.UUID) (User, error)
+	CompletePasswordChange(context.Context, uuid.UUID, string) (int64, error)
 	ConsumeOTP(context.Context, uuid.UUID, string, int64) error
 	StageOTP(context.Context, uuid.UUID, string, time.Time) error
 	ActivateOTP(context.Context, uuid.UUID, string, int64) error
@@ -26,12 +28,31 @@ func (s *PostgresStore) LockByID(ctx context.Context, id uuid.UUID) (User, error
 	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE id=$1 FOR UPDATE`, id))
 }
 
-const authColumns = `id,email,password_hash,quota_bytes,created_at,otp_secret,otp_secret_pending,security_version,otp_last_step,otp_pending_until`
+const authColumns = `id,email,password_hash,quota_bytes,created_at,otp_secret,otp_secret_pending,security_version,otp_last_step,otp_pending_until,blocked_at,password_change_required`
+
+// CompletePasswordChange runs with the user row already locked. The trigger
+// revokes old sessions and sets the version for the new session.
+func (s *PostgresStore) CompletePasswordChange(ctx context.Context, id uuid.UUID, hash string) (int64, error) {
+	const query = `UPDATE users SET password_hash=$2, password_change_required=false
+		WHERE id=$1 AND blocked_at IS NULL AND password_change_required
+		RETURNING security_version`
+	var version int64
+	if err := s.db.QueryRowContext(ctx, query, id, hash).Scan(&version); err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, errors.New("password change could not be confirmed")
+	}
+	return version, nil
+}
 
 func (s *PostgresStore) ConsumeOTP(ctx context.Context, id uuid.UUID, secret string, step int64) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE users SET otp_last_step=$3 WHERE id=$1 AND otp_secret=$2 AND (otp_last_step IS NULL OR otp_last_step<$3)`, id, secret, step)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("otp consumption could not be confirmed")
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
