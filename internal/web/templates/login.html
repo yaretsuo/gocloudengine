@@ -19,6 +19,7 @@
 			<p class="signin-brand">GoCloudEngine</p>
 			<div class="signin-heading">
 				<h1 id="login-title" class="page-title">Sign in</h1>
+				<p id="password-change-instructions" class="muted" hidden>Replace your temporary password to finish signing in.</p>
 				<p id="login-instructions" class="muted" hidden>Enter the 6-digit code from your authenticator app.</p>
 			</div>
 
@@ -32,6 +33,14 @@
 					<label class="field">
 						<span class="field-label">Password</span>
 						<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
+					</label>
+				</div>
+
+				<div id="password-change-group" hidden>
+					<label class="field">
+						<span class="field-label">New password</span>
+						<input class="input" type="password" id="new-password" autocomplete="new-password" minlength="8">
+						<span class="field-hint">Use at least eight characters and choose a different password.</span>
 					</label>
 				</div>
 

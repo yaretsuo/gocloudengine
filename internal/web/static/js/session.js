@@ -135,14 +135,14 @@
 				}
 			});
 		}
-		async function login(credentials) {
+		async function signIn(path, credentials) {
 			await load();
 			const run = async () => {
 				const previous = await loadCurrent();
 				const generation = random();
 				storage.setItem(epochKey, generation);
 				void retire(previous);
-				const result = await post("login", credentials);
+				const result = await post(path, credentials);
 				if (result.ok) {
 					const value = { epoch: generation, status: "ready", access: result.data.access_token, refresh: result.data.refresh_token };
 					try {
@@ -167,7 +167,11 @@
 			const value = current || (generation && await records.get(generation).catch(() => null));
 			await retire(value);
 		}
-		return { read, load, refresh, login, logout, exclusive };
+		return {
+			read, load, refresh, logout, exclusive,
+			login: credentials => signIn("login", credentials),
+			completePasswordChange: credentials => signIn("password/complete", credentials),
+		};
 	}
 
 	root.CloudSession = { create: createSession };

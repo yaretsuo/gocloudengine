@@ -104,6 +104,9 @@ func NewRouter(d Deps) http.Handler {
 	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares"} {
 		r.Get(path, d.WebHandler.Index)
 	}
+	for _, path := range []string{"/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"} {
+		r.Get(path, d.WebHandler.Admin)
+	}
 	login := d.WebHandler.Login
 	if d.Installation != nil {
 		login = d.Installation.Login(login)
