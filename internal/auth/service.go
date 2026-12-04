@@ -139,12 +139,8 @@ func (s *Service) CompletePasswordChange(ctx context.Context, email, temporaryPa
 		return TokenPair{}, apperr.Validation("new password must differ from the temporary password")
 	}
 
-	var hash string
-	if err := s.passwords.Do(ctx, func() error {
-		var err error
-		hash, err = users.HashPassword(newPassword)
-		return err
-	}); err != nil {
+	hash, err := s.HashPassword(ctx, newPassword)
+	if err != nil {
 		return TokenPair{}, err
 	}
 
@@ -223,6 +219,17 @@ func (s *Service) verifyPassword(ctx context.Context, email, password string) (u
 		return users.User{}, err
 	}
 	return user, nil
+}
+
+// HashPassword hashes a validated password using the shared Argon2 pool.
+func (s *Service) HashPassword(ctx context.Context, password string) (string, error) {
+	var hash string
+	err := s.passwords.Do(ctx, func() error {
+		var err error
+		hash, err = users.HashPassword(password)
+		return err
+	})
+	return hash, err
 }
 
 // VerifyAccountPassword checks the snapshot using the shared Argon2 pool.

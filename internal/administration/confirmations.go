@@ -114,7 +114,7 @@ func (c *Confirmations) Reauthenticate(ctx context.Context, session httpx.Sessio
 func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity, token string, operation Operation,
 	change func(context.Context, database.Querier, Operation) (AuditEvent, error),
 ) error {
-	if len(token) != base64.RawURLEncoding.EncodedLen(confirmationTokenBytes) {
+	if !validConfirmationLength(token) {
 		return invalidConfirmation()
 	}
 	mac, err := c.requestMAC(operation)
@@ -123,11 +123,21 @@ func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity
 	}
 	hash := sha256.Sum256([]byte(token))
 	return c.admin.Write(ctx, func(ctx context.Context, q database.Querier) (*AuditEvent, error) {
-		if err := lockOperationAccounts(ctx, q, session, operation); err != nil {
+		foundTarget, err := lockOperationAccounts(ctx, q, session, operation.TargetID())
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAdminSession(ctx, q, session); err != nil {
 			return nil, err
 		}
 		if err := consumeConfirmation(ctx, q, session, hash[:], mac); err != nil {
 			return nil, err
+		}
+		if operation.Action() == ActionCreateUser && foundTarget {
+			return nil, apperr.Conflict("target account already exists")
+		}
+		if operation.Action() != ActionCreateUser && !foundTarget {
+			return nil, apperr.NotFound("target account not found")
 		}
 		event, err := change(ctx, q, operation)
 		if err != nil {
@@ -167,34 +177,22 @@ func (c *Confirmations) requestMAC(operation Operation) ([]byte, error) {
 	return mac.Sum(nil), nil
 }
 
-func lockOperationAccounts(ctx context.Context, q database.Querier, session httpx.SessionIdentity, operation Operation) error {
+func lockOperationAccounts(ctx context.Context, q database.Querier, session httpx.SessionIdentity, targetID uuid.UUID) (bool, error) {
 	// IN naturally locks a self-edit once. PostgreSQL sorts UUIDs before locking.
-	rows, err := q.QueryContext(ctx, `SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE`, session.UserID, operation.TargetID())
+	rows, err := q.QueryContext(ctx, `SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE`, session.UserID, targetID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = rows.Close() }()
 	var foundTarget bool
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
-			return err
+			return false, err
 		}
-		foundTarget = foundTarget || id == operation.TargetID()
+		foundTarget = foundTarget || id == targetID
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := checkAdminSession(ctx, q, session); err != nil {
-		return err
-	}
-	if operation.Action() == ActionCreateUser && foundTarget {
-		return apperr.Conflict("target account already exists")
-	}
-	if operation.Action() != ActionCreateUser && !foundTarget {
-		return apperr.NotFound("target account not found")
-	}
-	return nil
+	return foundTarget, rows.Err()
 }
 
 func checkAdminSession(ctx context.Context, q database.Querier, session httpx.SessionIdentity) error {
@@ -229,6 +227,10 @@ func invalidAdminSession() error { return apperr.Unauthorized("invalid or expire
 
 func invalidConfirmation() error {
 	return apperr.New(http.StatusConflict, "invalid_confirmation", "operation confirmation is invalid or expired")
+}
+
+func validConfirmationLength(token string) bool {
+	return len(token) == base64.RawURLEncoding.EncodedLen(confirmationTokenBytes)
 }
 
 func consumeConfirmation(ctx context.Context, q database.Querier, session httpx.SessionIdentity, hash, mac []byte) error {

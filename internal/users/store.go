@@ -36,14 +36,26 @@ func (s *PostgresStore) Create(ctx context.Context, email, passwordHash string, 
 
 // CreateAccount inserts an account using credentials prepared by the caller.
 func (s *PostgresStore) CreateAccount(ctx context.Context, email, passwordHash string, quotaBytes int64, role Role, temporary bool) (User, error) {
+	return s.createAccount(ctx, nil, email, passwordHash, quotaBytes, role, temporary)
+}
+
+// CreateAccountWithID inserts an account using the ID bound to its confirmation.
+func (s *PostgresStore) CreateAccountWithID(ctx context.Context, id uuid.UUID, email, passwordHash string, quotaBytes int64, role Role, temporary bool) (User, error) {
+	return s.createAccount(ctx, &id, email, passwordHash, quotaBytes, role, temporary)
+}
+
+func (s *PostgresStore) createAccount(ctx context.Context, id *uuid.UUID, email, passwordHash string, quotaBytes int64, role Role, temporary bool) (User, error) {
 	const query = `
-		INSERT INTO users (email, password_hash, quota_bytes, role, password_change_required)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO users (email, password_hash, quota_bytes, role, password_change_required, id)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::uuid, gen_random_uuid()))
 		RETURNING ` + authColumns
 
-	u, err := s.scanUser(s.db.QueryRowContext(ctx, query, email, passwordHash, quotaBytes, role, temporary))
+	u, err := s.scanUser(s.db.QueryRowContext(ctx, query, email, passwordHash, quotaBytes, role, temporary, id))
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if pgErr.ConstraintName == "users_pkey" {
+			return User{}, apperr.Conflict("target account already exists")
+		}
 		return User{}, apperr.Conflict("email already registered")
 	}
 	if err != nil {

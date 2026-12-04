@@ -76,6 +76,7 @@ func newRC34Fixture(t *testing.T) *rc34Fixture {
 		f.confirmations, err = administration.NewConfirmations(administration.New(db), authentication, testJWTSecret)
 		require.NoError(t, err)
 		deps.Confirmations = f.confirmations
+		deps.DefaultQuota = 1 << 30
 		deps.Log = slog.New(slog.NewTextHandler(&f.log, nil))
 	})
 	var err error

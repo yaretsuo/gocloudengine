@@ -248,6 +248,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		Issuer:            issuer,
 		AuthHandler:       auth.NewHandler(authSvc),
 		Confirmations:     confirmations,
+		DefaultQuota:      cfg.DefaultQuota,
 		UserHandler:       users.NewHandler(userSvc),
 		FilesHandler:      files.NewHandler(fileSvc, multipartLimit),
 		SharesHandler:     shares.NewHandler(shareSvc),

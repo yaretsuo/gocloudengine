@@ -35,6 +35,7 @@ type Deps struct {
 	Issuer            *auth.TokenIssuer
 	AuthHandler       *auth.Handler
 	Confirmations     *administration.Confirmations
+	DefaultQuota      int64
 	UserHandler       *users.Handler
 	FilesHandler      *files.Handler
 	SharesHandler     *shares.Handler
@@ -134,7 +135,11 @@ func NewRouter(d Deps) http.Handler {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			r.Get("/me", d.UserHandler.Me)
 			if d.Confirmations != nil {
-				r.With(httpx.RequireAdmin, otpLimit).Post("/admin/reauth", d.Confirmations.ReauthHTTP)
+				r.Route("/admin", func(r chi.Router) {
+					r.Use(httpx.RequireAdmin)
+					r.With(otpLimit).Post("/reauth", d.Confirmations.ReauthHTTP)
+					d.Confirmations.AccountRoutes(r, d.DefaultQuota)
+				})
 			}
 
 			// Enrollment is session-bound: requiring a valid access token is
