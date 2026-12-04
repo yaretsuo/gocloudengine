@@ -88,7 +88,11 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
+		defer func() {
+			if err := lock.Close(); err != nil {
+				log.Warn("close deployment storage lock", "error", err)
+			}
+		}()
 		check, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err = web.InstallationPending(check, db)
 		cancel()

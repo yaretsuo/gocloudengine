@@ -14,12 +14,12 @@ import (
 // Unpack restores the outer bundle or the storage tree into a directory opened
 // with os.Root. Only the regular files, directories and hard links produced by
 // our backups are allowed. The old RC1 tar may include a root and .keep entry.
-func Unpack(input io.Reader, destination string, bundle bool) error {
+func Unpack(input io.Reader, destination string, bundle bool) (err error) {
 	root, err := os.OpenRoot(destination)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { err = errors.Join(err, root.Close()) }()
 	reader := tar.NewReader(input)
 	for {
 		header, err := reader.Next()

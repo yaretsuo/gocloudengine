@@ -29,7 +29,7 @@ func runDeploymentUnpack(args []string) error {
 	return deployment.Unpack(os.Stdin, args[1], args[0] == "bundle")
 }
 
-func runSetupToken(args []string) error {
+func runSetupToken(args []string) (err error) {
 	if len(args) != 0 {
 		return errors.New("setup-token takes no arguments")
 	}
@@ -46,7 +46,7 @@ func runSetupToken(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { err = errors.Join(err, db.Close()) }()
 	pending, err := web.InstallationPending(ctx, db)
 	if err != nil {
 		return err

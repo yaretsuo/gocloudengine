@@ -28,6 +28,7 @@ type Installation struct {
 	TokenHash string
 }
 
+// InstallationPending reports whether the deployment can still create its first account.
 func InstallationPending(ctx context.Context, db database.Querier) (bool, error) {
 	var pending bool
 	err := db.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT FROM gce_deploy.completed)
@@ -35,6 +36,7 @@ func InstallationPending(ctx context.Context, db database.Querier) (bool, error)
 	return pending, err
 }
 
+// Login redirects to the setup wizard while installation is pending.
 func (i *Installation) Login(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
