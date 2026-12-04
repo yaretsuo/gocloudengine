@@ -26,6 +26,7 @@ test-browser:
 	$(PYTHON) test/acceptance/beta5_navigation.py
 	$(PYTHON) test/acceptance/beta5_directory.py
 	$(PYTHON) test/acceptance/beta7_browser.py
+	$(PYTHON) test/acceptance/rc37_browser.py
 lint:
 	$(PYTHON) scripts/ci/lint.py
 vet:

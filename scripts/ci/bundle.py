@@ -32,6 +32,8 @@ KIT_FILES = (
     "docs/LIGHTWEIGHT.md",
     "docs/DOCKER_DEPLOYMENT.md",
     "docs/UPGRADE.md",
+    "docs/RC3_DESIGN.md",
+    "docs/RC3_ACCEPTANCE.md",
     "docs/RELEASE_NOTES.md",
     "docs/BETA6_BENCHMARKS.md",
     "docs/BETA7_LARGE_FILES.md",

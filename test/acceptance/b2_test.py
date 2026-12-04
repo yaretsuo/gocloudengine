@@ -242,6 +242,25 @@ class ComposeContracts(unittest.TestCase):
         self.assertIn(".env", failed.exception.stderr)
         self.assertIn("not found", failed.exception.stderr)
 
+    def test_audit_retention_reaches_runtime_in_all_profiles(self):
+        self.env.update(APP_IMAGE="gocloudengine:b2-test", TLS_PROXY_UID="2000",
+                        INGRESS_DIR=str(self.root / "ingress"))
+        self.env.pop("AUDIT_RETENTION", None)
+        dev_env = self.root / ".env"
+        dev_env.write_text(dev_env.read_text() + "AUDIT_RETENTION=48h\n")
+        dev_app = self.config("docker-compose.yml")["services"]["app"]
+        self.assertEqual(dev_app["environment"]["AUDIT_RETENTION"], "48h")
+        for filename in ("docker-compose.prod.yml", "docker-compose.lightweight.yml", "deploy/oci/compose.yaml"):
+            with self.subTest(profile=filename):
+                app = self.config(filename)["services"]["app"]
+                self.assertEqual(app["environment"]["AUDIT_RETENTION"], "2160h")
+                self.env["AUDIT_RETENTION"] = "48h"
+                try:
+                    app = self.config(filename)["services"]["app"]
+                    self.assertEqual(app["environment"]["AUDIT_RETENTION"], "48h")
+                finally:
+                    del self.env["AUDIT_RETENTION"]
+
 
 if __name__ == "__main__":
     unittest.main()

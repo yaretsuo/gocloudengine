@@ -28,6 +28,8 @@ env:
 jobs:
   verify:
     uses: ./.github/workflows/ci.yml
+    with:
+      production-restore-in-candidate: true
     permissions:
       contents: read
 
