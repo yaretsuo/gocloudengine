@@ -111,16 +111,17 @@ func (r *PostgresRepository) Create(ctx context.Context, s Share) (Share, error)
 	return created, nil
 }
 
-// ByTokenHash resolves an active link. Expired links, links to soft-deleted
-// files and unknown tokens are indistinguishable to the caller (404).
+// ByTokenHash resolves an active link to a live file of an unblocked owner.
 func (r *PostgresRepository) ByTokenHash(ctx context.Context, hash []byte, now time.Time) (Target, error) {
 	const query = `
 		SELECT ` + shareColumns + `, f.owner_id
 		FROM shares s
 		JOIN files f ON f.id = s.file_id
+		JOIN users u ON u.id = f.owner_id
 		WHERE s.token_hash = $1
 		  AND s.expires_at > $2
-		  AND f.deleted_at IS NULL`
+		  AND f.deleted_at IS NULL
+		  AND u.blocked_at IS NULL`
 
 	var t Target
 	err := r.db.QueryRowContext(ctx, query, hash, now).Scan(

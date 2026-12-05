@@ -29,16 +29,15 @@ func (g DownloadGrant) Expires() time.Time {
 // GrantDownload requires the same live session as normal API authorization.
 func (i *TokenIssuer) GrantDownload(ctx context.Context, raw string) (DownloadGrant, error) {
 	var empty DownloadGrant
-	if i.sessionDB == nil {
-		return empty, ErrInvalidToken
-	}
-	id, err := i.VerifyAccess(ctx, raw)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	_, claims, err := i.parse(raw)
+	id, claims, err := i.parse(raw)
 	if err != nil || claims.ExpiresAt == nil || !i.now().Before(claims.ExpiresAt.Time) {
 		return empty, ErrInvalidToken
+	}
+	if _, err := i.validateSession(ctx, id, claims); err != nil {
+		return empty, err
 	}
 	return DownloadGrant{owner: id, claims: claims}, nil
 }
@@ -52,5 +51,6 @@ func (i *TokenIssuer) ValidateDownload(ctx context.Context, grant DownloadGrant)
 	if i.sessionDB == nil || grant.owner == uuid.Nil || grant.claims.ExpiresAt == nil || !i.now().Before(grant.Expires()) {
 		return ErrInvalidToken
 	}
-	return i.validateSession(ctx, grant.owner, grant.claims)
+	_, err := i.validateSession(ctx, grant.owner, grant.claims)
+	return err
 }

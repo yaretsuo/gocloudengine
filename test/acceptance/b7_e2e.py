@@ -67,7 +67,8 @@ class BackendFixture(unittest.TestCase):
             cls.temp = Path(cls.cleanup.enter_context(tempfile.TemporaryDirectory(prefix="gce-b7-e2e-")))
             name = "gce-b7-e2e-"+uuid.uuid4().hex[:12]
             pg_password = secrets.token_hex(20)
-            image = json.loads((ROOT/"scripts/ci/images.lock.json").read_text())["postgres17"]
+            image = os.environ.get("GOCLOUD_TEST_POSTGRES_IMAGE") or json.loads(
+                (ROOT/"scripts/ci/images.lock.json").read_text())["postgres17"]
             # Ephemeral PGDATA in tmpfs; no existing/named volumes are touched.
             command(["docker", "run", "-d", "--name", name, "--tmpfs", "/var/lib/postgresql/data:rw,size=512m",
                      "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=b7", "-e", "POSTGRES_DB=b7",
@@ -127,9 +128,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "15:false":
-                raise RuntimeError("E2E backend schema is not clean version 15")
-            print(f"Real backend schema=15, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "16:false":
+                raise RuntimeError("E2E backend schema is not clean version 16")
+            print(f"Real backend schema=16, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -183,8 +184,13 @@ class BackendFixture(unittest.TestCase):
         self.restart_server()
         self.email = "b7-"+uuid.uuid4().hex+"@example.invalid"
         self.password = secrets.token_hex(20)
+        temporary = secrets.token_hex(20)
         command([str(self.binary), "user", "create", "--email", self.email, "--password-stdin"],
-                input=self.password+"\n", cwd=self.temp, env=self.environment)
+                input=temporary+"\n", cwd=self.temp, env=self.environment)
+        status, _ = self.request("/api/v1/auth/password/complete", method="POST", data={
+            "email": self.email, "temporary_password": temporary, "new_password": self.password,
+        })
+        self.assertEqual(status, 200)
         self.owner = self.sql("SELECT id FROM users WHERE email='"+self.email+"';")
         self.assertEqual(str(uuid.UUID(self.owner)), self.owner)
         self.context = self.browser.new_context(accept_downloads=True)
@@ -340,7 +346,7 @@ class RealBackend(BackendFixture):
             expect(self.page.locator("#folder-count")).to_have_text(str(count))
         expect(self.page.locator("#folder-more")).to_be_hidden()
         self.assertEqual(self.page.locator(".folder-card").count(),1001)
-        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
         self.page.locator("#file-input").set_input_files({"name":"image.png","mimeType":"image/png","buffer":png})
         # Upload verification is asynchronous. The preview appears after the
         # client observes the commit and reloads the file listing.
@@ -348,6 +354,7 @@ class RealBackend(BackendFixture):
         card = self.page.locator("#file-list").get_by_role("button", name="Preview image.png", exact=True)
         expect(card).to_be_visible()
         card.click()
+        self.page.wait_for_url("**/files/*")
         self.page.wait_for_function("() => document.getElementById('preview-image').naturalWidth===1")
         expect(self.page.locator("#preview-image")).to_be_visible()
         with self.page.expect_download() as received:
@@ -421,7 +428,8 @@ class RealBackend(BackendFixture):
         other.goto(self.url+"/")
         expect(other.locator("#folder-count")).to_have_text("0")
         old = self.page.evaluate("session.read()")
-        exp = json.loads(base64.urlsafe_b64decode(old["access"].split('.')[1]+"=="))["exp"]
+        claims = json.loads(base64.urlsafe_b64decode(old["access"].split('.')[1]+"=="))
+        exp, family = claims["exp"], uuid.UUID(claims["sid"])
         # Let the genuine server-issued JWT expire, including server leeway.
         # No clock override, forged token or mocked auth response.
         deadline = time.monotonic()+40
@@ -448,7 +456,9 @@ class RealBackend(BackendFixture):
             self.assertEqual(page.evaluate("outcome"),200)
         self.assertEqual(len(refreshes),1)
         self.assertTrue(self.page.evaluate("session.read().access")==other.evaluate("session.read().access"),"tabs must share the new session")
-        self.assertEqual(self.sql("SELECT count(*) FROM refresh_tokens WHERE user_id='"+self.owner+"' AND revoked_at IS NULL;"),"1")
+        # Password completion issues a separate family before the browser login.
+        self.assertEqual(self.sql(f"SELECT count(*) FROM refresh_tokens WHERE user_id='{self.owner}' "
+                                  f"AND family_id='{family}' AND revoked_at IS NULL;"), "1")
         self.page.evaluate("session.logout()")
         other.wait_for_url(self.url+"/login")
         self.assertTrue(other.evaluate("async () => { await session.load(); return session.read() === null; }"), "logout must clear the other tab")

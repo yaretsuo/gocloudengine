@@ -83,12 +83,17 @@ def run(image):
             assert request(url, "/metrics")[0] == 404
 
             email, password = "lightweight@example.invalid", secrets.token_hex(20)
+            temporary = secrets.token_hex(20)
             with tempfile.TemporaryFile() as secret:
-                secret.write(password.encode() + b"\n")
+                secret.write(temporary.encode() + b"\n")
                 secret.seek(0)
                 target.compose("run", "--rm", "--no-deps", "-T", "app", "user", "create",
                                "--email", email, "--password-stdin", source=secret)
             headers = {"Content-Type": "application/json"}
+            status, _ = request(url, "/api/v1/auth/password/complete", headers=headers,
+                                data=json.dumps({"email": email, "temporary_password": temporary,
+                                                 "new_password": password}).encode())
+            assert status == 200, "fixture password change failed"
             status, body = request(url, "/api/v1/auth/login", headers=headers,
                                    data=json.dumps({"email": email, "password": password}).encode())
             assert status == 200
@@ -126,7 +131,7 @@ def run(image):
         finally:
             if started_proxy:
                 docker("rm", "-f", proxy)
-            target.compose("down", "--remove-orphans")
+            target.compose("down", "--volumes", "--remove-orphans")
             for volume in volumes.values():
                 docker("volume", "rm", volume)
 

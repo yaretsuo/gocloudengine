@@ -21,6 +21,7 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 type meResponse struct {
 	ID             uuid.UUID `json:"id"`
 	Email          string    `json:"email"`
+	Role           string    `json:"role"`
 	QuotaBytes     int64     `json:"quota_bytes"`
 	QuotaUnlimited bool      `json:"quota_unlimited"`
 	UsedBytes      int64     `json:"used_bytes"`
@@ -44,6 +45,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, meResponse{
 		ID:             p.ID,
 		Email:          p.Email,
+		Role:           httpx.UserRole(r.Context()),
 		QuotaBytes:     max(0, p.QuotaBytes),
 		QuotaUnlimited: p.QuotaBytes == resource.UnlimitedQuota,
 		UsedBytes:      p.UsedBytes,

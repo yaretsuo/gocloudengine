@@ -15,7 +15,6 @@ import (
 
 type Store interface {
 	Create(ctx context.Context, email, passwordHash string, quotaBytes int64) (User, error)
-	ResetPassword(ctx context.Context, email, passwordHash string) error
 	ByEmail(ctx context.Context, email string) (User, error)
 	ByID(ctx context.Context, id uuid.UUID) (User, error)
 	Profile(ctx context.Context, id uuid.UUID) (Profile, error)
@@ -32,20 +31,38 @@ func NewPostgresStore(db database.Querier) *PostgresStore {
 }
 
 func (s *PostgresStore) Create(ctx context.Context, email, passwordHash string, quotaBytes int64) (User, error) {
-	const query = `
-		INSERT INTO users (email, password_hash, quota_bytes)
-		VALUES ($1, $2, $3)
-		RETURNING id, email, password_hash, quota_bytes, created_at`
+	return s.CreateAccount(ctx, email, passwordHash, quotaBytes, RoleUser, false)
+}
 
-	var u User
-	err := s.db.QueryRowContext(ctx, query, email, passwordHash, quotaBytes).
-		Scan(&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return User{}, apperr.Conflict("email already registered")
+// CreateAccount inserts an account using credentials prepared by the caller.
+func (s *PostgresStore) CreateAccount(ctx context.Context, email, passwordHash string, quotaBytes int64, role Role, temporary bool) (User, error) {
+	return s.createAccount(ctx, nil, email, passwordHash, quotaBytes, role, temporary)
+}
+
+// CreateAccountWithID inserts an account using the ID bound to its confirmation.
+func (s *PostgresStore) CreateAccountWithID(ctx context.Context, id uuid.UUID, email, passwordHash string, quotaBytes int64, role Role, temporary bool) (User, error) {
+	return s.createAccount(ctx, &id, email, passwordHash, quotaBytes, role, temporary)
+}
+
+func (s *PostgresStore) createAccount(ctx context.Context, id *uuid.UUID, email, passwordHash string, quotaBytes int64, role Role, temporary bool) (User, error) {
+	const query = `
+		INSERT INTO users (email, password_hash, quota_bytes, role, password_change_required, id)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::uuid, gen_random_uuid()))
+		RETURNING ` + authColumns
+
+	u, err := s.scanUser(s.db.QueryRowContext(ctx, query, email, passwordHash, quotaBytes, role, temporary, id))
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if pgErr.ConstraintName == "users_pkey" {
+			return User{}, apperr.Conflict("target account already exists")
 		}
-		return User{}, fmt.Errorf("create user: %w", err)
+		return User{}, apperr.Conflict("email already registered")
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return User{}, ctx.Err()
+		}
+		return User{}, errors.New("could not create user")
 	}
 	return u, nil
 }
@@ -140,6 +157,7 @@ func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 	)
 	err := row.Scan(
 		&u.ID, &u.Email, &u.PasswordHash, &u.QuotaBytes, &u.CreatedAt, &otpSecret, &otpPending, &u.SecurityVersion, &u.OTPLastStep, &u.OTPPendingUntil,
+		&u.BlockedAt, &u.PasswordChangeRequired, &u.Role,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, apperr.NotFound("user not found")
@@ -150,20 +168,4 @@ func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {
 	u.OTPSecret = otpSecret.String
 	u.OTPSecretPending = otpPending.String
 	return u, nil
-}
-
-// ResetPassword takes the user row lock as part of UPDATE. The existing
-// security-change trigger advances the session version and revokes refresh
-// tokens atomically, retaining both the active TOTP secret and replay state.
-func (s *PostgresStore) ResetPassword(ctx context.Context, email, passwordHash string) error {
-	var id uuid.UUID
-	err := s.db.QueryRowContext(ctx, `UPDATE users SET password_hash=$2 WHERE email=$1 RETURNING id`, email, passwordHash).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return apperr.NotFound("user not found")
-	}
-	if err != nil {
-		// Do not propagate database error detail that could include a hash.
-		return errors.New("password reset could not be confirmed")
-	}
-	return nil
 }

@@ -131,11 +131,19 @@ func (s *PostgresTokenStore) RevokeFamily(ctx context.Context, familyID uuid.UUI
 	if err := s.lockOwner(ctx, owner); err != nil {
 		return err
 	}
-	const query = `UPDATE refresh_tokens SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`
-	if _, err := s.db.ExecContext(ctx, query, familyID, at); err != nil {
-		return fmt.Errorf("revoke refresh token family: %w", err)
+	_, err = s.RevokeFamilyForUser(ctx, owner, familyID, at)
+	return err
+}
+
+// RevokeFamilyForUser updates the family's unrevoked rows after the caller
+// locks its owner. The affected row count lets administrative callers report a missing family.
+func (s *PostgresTokenStore) RevokeFamilyForUser(ctx context.Context, owner, familyID uuid.UUID, at time.Time) (int64, error) {
+	const query = `UPDATE refresh_tokens SET revoked_at=$3 WHERE user_id=$1 AND family_id=$2 AND revoked_at IS NULL`
+	result, err := s.db.ExecContext(ctx, query, owner, familyID, at)
+	if err != nil {
+		return 0, fmt.Errorf("revoke refresh token family: %w", err)
 	}
-	return nil
+	return result.RowsAffected()
 }
 
 func (s *PostgresTokenStore) lockOwner(ctx context.Context, id uuid.UUID) error {

@@ -28,12 +28,14 @@ def check():
     for image in images.values():
         if not re.fullmatch(r"[^@]+@sha256:[a-f0-9]{64}", image):
             raise RuntimeError("image is not digest-pinned: "+image)
-    for name in ("docker-compose.yml", "docker-compose.prod.yml"):
+    for name in ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.lightweight.yml"):
         if images["postgres16"] not in (ROOT/name).read_text():
             raise RuntimeError("Compose PostgreSQL pin disagrees: "+name)
     if images["proxy"] not in (ROOT/"docker-compose.prod.yml").read_text():
         raise RuntimeError("Compose TLS proxy pin disagrees")
     dockerfile = (ROOT / "Dockerfile").read_text()
+    if f'FROM {images["postgres16"]} AS deployment-db' not in dockerfile:
+        raise RuntimeError("OCI PostgreSQL pin disagrees")
     version = re.search(r"^go (\S+)$", (ROOT / "go.mod").read_text(), re.M).group(1)
     if images["builder"] not in dockerfile or images["runtime"] not in dockerfile or not images["builder"].startswith("golang:"+version+"-"):
         raise RuntimeError("Docker/Go pins disagree")

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
@@ -164,6 +165,35 @@ func TestPublicURLLoadPreservesDeploymentPrefix(t *testing.T) {
 			cfg, err := Load()
 			require.NoError(t, err)
 			require.Equal(t, tc.want, cfg.PublicURL)
+		})
+	}
+}
+
+func TestAuditRetentionConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://unused/test")
+	t.Setenv("DATABASE_URL_FILE", "")
+	t.Setenv("JWT_SECRET_FILE", "")
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("UPLOAD_ROLLOUT_ENABLED", "false")
+	t.Setenv("PUBLIC_BASE_URL", "http://localhost:8080")
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 2160 * time.Hour}, {"72h15m", 72*time.Hour + 15*time.Minute},
+		{"1us", time.Microsecond}, {"9007199254740992us", (1 << 53) * time.Microsecond},
+		{"0", 0}, {"-1h", 0}, {"999ns", 0}, {"1us1ns", 0}, {"72 hours", 0},
+		{"9007199254740993us", 0}, {"9223372036854775808ns", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("AUDIT_RETENTION", tc.value)
+			cfg, err := Load()
+			if tc.want == 0 {
+				require.ErrorContains(t, err, "AUDIT_RETENTION")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.AuditRetention)
 		})
 	}
 }

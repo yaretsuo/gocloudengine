@@ -59,6 +59,7 @@ type Config struct {
 	MaxUploadBytes      int64
 	DefaultQuota        int64
 	TrashRetention      time.Duration
+	AuditRetention      time.Duration
 	JanitorInterval     time.Duration
 	ShutdownTimeout     time.Duration
 
@@ -230,6 +231,9 @@ func Load() (Config, error) {
 	if cfg.TrashRetention, err = envDuration("TRASH_RETENTION", 7*24*time.Hour); err != nil {
 		return Config{}, err
 	}
+	if cfg.AuditRetention, err = envDuration("AUDIT_RETENTION", maintenance.DefaultAuditRetention); err != nil {
+		return Config{}, err
+	}
 	if cfg.JanitorInterval, err = envDuration("JANITOR_INTERVAL", 15*time.Minute); err != nil {
 		return Config{}, err
 	}
@@ -347,6 +351,12 @@ func (c Config) validate() error {
 	}
 	if c.TrashRetention <= 0 || c.JanitorInterval <= 0 || c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("retention, janitor and shutdown durations must be positive")
+	}
+	// The RC3.1 function takes microseconds and multiplies them by an interval
+	// using float8. Stay within its exact integer range.
+	if c.AuditRetention < time.Microsecond || c.AuditRetention%time.Microsecond != 0 ||
+		c.AuditRetention.Microseconds() > 1<<53 {
+		return fmt.Errorf("AUDIT_RETENTION must be a positive whole number of microseconds up to 2^53 microseconds")
 	}
 	return nil
 }

@@ -354,7 +354,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-tag", required=True, help="already built gocloudengine image tag")
     parser.add_argument("--schema", required=True, type=int, choices=(12, 13, 14, 15))
-    parser.add_argument("--target-schema", type=int, choices=(13, 15), default=15)
+    parser.add_argument("--target-schema", type=int, choices=(13, 15, 16), default=16)
     parser.add_argument("--rollback", action="store_true", help="restore the original copy with the old image into new volumes")
     parser.add_argument("--target-image", required=True)
     parser.add_argument("--pg-image", default=json.loads((ROOT / "scripts/ci/images.lock.json").read_text())["postgres16"])

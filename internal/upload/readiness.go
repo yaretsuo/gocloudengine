@@ -14,8 +14,8 @@ func CheckReady(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, `SELECT version,dirty,NOT pg_is_in_recovery() FROM schema_migrations`).Scan(&version, &dirty, &primary); err != nil {
 		return fmt.Errorf("upload schema readiness: %w", err)
 	}
-	if version != 15 || dirty || !primary {
-		return fmt.Errorf("upload activation requires clean schema 15 on primary")
+	if version != 16 || dirty || !primary {
+		return fmt.Errorf("upload activation requires clean schema 16 on primary")
 	}
 	return nil
 }

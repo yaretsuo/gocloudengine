@@ -1,7 +1,7 @@
 // Package web implements the server-rendered HTML UI of gocloudengine. The
 // pages are plain html/template + vanilla JS assets embedded into the binary,
 // so a single distroless binary ships the whole UI. All data operations go
-// through the existing JSON API with the Bearer access token from localStorage.
+// through the existing JSON API with the browser's coordinated session.
 package web
 
 import (
@@ -26,6 +26,7 @@ var (
 	loginTmpl            = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
 	setupTmpl            = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
 	indexTmpl            = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
+	adminTmpl            = template.Must(template.ParseFS(templatesFS, "templates/admin.html"))
 	shareDownloadTmpl    = template.Must(template.ParseFS(templatesFS, "templates/share-download.html"))
 	shareUnavailableTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-unavailable.html"))
 )
@@ -69,6 +70,14 @@ func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := indexTmpl.ExecuteTemplate(w, "index.html", nil); err != nil {
+		httpx.WriteError(w, r, apperr.Internal(err))
+	}
+}
+
+// Admin renders the administration shell. The API authorizes every request.
+func (h *Handler) Admin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := adminTmpl.Execute(w, nil); err != nil {
 		httpx.WriteError(w, r, apperr.Internal(err))
 	}
 }

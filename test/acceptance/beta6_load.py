@@ -256,11 +256,17 @@ def prepare(args, client):
         return subprocess.check_output(dc + ["exec", "-T", "db", "psql", "-U", admin, "-d", "gocloudengine",
                                              "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], input=statement.encode())
 
+    uses_temporary_passwords = int(sql("SELECT version FROM schema_migrations")) >= 16
+
     def user(label, password):
         email = f"b6-{label}-{secrets.token_hex(4)}@example.invalid"
+        initial = secrets.token_hex(24) if uses_temporary_passwords else password
         subprocess.run(dc + ["run", "--rm", "--no-deps", "-T", "app", "user", "create", "--email", email,
                              "--password-stdin", "--quota-bytes", str(12 << 30)],
-                       input=(password + "\n").encode(), check=True)
+                       input=(initial + "\n").encode(), check=True)
+        if uses_temporary_passwords:
+            client.json("password_complete", "/auth/password/complete", method="POST",
+                        value={"email": email, "temporary_password": initial, "new_password": password})
         return {"email": email, "password": password}
 
     primary = user("owner", secrets.token_hex(24))

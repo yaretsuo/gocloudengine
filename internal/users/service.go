@@ -27,7 +27,7 @@ func NewService(store Store, defaultQuota int64) *Service {
 	return &Service{store: store, defaultQuota: defaultQuota}
 }
 
-// Create is used by the operator CLI and the one-time installation wizard.
+// Create provisions an ordinary account using the configured default quota.
 func (s *Service) Create(ctx context.Context, email, password string, quotaBytes int64) (User, error) {
 	email, err := NormalizeEmail(email)
 	if err != nil {
@@ -36,14 +36,9 @@ func (s *Service) Create(ctx context.Context, email, password string, quotaBytes
 	if err := ValidatePassword(password); err != nil {
 		return User{}, err
 	}
-	if quotaBytes == 0 {
-		quotaBytes = s.defaultQuota
-	}
-	if quotaBytes == 0 {
-		quotaBytes = resource.UnlimitedQuota
-	}
-	if quotaBytes < resource.UnlimitedQuota {
-		return User{}, apperr.Validation("invalid storage quota")
+	quotaBytes, err = ResolveCreateQuota(quotaBytes, s.defaultQuota)
+	if err != nil {
+		return User{}, err
 	}
 
 	hash, err := HashPassword(password)
@@ -51,6 +46,20 @@ func (s *Service) Create(ctx context.Context, email, password string, quotaBytes
 		return User{}, fmt.Errorf("hash password: %w", err)
 	}
 	return s.store.Create(ctx, email, hash, quotaBytes)
+}
+
+// ResolveCreateQuota applies the legacy CLI default to a zero create quota.
+func ResolveCreateQuota(quota, defaultQuota int64) (int64, error) {
+	if quota == 0 {
+		quota = defaultQuota
+	}
+	if quota == 0 {
+		quota = resource.UnlimitedQuota
+	}
+	if quota < resource.UnlimitedQuota {
+		return 0, apperr.Validation("invalid storage quota")
+	}
+	return quota, nil
 }
 
 func (s *Service) Profile(ctx context.Context, id uuid.UUID) (Profile, error) {
@@ -81,20 +90,4 @@ func ValidatePassword(password string) error {
 		return apperr.Validation("password is too long")
 	}
 	return nil
-}
-
-// ResetPassword hashes a replacement password for the operator CLI.
-func (s *Service) ResetPassword(ctx context.Context, email, password string) error {
-	email, err := NormalizeEmail(email)
-	if err != nil {
-		return err
-	}
-	if err := ValidatePassword(password); err != nil {
-		return err
-	}
-	hash, err := HashPassword(password)
-	if err != nil {
-		return fmt.Errorf("hash password: %w", err)
-	}
-	return s.store.ResetPassword(ctx, email, hash)
 }

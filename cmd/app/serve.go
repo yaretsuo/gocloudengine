@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yaretsuo/gocloudengine/internal/administration"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
@@ -53,6 +54,7 @@ func runServe(args []string) error {
 // A supplied listener lets integration tests exercise the production composition
 // without a port-reservation race. Production passes nil and binds the configured listener.
 func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
+	startedAt := time.Now()
 	log := newLogger(cfg)
 	slog.SetDefault(log)
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -94,7 +96,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 			}
 		}()
 		check, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_, err = web.InstallationPending(check, db)
+		_, err = administration.InstallationPending(check, db)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("check installation state: %w", err)
@@ -165,8 +167,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 
 	tx := database.NewTransactor(db)
+	admin := administration.New(db)
 	if cfg.OCI {
-		installation = &web.Installation{DB: db, Tx: tx, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
+		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
 	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)
@@ -180,7 +183,12 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	if cfg.RefreshFamilyMaxAge > 0 {
 		authSvc = authSvc.WithFamilyLifetime(cfg.RefreshFamilyMaxAge)
 	}
-	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log)
+	confirmations, err := administration.NewConfirmations(admin, authSvc, cfg.JWTSecret)
+	if err != nil {
+		return err
+	}
+	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log).
+		WithAdminCleanup(confirmations, cfg.AuditRetention)
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
 	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
 		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
@@ -241,6 +249,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		Storage:           store,
 		Issuer:            issuer,
 		AuthHandler:       auth.NewHandler(authSvc),
+		Confirmations:     confirmations,
+		Statistics:        administration.StatisticsOptions{Version: Version, StartedAt: startedAt, Reconciler: reconciler},
+		DefaultQuota:      cfg.DefaultQuota,
 		UserHandler:       users.NewHandler(userSvc),
 		FilesHandler:      files.NewHandler(fileSvc, multipartLimit),
 		SharesHandler:     shares.NewHandler(shareSvc),

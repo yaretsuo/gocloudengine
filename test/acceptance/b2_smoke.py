@@ -118,8 +118,15 @@ def main():
                 else:
                     raise AssertionError("runtime role accepted forbidden operation: " + sql)
 
-            source.compose("run", "--rm", "--no-deps", "app", "user", "create", "--email", "b2@example.com",
-                           "--password", "fixture-password-only")
+            with tempfile.TemporaryFile() as password:
+                password.write(b"fixture-temporary-password\n")
+                password.seek(0)
+                source.compose("run", "--rm", "--no-deps", "-T", "app", "user", "create", "--email", "b2@example.com",
+                               "--password-stdin", source=password)
+            status, _ = request(url, "/api/v1/auth/password/complete",
+                                data=b'{"email":"b2@example.com","temporary_password":"fixture-temporary-password","new_password":"fixture-password-only"}',
+                                headers={"Content-Type": "application/json"})
+            assert status == 200, "fixture password change failed"
             status, body = request(url, "/api/v1/auth/login", data=b'{"email":"b2@example.com","password":"fixture-password-only"}',
                                    headers={"Content-Type": "application/json"})
             assert status == 200, body
@@ -183,7 +190,7 @@ def main():
             print("PASS: TLS-only ingress, XFF rate-limit identity, runtime grants, readiness, paired restore, resumed upload and download SHA-256")
         finally:
             for obj, name in reversed(deployments):
-                obj.compose("down", "--remove-orphans")
+                obj.compose("down", "--volumes", "--remove-orphans")
                 # These names were freshly generated above; never delete an
                 # operator-supplied or pre-existing production volume.
                 for suffix in ("-pg", "-files"):

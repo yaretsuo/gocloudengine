@@ -12,12 +12,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/time/rate"
 
+	"github.com/yaretsuo/gocloudengine/internal/administration"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
 	"github.com/yaretsuo/gocloudengine/internal/diagnostics"
 	"github.com/yaretsuo/gocloudengine/internal/downloads"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
@@ -33,6 +35,9 @@ type Deps struct {
 	Storage           storage.Storage
 	Issuer            *auth.TokenIssuer
 	AuthHandler       *auth.Handler
+	Confirmations     *administration.Confirmations
+	Statistics        administration.StatisticsOptions
+	DefaultQuota      int64
 	UserHandler       *users.Handler
 	FilesHandler      *files.Handler
 	SharesHandler     *shares.Handler
@@ -99,6 +104,9 @@ func NewRouter(d Deps) http.Handler {
 	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares"} {
 		r.Get(path, d.WebHandler.Index)
 	}
+	for _, path := range []string{"/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"} {
+		r.Get(path, d.WebHandler.Admin)
+	}
 	login := d.WebHandler.Login
 	if d.Installation != nil {
 		login = d.Installation.Login(login)
@@ -124,12 +132,27 @@ func NewRouter(d Deps) http.Handler {
 		otpLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
 
 		r.With(loginLimit).Post("/auth/login", d.AuthHandler.Login)
+		r.With(loginLimit).Post("/auth/password/complete", d.AuthHandler.CompletePasswordChange)
 		r.Post("/auth/refresh", d.AuthHandler.Refresh)
 		r.Post("/auth/logout", d.AuthHandler.Logout)
 
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			r.Get("/me", d.UserHandler.Me)
+			if d.Confirmations != nil {
+				r.Route("/admin", func(r chi.Router) {
+					r.Use(httpx.RequireAdmin)
+					r.With(otpLimit).Post("/reauth", d.Confirmations.ReauthHTTP)
+					d.Confirmations.AccountRoutes(r, d.DefaultQuota)
+					options := d.Statistics
+					if store, ok := d.Storage.(interface {
+						Capacity() (resource.Capacity, error)
+					}); ok && options.Capacity == nil {
+						options.Capacity = store.Capacity
+					}
+					d.Confirmations.ReadRoutes(r, options)
+				})
+			}
 
 			// Enrollment is session-bound: requiring a valid access token is
 			// what prevents a password-only attacker from replacing the second
@@ -217,6 +240,12 @@ func readinessGate(check func(context.Context) error) func(http.Handler) http.Ha
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/healthz", "/readyz", "/metrics":
+				next.ServeHTTP(w, r)
+				return
+			}
+			// A valid administrator can inspect PostgreSQL readiness and pool
+			// state while applications on the readiness gate are unavailable.
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/overview" {
 				next.ServeHTTP(w, r)
 				return
 			}

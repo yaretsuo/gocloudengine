@@ -9,10 +9,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/yaretsuo/gocloudengine/internal/administration"
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/deployment"
-	"github.com/yaretsuo/gocloudengine/internal/web"
 )
 
 func runDeploymentInit(args []string) error {
@@ -47,7 +47,7 @@ func runSetupToken(args []string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	pending, err := web.InstallationPending(ctx, db)
+	pending, err := administration.InstallationPending(ctx, db)
 	if err != nil {
 		return err
 	}

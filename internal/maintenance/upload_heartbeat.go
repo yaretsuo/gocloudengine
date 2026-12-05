@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// A normal pass requests a stop without cancelling an in-flight SQL heartbeat.
-// Cancellation can invalidate the pinned pgx session before advisory unlock.
-// Parent cancellation and the callback's SQL timeout still bound shutdown.
+// Pass cancellation or finish stops new heartbeats. finish joins the current
+// callback, which can finish its SQL check before the advisory unlock.
 type uploadHeartbeat struct {
 	stop chan struct{}
 	done chan struct{}

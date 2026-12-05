@@ -19,6 +19,9 @@ CRITICAL = [
     "TestB6JanitorDeepChainAndBoundedPass", "TestB6DatabaseOutageForbidsDestructiveMaintenance",
     "TestBeta5RestoreJanitorBarriers",
     "TestUploadSessionFinalizeWireCommitEOF", "TestUploadSessionConcurrentQuotaAndTerminalRace",
+    "TestRC32ConcurrentPasswordCompletion", "TestRC33ConcurrentPromotion", "TestRC34ApplyConcurrent",
+    "TestRC35AdminLastActiveAndConcurrentWrites", "TestRC35AdminRechecksAuthorityAfterWaiting",
+    "TestRC35AdminQuotaWaitsForA02Reservation", "TestRC35AdminRevocationWaitsForLoginAndRefresh",
 ]
 REQUIRED = CRITICAL + ["TestPostgresVersion", "TestBeta5SearchSQLAndPagination", "TestBeta5TrashRestoreAndPublicLinks", "TestBeta5LegacyTrashUpgrade", "TestUploadMigrationPreservesLegacyFiles",
                        "TestUploadSessionsResumeAndQuota", "TestUploadSessionDiskAdmissionAndCleanup", "TestMigrationPreservesZeroQuota",
@@ -28,7 +31,12 @@ REQUIRED = CRITICAL + ["TestPostgresVersion", "TestBeta5SearchSQLAndPagination",
     "TestMigrationRunnerLegacyVersions", "TestMigrationRunnerFreshAndReset",
     "TestMigrationRunnerDirtyAndInvalidStates", "TestMigrationRunnerFailedDownSentinel",
     "TestMigrationRunnerFileRollback", "TestMigrationRunnerConcurrentSerialization",
-    "TestMigrationRunnerGracefulCancellation", "TestMigrationRunnerWireCommitUnknown", "TestMigrationCLIStateCompatibility"]
+    "TestMigrationRunnerGracefulCancellation", "TestMigrationRunnerWireCommitUnknown", "TestMigrationCLIStateCompatibility",
+    "TestRC3CleanSchema", "TestRC3UpgradePreservesUsersAndSessions", "TestRC3RuntimeGrants", "TestRC3AuditRetention",
+    "TestRC32BlockedAccountAndPublicShare", "TestRC33Setup", "TestRC33OperatorCLI", "TestRC33RecoverAdminTOTP",
+    "TestRC33RecoveryCLIUsesControllingTTY", "TestRC34ReauthHTTP", "TestRC34ApplyBoundParameters",
+    "TestRC35AdminRoutesAuthorizationAndFileIsolation", "TestRC35AdminAuditRollbackAndUnknownCommit",
+    "TestRC36JanitorAuditAndConfirmationsBatches", "TestRC36StoragePageTrashAndA02"]
 
 
 def run(group, major):

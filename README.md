@@ -60,35 +60,14 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ## Deployment
 
-GoCloudEngine v1.0.0-rc.2 uses prebuilt Linux amd64 images and keeps two containers
-running, GoCloudEngine and PostgreSQL. Use Docker Engine 28+ and Docker Compose 2.34+.
-These commands use the versioned images once the RC2 packages are published.
+GoCloudEngine v1.0.0-rc.3 is a release candidate awaiting final acceptance and
+publication. The Linux amd64 OCI stack runs GoCloudEngine and PostgreSQL. For RC3
+acceptance, use `dist/deployment/compose.yaml` and the two images from the same
+candidate build. For RC2, use the RC2 instructions and versioned artifacts.
+[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [RC2 release notes](docs/RELEASE_NOTES.md)
 
-**Local Compose.** Download [compose.yaml](deploy/oci/compose.yaml) into an empty
-directory, optionally edit its settings, and run:
-
-```sh
-docker compose up -d
-docker compose run --rm --no-deps -T setup-token
-```
-
-**OCI Compose.** Run the same stack directly from the registry:
-
-```sh
-gce() { docker compose -f oci://ghcr.io/yaretsuo/gocloudengine-stack:v1.0.0-rc.2 "$@"; }
-gce up -d
-gce run --rm --no-deps -T setup-token
-```
-
-When Compose finishes starting the stack, open <http://127.0.0.1:8080/setup>.
-Paste the one-time token and set your email, password and quota. Compose pulls the
-images automatically and provisions the database, schema and volume-backed
-credentials. Use `GCE_PORT` to change the loopback port. The base profile passed
-local acceptance with **1 GiB RAM, 1 vCPU and swap disabled**.
-[HTTPS, backups, restore and upgrades](docs/DOCKER_DEPLOYMENT.md) · [RC2 release notes](docs/RELEASE_NOTES.md)
-
-The existing production and lightweight profiles remain available.
-[Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md) · [RC1 acceptance](docs/RC1_ACCEPTANCE.md)
+Production Compose with HAProxy and the two-container lightweight profile are
+also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
 
 In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
 items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
@@ -118,7 +97,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. RC1 requires clean schema 15
+and maintenance binaries before migration and activation. RC3 requires clean schema 16
 on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -132,11 +111,11 @@ the app on <http://localhost:8080>. PostgreSQL is published only on `127.0.0.1:5
 
 ### 3. Create your first user
 
-Registration is intentionally CLI-only. With the Compose stack running, use the local Go
-toolchain (it connects to the loopback-published database):
+With the development Compose stack running, use the local Go toolchain to create
+an account through the loopback-published database:
 
 ```bash
-read -r -s -p 'Password: ' gce_password
+read -r -s -p 'Temporary password: ' gce_password
 printf '\n'
 printf '%s\n' "$gce_password" | go run ./cmd/app user create --email you@example.com --password-stdin
 unset gce_password
@@ -145,7 +124,7 @@ unset gce_password
 The example reads the password without echoing it and sends it through stdin;
 the password itself is absent from shell history and command-line arguments.
 
-Sign in at **http://localhost:8080**. 🎉
+Sign in at **http://localhost:8080** and choose a permanent password when prompted.
 
 <details>
 <summary><b>Local development without the app container</b></summary>
@@ -153,7 +132,7 @@ Sign in at **http://localhost:8080**. 🎉
 ```bash
 docker compose up -d db
 go run ./cmd/app migrate up
-read -r -s -p 'Password: ' gce_password
+read -r -s -p 'Temporary password: ' gce_password
 printf '\n'
 printf '%s\n' "$gce_password" | go run ./cmd/app user create --email you@example.com --password-stdin
 unset gce_password
@@ -172,21 +151,43 @@ make build          # produces bin/app
 ```
 
 `make build` stamps the version from `git describe --tags`. The Docker image is
-multi-stage (exact Go 1.27.4 → distroless Debian 12 nonroot, both pinned by digest) and runs as UID/GID 65532.
+multi-stage (exact Go 1.27.4 → distroless Debian 13 nonroot, both pinned by digest) and runs as UID/GID 65532.
 </details>
 
 ### Reset a user's password
 
-An operator can reset a password by email. The command reads the new password from stdin, revokes existing sessions and keeps the active TOTP setup.
+An operator can reset a password by email. The command reads a temporary password from stdin, revokes existing sessions and keeps the active TOTP setup. The user chooses a permanent password at the next sign-in and supplies a fresh TOTP code if enabled.
 
 ```bash
-read -r -s -p 'New password: ' gce_new_password
+read -r -s -p 'Temporary password: ' gce_new_password
 printf '\n'
 printf '%s\n' "$gce_new_password" | docker compose exec -T app /app user reset-password --email you@example.com --password-stdin
 unset gce_new_password
 ```
 
 With a local binary, use `app user reset-password --email you@example.com --password-stdin` and the operator's database configuration.
+
+### Administration in RC3
+
+On a new OCI installation, run `docker compose run --rm --no-deps -T setup-token`
+and open <http://127.0.0.1:8080/setup>. The one-time token lets you create the first
+`admin` with a permanent password. For development, production Compose and
+lightweight, create an account with the CLI first. Use `app user status` to check
+for an active administrator and `app user promote-admin --email you@example.com`
+to appoint the first one from an existing unblocked account. Promotion revokes its
+sessions. On an RC2 upgrade, use the same commands to appoint the first administrator.
+
+The **Administration** menu gives `admin` accounts access to users, storage,
+security and audit. File access is scoped to the owner. Enroll TOTP in Settings
+before making changes. Each administrative write requires your current password
+and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
+password and must choose a permanent password before a session is issued.
+
+If the sole active administrator loses TOTP, run
+`app user recover-admin-totp --email you@example.com` from a local Linux TTY.
+Supply the current password, add the displayed key to the new authenticator and
+confirm with a code. Successful recovery replaces TOTP and revokes existing sessions.
+[Operator commands and audit retention](docs/INSTALL.md#администрирование-rc3)
 
 ### Manage storage quotas
 
@@ -195,8 +196,11 @@ app user set-quota --email user@example.com --quota-bytes 10737418240
 app user set-quota --email user@example.com --unlimited
 ```
 
-Use `user create --unlimited` or `user create --quota-bytes N` to choose a quota during account creation.
-A new limit must cover used bytes, including trash, and active upload reservations. Existing quotas survive upgrades. [Quota commands](docs/BETA7_LARGE_FILES.md#квоты)
+In Administration, **0** means zero bytes and **Unlimited** leaves the system
+upload limits in force. `user set-quota --quota-bytes 0` sets a zero-byte quota.
+Omitting the limit or passing `--quota-bytes 0` to `user create` uses the site
+default. Pass `--unlimited` to select Unlimited explicitly. A finite limit must
+cover used bytes, including trash, and active upload reservations.
 
 ### Configuration
 
@@ -220,6 +224,7 @@ The most important ones:
 | `UPLOAD_ROLLOUT_ENABLED` | `false` | Activate journaled uploads and reconciler after the rollout gate |
 | `UPLOAD_JOURNAL_MAX_BYTES` | `0` | Operator-measured journal admission threshold; required when enabling |
 | `DEFAULT_QUOTA_BYTES` | `0` | Default quota for new accounts. Zero selects Unlimited. |
+| `AUDIT_RETENTION` | `2160h` | Administrative audit retention. Set a positive duration such as `720h`. |
 | `ACCESS_TOKEN_TTL` | `15m` | Access token lifetime |
 | `REFRESH_TOKEN_TTL` | `720h` | Refresh token lifetime |
 
@@ -316,6 +321,7 @@ GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_browser.py
 GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_navigation.py
 GCE_BETA5_BROWSER=firefox .venv/bin/python test/acceptance/beta5_directory.py
 GCE_BETA7_BROWSER=firefox .venv/bin/python test/acceptance/beta7_browser.py
+GCE_RC37_BROWSER=firefox .venv/bin/python test/acceptance/rc37_browser.py
 GCE_B7_BROWSER=firefox .venv/bin/python test/acceptance/b7_e2e.py \
   RealBackend.test_expired_access_two_tabs_rotate_once_and_logout \
   RealBackend.test_totp_enrollment_revocation_login_and_replay
@@ -326,7 +332,8 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
-The CI browser job selects the signed official Ubuntu archive before Playwright first
+CI runs the RC3 Administration suite in Chromium and Firefox against the pinned
+PostgreSQL 16.16 image. The browser job selects the signed official Ubuntu archive before Playwright first
 invokes APT, then installs OS dependencies and both browsers. APT has bounded retries and
 timeouts. Browser fixtures and real backend
 E2E remain required. See [CI runner recovery](docs/CI_RUNNER_RECOVERY.md) for the current
@@ -343,10 +350,11 @@ make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.4, linux/amd6
 python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 ```
 
-`release.yml` runs on version tags or explicit dispatch, repeats CI, compares two binary
-builds, verifies equality with the container binary and runs the production and lightweight
-smoke tests. The Linux amd64 image receives a local GHCR tag. The workflow retains candidates,
-installation kits, SBOMs and checksums as Actions artifacts with read-only permissions.
+`release.yml` runs on version tags or explicit dispatch, runs CI, compares two binary
+builds and verifies equality with the container binary. Production, restore and lightweight
+smoke tests run on the versioned candidate. The Linux amd64 image receives a local
+GHCR tag. The workflow retains candidates, installation kits, SBOMs and checksums
+as Actions artifacts with read-only permissions.
 For a local uncommitted dry-run use `release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 Both modes require the exact official Go toolchain; `--allow-dirty` does not bypass
@@ -381,7 +389,11 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Upgrade to schema 15 with writers and maintenance stopped and a verified paired backup. Run `app migrate up`, then apply the runtime grants in production or lightweight Compose. Existing file names, accounts, quotas and upload tombstones are preserved. A dirty state or an unknown migration result requires inspection on the primary. Rollback restores the matching database and storage backup into a fresh recovery target. [Upgrade and rollback](docs/UPGRADE.md)
+RC2 → RC3 upgrades schema 15 to 16. Stop writers and maintenance, verify a paired
+backup, apply migrations and reapply runtime grants before starting RC3. Existing
+accounts become `user` and keep their passwords, quotas, TOTP and session records.
+Rollback restores the paired RC2 database and storage backup on fresh volumes with
+the RC2 images. [Upgrade, backup and rollback](docs/UPGRADE.md)
 
 Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
 

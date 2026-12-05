@@ -23,6 +23,7 @@ import (
 func TestB6SQLProfile(t *testing.T) {
 	s := newRecoveryFixture(t)
 	if os.Getenv("B6_SQL_BASELINE") == "1" {
+		require.NoError(t, database.Down(t.Context(), s.db)) // schema 15
 		require.NoError(t, database.Down(t.Context(), s.db)) // schema 14
 		require.NoError(t, database.Down(t.Context(), s.db)) // schema 13
 		require.NoError(t, database.Down(t.Context(), s.db))

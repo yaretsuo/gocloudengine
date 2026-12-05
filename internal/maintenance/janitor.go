@@ -17,6 +17,10 @@ const (
 	defaultBatch = 100
 	runTimeout   = 10 * time.Minute
 	wakeDelay    = 2 * time.Second
+
+	// DefaultAuditRetention keeps administrative audit events for 90 days.
+	DefaultAuditRetention = 2160 * time.Hour
+	adminCleanupBatch     = 1000
 )
 
 // Stats reports what one pass removed.
@@ -26,17 +30,24 @@ type Stats struct {
 	Shares                                       int64
 	Tokens                                       int64
 	TempFiles                                    int64
+	AuditEvents, Confirmations                   int64
 	FileAttempts, FolderAttempts, VictimFailures int64
 	BudgetExhausted                              bool
 }
 
 func (s Stats) Any() bool {
-	return s.Files+s.Folders+s.Shares+s.Tokens+s.TempFiles > 0
+	return s.Files+s.Folders+s.Shares+s.Tokens+s.TempFiles+s.AuditEvents+s.Confirmations > 0
 }
 
 // TokenCleaner is satisfied by the auth token store.
 type TokenCleaner interface {
 	DeleteExpired(ctx context.Context, before time.Time) (int64, error)
+}
+
+// AdminCleaner runs one bounded cleanup per administrative table.
+type AdminCleaner interface {
+	PruneAudit(context.Context, time.Duration, int) (int64, error)
+	PruneExpired(context.Context, int) (int64, error)
 }
 
 type Service struct {
@@ -49,6 +60,8 @@ type Service struct {
 	tx                                                         database.Transactor
 	storage                                                    storage.Storage
 	tokens                                                     TokenCleaner
+	admin                                                      AdminCleaner
+	auditRetention                                             time.Duration
 	retention                                                  time.Duration
 	batch                                                      int
 	wake                                                       chan struct{}
@@ -59,6 +72,15 @@ type Service struct {
 	passErrors                                                 atomic.Uint64
 	fileAttempts, folderAttempts, victimFailures, budgetPasses atomic.Uint64
 	backlogLag                                                 atomic.Int64
+}
+
+// WithAdminCleanup configures the existing worker before it starts.
+func (s *Service) WithAdminCleanup(cleaner AdminCleaner, retention time.Duration) *Service {
+	if retention == 0 {
+		retention = DefaultAuditRetention
+	}
+	s.admin, s.auditRetention = cleaner, retention
+	return s
 }
 
 func (s *Service) Diagnostics() (attempt, success int64, failures uint64) {
@@ -164,6 +186,8 @@ func (s *Service) runOnceLogged(ctx context.Context) Stats {
 			"shares", stats.Shares,
 			"tokens", stats.Tokens,
 			"temp_files", stats.TempFiles,
+			"audit_events", stats.AuditEvents,
+			"confirmations", stats.Confirmations,
 		)
 	}
 	return stats
@@ -241,7 +265,28 @@ func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
 		s.backlogLag.Store(0)
 	}
 	stop()
+	if s.admin != nil && ctx.Err() == nil {
+		if err := s.pruneAdministration(ctx, &stats); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return stats, errors.Join(errs...)
+}
+
+func (s *Service) pruneAdministration(ctx context.Context, stats *Stats) error {
+	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	removed, auditErr := s.admin.PruneAudit(queryCtx, s.auditRetention, adminCleanupBatch)
+	cancel()
+	stats.AuditEvents = removed
+	if ctx.Err() != nil {
+		return errors.Join(auditErr, ctx.Err())
+	}
+
+	queryCtx, cancel = context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	removed, confirmationsErr := s.admin.PruneExpired(queryCtx, adminCleanupBatch)
+	stats.Confirmations = removed
+	return errors.Join(auditErr, confirmationsErr)
 }
 
 // Cursor progress survives bounded passes in this process. A fixed sweep cutoff

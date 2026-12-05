@@ -1,4 +1,4 @@
-# Установка GoCloudEngine v1.0.0-rc.1
+# Установка GoCloudEngine через production Compose
 
 GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с cgroup v2, Docker Compose, локальную файловую систему с hard links и работающим fsync и выделенную базу PostgreSQL. Для установки и резервного копирования нужен Python 3. Сохраняйте приложения и БД на одном хосте. Выделите дисковое место под пользовательские данные, активные резервы, PostgreSQL и WAL. Для восстановления на том же диске нужен объём для исходных данных, копии и восстановленной пары. [Lightweight с HAProxy на хосте](LIGHTWEIGHT.md)
 
@@ -6,17 +6,18 @@ GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с c
 
 ## Установочный комплект
 
-Из одного выпуска возьмите архив образа, архив установки, `image.json` и контрольные суммы. Проверьте архивы до распаковки. Сравните ID загруженного образа с `archive_manifest_digest` в `image.json`. Классическое хранилище образов Docker показывает `config_digest`.
+Из одной сборки возьмите архив образа, архив установки, `image.json` и контрольные суммы. Пример использует локальные артефакты кандидата RC3. Проверьте архивы до распаковки. Сравните ID загруженного образа с `archive_manifest_digest` в `image.json`. Классическое хранилище образов Docker показывает `config_digest`.
 
 ```sh
 sha256sum -c SHA256SUMS
-docker image load -i gocloudengine-v1.0.0-rc.1-linux-amd64-image.tar.gz
-docker image inspect --format '{{.Id}}' gocloudengine:v1.0.0-rc.1
-tar -xzf gocloudengine-v1.0.0-rc.1-linux-amd64-install.tar.gz
+gce_version=v1.0.0-rc.3
+docker image load -i "gocloudengine-$gce_version-linux-amd64-image.tar.gz"
+docker image inspect --format '{{.Id}}' "gocloudengine:$gce_version"
+tar -xzf "gocloudengine-$gce_version-linux-amd64-install.tar.gz"
 cd gocloudengine
 ```
 
-Для установки из реестра возьмите опубликованный digest манифеста Linux amd64, задайте `APP_IMAGE=ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.1@sha256:<manifest-digest>` в env-файле выбранного профиля и загрузите эту точную ссылку через `docker pull --platform linux/amd64`. Для установки из архива оставьте локальный тег из шаблона.
+В env-файле задайте `VERSION` по версии выбранной сборки и `APP_IMAGE` по тегу загруженного архива. Для опубликованной сборки можно указать в `APP_IMAGE` ссылку на манифест Linux amd64 с digest и загрузить его через `docker pull --platform linux/amd64`. Для RC3 до публикации используйте локальный комплект.
 
 ## Production с HAProxy в контейнере
 
@@ -41,15 +42,31 @@ cd gocloudengine
    curl --fail https://cloud.example.org/readyz
    ```
 
-4. Создайте первого пользователя через закрытый stdin, войдите через HTTPS и проверьте, что публичный `/metrics` возвращает 404. Используйте адрес своего пользователя и публичный URL.
+4. Создайте первый аккаунт через stdin, назначьте администратора, войдите через HTTPS, смените временный пароль и подключите TOTP. Проверьте, что публичный `/metrics` возвращает 404. Используйте адрес своего пользователя и публичный URL.
 
    ```bash
-   read -rs -p 'Пароль: ' new_password
+   read -rs -p 'Временный пароль: ' new_password
    printf '\n'
    printf '%s\n' "$new_password" | gce exec -T app /app user create --email operator@example.org --password-stdin
    unset new_password
+   gce exec -T app /app user status
+   gce exec -T app /app user promote-admin --email operator@example.org
    ```
 
 5. Проверьте rollout A02 на изолированной установке с сопоставимым диском. Измерьте бюджет журнала, укажите его в `UPLOAD_JOURNAL_MAX_BYTES`, включите `UPLOAD_ROLLOUT_ENABLED=true`, пересоздайте `app` и проверьте возобновление загрузки и SHA-256 скачанного файла. [Rollout A02](A02_STAGE7.md) · [Параметры загрузок](BETA7_LARGE_FILES.md)
 
 Для переезда существующих данных используйте согласованную offline-копию и отдельную цель. [Обновление и восстановление](UPGRADE.md)
+
+## Администрирование RC3
+
+В меню **Administration** доступны **Overview**, **Users**, **Storage**, **Security** и **Audit log**. Роль `admin` открывает эти страницы и операции управления аккаунтами. Доступ к файлам определяется владельцем. Роль `user` даёт обычный доступ к своим файлам и настройкам. Для чтения административных страниц достаточно действующей сессии `admin`. Для каждого изменения через панель администратор подключает TOTP в Settings и подтверждает операцию текущим паролем и свежим кодом. После использованного кода дождитесь следующего кода в приложении.
+
+Создание аккаунта через CLI или панель и сброс пароля назначают временный пароль. Передайте его пользователю по защищённому каналу. Сессия появляется после выбора отличающегося постоянного пароля и ввода свежего кода, если TOTP уже подключён. Сброс отзывает все сессии и сохраняет действующий фактор и защиту от повтора.
+
+В чистом OCI проекте `/setup` создаёт первого администратора с постоянным паролем. Для существующей установки проверьте `gce exec -T app /app user status`. `gce exec -T app /app user promote-admin --email operator@example.org` назначает первый активный `admin` из имеющихся незаблокированных аккаунтов и отзывает его сессии. Последующие назначения выполняются в панели.
+
+Для восстановления TOTP единственного активного администратора выполните из локального Linux TTY `gce exec app /app user recover-admin-totp --email operator@example.org`. Для установки из бинарника используйте `app user recover-admin-totp --email operator@example.org` с конфигурацией этой установки. Введите текущий пароль, добавьте показанный секрет в аутентификатор и введите код с нового устройства. До успешного подтверждения действует прежний фактор. После замены войдите снова.
+
+В панели лимит **0** означает ноль байт, **Unlimited** сохраняет системные лимиты загрузки. Установить эти значения через CLI можно командами `user set-quota --quota-bytes 0` и `user set-quota --unlimited`, указав `--email`. При `user create` пропуск лимита и `--quota-bytes 0` применяют значение `DEFAULT_QUOTA_BYTES`, где `0` означает Unlimited. Конечная квота покрывает файлы в корзине и активные резервы загрузок.
+
+`AUDIT_RETENTION` по умолчанию равен `2160h` (90 суток). Задайте положительную длительность, например `720h`, в `.env.prod`, `.env.lightweight`, `.env` dev/OCI или в окружении бинарника, затем пересоздайте `app`. Janitor удаляет просроченные события порциями. [Аудит и правила квот](RC3_DESIGN.md#аудит-и-эксплуатационная-статистика)

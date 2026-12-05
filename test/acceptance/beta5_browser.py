@@ -220,12 +220,28 @@ class Beta5(BackendFixture):
         self.assertEqual(self.request("/api/v1/me", token=old["access_token"])[0], 401)
         self.assertEqual(self.request("/api/v1/auth/refresh", method="POST", data={"refresh_token": old["refresh_token"]})[0], 401)
         self.assertEqual(login(self.password)[0], 401)
-        status, body = login(replacement)
+        status, body = login(replacement, old_code)
+        self.assertEqual(status, 403)
+        self.assertIn(b"password_change_required", body)
+        self.assertNotIn("access_token", json.loads(body))
+        permanent = "permanent password fixture"
+
+        def complete(code=""):
+            return self.request("/api/v1/auth/password/complete", method="POST", data={
+                "email": self.email, "temporary_password": replacement, "new_password": permanent,
+                "totp_code": code,
+            })
+
+        # Start the completion checks with a fresh process-local login bucket.
+        # The account's replay counter must survive the restart.
+        self.restart_server()
+        status, body = complete()
         self.assertEqual(status, 401)
         self.assertIn(b"invalid_otp", body)
-        self.assertEqual(login(replacement, old_code)[0], 401)
+        self.assertEqual(complete(old_code)[0], 401)
         current_code = totp(secret, max(step+1, int(time.time())//30))
-        self.assertEqual(login(replacement, current_code)[0], 200)
+        self.assertEqual(complete(current_code)[0], 200)
+        self.assertEqual(login(replacement)[0], 401)
         missing = subprocess.run(args + ["missing@example.invalid", "--password-stdin"], input=replacement+"\n",
                                  text=True, capture_output=True, timeout=30, cwd=self.temp, env=self.environment)
         self.assertEqual(missing.returncode, 1)

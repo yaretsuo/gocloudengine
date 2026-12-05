@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
 var ErrInvalidToken = errors.New("invalid access token")
@@ -118,46 +120,61 @@ func (i *TokenIssuer) parse(raw string) (uuid.UUID, accessClaims, error) {
 }
 
 // VerifyAccess implements httpx.AccessVerifier.
-func (i *TokenIssuer) VerifyAccess(ctx context.Context, raw string) (uuid.UUID, error) {
+func (i *TokenIssuer) VerifyAccess(ctx context.Context, raw string) (httpx.SessionIdentity, error) {
 	if err := ctx.Err(); err != nil {
-		return uuid.Nil, err
+		return httpx.SessionIdentity{}, err
 	}
 	id, claims, err := i.parse(raw)
 	if err != nil {
-		return uuid.Nil, err
+		return httpx.SessionIdentity{}, err
 	}
-	if err := i.validateSession(ctx, id, claims); err != nil {
-		return uuid.Nil, err
-	}
-	return id, nil
+	return i.validateSession(ctx, id, claims)
 }
 
 // validateSession is shared by ordinary access verification and scoped downloads.
-func (i *TokenIssuer) validateSession(ctx context.Context, id uuid.UUID, claims accessClaims) error {
-	if i.sessionDB != nil {
-		if claims.FamilyID == "" {
-			return ErrInvalidToken
-		}
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		var version int64
-		var factor, live bool
-		if claims.FamilyID != "" {
-			if _, err := uuid.Parse(claims.FamilyID); err != nil {
-				return ErrInvalidToken
-			}
-		}
-		err := i.sessionDB.QueryRowContext(ctx, `SELECT security_version,COALESCE(otp_secret,'')<>'',
-		 EXISTS(SELECT 1 FROM refresh_tokens WHERE user_id=users.id AND family_id=$2::uuid AND security_version=users.security_version AND mfa=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND family_expires_at>clock_timestamp())
-		 FROM users WHERE id=$1`, id, claims.FamilyID, claims.MFA).Scan(&version, &factor, &live)
-		if err != nil {
-			return err
-		}
-		if claims.SecurityVersion != version || (factor && !claims.MFA) || !live {
-			return ErrInvalidToken
-		}
+func (i *TokenIssuer) validateSession(ctx context.Context, id uuid.UUID, claims accessClaims) (httpx.SessionIdentity, error) {
+	if i.sessionDB == nil {
+		return httpx.SessionIdentity{}, ErrInvalidToken
 	}
-	return nil
+	familyID, err := uuid.Parse(claims.FamilyID)
+	if err != nil {
+		return httpx.SessionIdentity{}, ErrInvalidToken
+	}
+	session := httpx.SessionIdentity{
+		UserID: id, FamilyID: familyID, SecurityVersion: claims.SecurityVersion, MFA: claims.MFA,
+	}
+	session.Role, err = CheckSession(ctx, i.sessionDB, session)
+	if err != nil {
+		return httpx.SessionIdentity{}, err
+	}
+	return session, nil
+}
+
+// CheckSession revalidates the signed identity against current account and
+// family state and returns the current role. Write callers hold the user lock.
+func CheckSession(ctx context.Context, q database.Querier, session httpx.SessionIdentity) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var role string
+	var version int64
+	var mfa, blocked, passwordChangeRequired, live bool
+	err := q.QueryRowContext(ctx, `
+		SELECT role, security_version, COALESCE(otp_secret,'')<>'', blocked_at IS NOT NULL, password_change_required,
+		       EXISTS(SELECT 1 FROM refresh_tokens WHERE user_id=users.id AND family_id=$2
+		              AND security_version=users.security_version AND mfa=$3 AND revoked_at IS NULL
+		              AND expires_at>clock_timestamp() AND family_expires_at>clock_timestamp())
+		FROM users WHERE id=$1`, session.UserID, session.FamilyID, session.MFA).Scan(&role, &version, &mfa, &blocked, &passwordChangeRequired, &live)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrInvalidToken
+	}
+	if err != nil {
+		return "", err
+	}
+	if blocked || passwordChangeRequired || session.SecurityVersion != version || session.MFA != mfa || !live {
+		return "", ErrInvalidToken
+	}
+	return role, nil
 }
 
 // GenerateRefreshToken returns the raw token for the client and the SHA-256

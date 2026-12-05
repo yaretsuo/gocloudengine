@@ -102,8 +102,14 @@ def main():
             ready(url)
             command(["exec", "-T", "app", "/app", "healthcheck"])
             email = "acceptance-" + secrets.token_hex(6) + "@example.invalid"
+            temporary = secrets.token_hex(20)
             command(["exec", "-T", "app", "/app", "user", "create", "--email", email,
-                     "--password-stdin"], password + "\n")
+                     "--password-stdin"], temporary + "\n")
+            status, _, _ = request(url, "/api/v1/auth/password/complete", "POST",
+                                    data=json.dumps({"email": email, "temporary_password": temporary,
+                                                     "new_password": password}).encode(),
+                                    content_type="application/json")
+            assert status == 200, "test password change failed"
             status, _, body = request(url, "/api/v1/auth/login", "POST",
                                       data=json.dumps({"email": email, "password": password}).encode(),
                                       content_type="application/json")

@@ -17,7 +17,7 @@ function ui(){
     const context=vm.createContext({
         CloudSession:{create:()=>session},
         window:{location,addEventListener:(type,fn)=>events.set(type,fn)},
-        document:{addEventListener(){},getElementById:id=>id==='status'?status:null,
+        document:{addEventListener(){},getElementById:id=>id==='status'?status:null,querySelector:()=>null,
             body:{appendChild(){}},createElement:()=>({click(){clicks.push(this.href)},remove(){}})},
         location,Request:BrowserRequest,Response,Headers,URL,URLSearchParams,FormData,Blob,File,AbortController,DOMException,Uint8Array,
         setTimeout:()=>1,clearTimeout(){},

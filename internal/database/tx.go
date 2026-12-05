@@ -34,8 +34,13 @@ func NewTransactor(db *sql.DB) *SQLTransactor {
 // a rollback and is re-raised. A COMMIT error can mean an unknown outcome;
 // rollback does not prove that PostgreSQL rolled it back. Resolve against the
 // primary using durable domain identity (A02), never delete blobs on this error.
-func (t *SQLTransactor) WithTx(ctx context.Context, fn func(ctx context.Context, q Querier) error) (err error) {
-	tx, err := t.db.BeginTx(ctx, nil)
+func (t *SQLTransactor) WithTx(ctx context.Context, fn func(ctx context.Context, q Querier) error) error {
+	return t.WithTxOptions(ctx, nil, fn)
+}
+
+// WithTxOptions applies explicit transaction options to the same commit and rollback protocol.
+func (t *SQLTransactor) WithTxOptions(ctx context.Context, options *sql.TxOptions, fn func(context.Context, Querier) error) (err error) {
+	tx, err := t.db.BeginTx(ctx, options)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}

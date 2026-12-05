@@ -29,7 +29,7 @@ window.addEventListener("storage", (event) => {
 	if (event.key !== "gce.session.epoch") { return; }
 	const current = session.read();
 	if (observedEpoch && current?.epoch !== observedEpoch) {
-        redirectToLogin(false);
+        redirectToLogin(adminRoutes.has(location.pathname));
     }
 });
 
@@ -133,6 +133,8 @@ function closeSidebar() { setSidebarOpen(false); }
 
 const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"]);
 const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"]);
+let redirectingToLogin = false;
 
 function parseFileRoute(path) {
 	if (path === "/" || path === "/files") { return { path: "/files", view: "files" }; }
@@ -144,16 +146,19 @@ function parseFileRoute(path) {
 }
 
 function loginReturnPath(path) {
-	if (path === "/settings/2fa") { return path; }
+	if (path === "/settings/2fa" || adminRoutes.has(path)) { return path; }
 	return parseFileRoute(path)?.path ?? "/files";
 }
 
 function redirectToLogin(preserve = true) {
-	if (location.pathname === "/login") { return; }
+	if (location.pathname === "/login" || redirectingToLogin) { return; }
+	redirectingToLogin = true;
 	cancelTransfers();
 	closePreview();
 	const app = document.getElementById("app");
 	if (app) { app.hidden = true; }
+	const admin = document.querySelector(".admin-shell");
+	if (admin) { admin.hidden = true; }
 	const target = preserve ? loginReturnPath(location.pathname) : "/files";
 	location.replace(target === "/files" ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
 }
@@ -261,19 +266,27 @@ function setLoginButtonLabel(label) {
 	if (text) { text.textContent = label; }
 }
 
-function setLoginStep(twoFactor) {
+let replacingPassword = false;
+
+function setLoginStep(twoFactor, passwordChange = false) {
+	replacingPassword = passwordChange;
 	document.getElementById("totp-group").classList.toggle("hidden", !twoFactor);
-	for (const id of ["login-back", "login-instructions"]) {
-		document.getElementById(id).hidden = !twoFactor;
-	}
+	document.getElementById("login-instructions").hidden = !twoFactor;
+	document.getElementById("login-back").hidden = !twoFactor && !passwordChange;
 	for (const id of ["login-credentials", "login-help"]) {
-		document.getElementById(id).hidden = twoFactor;
+		document.getElementById(id).hidden = twoFactor || passwordChange;
 	}
-	document.getElementById("login-title").textContent = twoFactor ? "Two-factor authentication" : "Sign in";
-	setLoginButtonLabel(twoFactor ? "Verify code" : "Sign in");
+	document.getElementById("password-change-group").hidden = !passwordChange;
+	document.getElementById("password-change-instructions").hidden = !passwordChange;
+	document.getElementById("login-title").textContent = passwordChange ? "Change temporary password" :
+		twoFactor ? "Two-factor authentication" : "Sign in";
+	setLoginButtonLabel(passwordChange ? "Set password and sign in" : twoFactor ? "Verify code" : "Sign in");
 	const field = document.getElementById("totp");
+	const newPassword = document.getElementById("new-password");
 	field.required = twoFactor;
+	newPassword.required = passwordChange;
 	if (twoFactor) { field.focus(); }
+	else if (passwordChange) { newPassword.focus(); }
 }
 
 async function handleLogin(e) {
@@ -283,26 +296,36 @@ async function handleLogin(e) {
 	const back = document.getElementById("login-back");
 	const errorEl = document.getElementById("login-error");
 	errorEl.hidden = true;
-	const email = document.getElementById("email").value.trim();
-	const password = document.getElementById("password").value;
+	const emailField = document.getElementById("email");
+	const passwordField = document.getElementById("password");
+	const newPassword = document.getElementById("new-password");
 	const totpField = document.getElementById("totp");
-	const totp = totpField ? totpField.value.trim() : "";
+	const email = emailField.value.trim();
+	const password = passwordField.value;
+	const totp = totpField.value.trim();
 
 	let res;
 	const focusBeforeSubmit = document.activeElement;
 	// Keep the credentials and challenge step paired while a response is pending.
 	submit.disabled = back.disabled = true;
+	const fields = [emailField, passwordField, newPassword, totpField];
+	for (const field of fields) { field.readOnly = true; }
 	try {
-		res = await session.login({ email, password, totp_code: totp });
+		res = replacingPassword
+			? await session.completePasswordChange({ email, temporary_password: password, new_password: newPassword.value, totp_code: totp })
+			: await session.login({ email, password, totp_code: totp });
 	} catch {
 		errorEl.textContent = "Sign in could not complete. Please try again.";
 		errorEl.hidden = false;
 		return;
 	} finally {
 		submit.disabled = back.disabled = false;
+		for (const field of fields) { field.readOnly = false; }
 		if (document.activeElement === document.body && focusBeforeSubmit === submit) { submit.focus(); }
 	}
 	if (res.ok) {
+		passwordField.value = newPassword.value = totpField.value = "";
+		submit.disabled = back.disabled = true;
 		location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
 		return;
 	}
@@ -311,9 +334,14 @@ async function handleLogin(e) {
 	const group = document.getElementById("totp-group");
 	const totpVisible = group && !group.classList.contains("hidden");
 
+	if (!replacingPassword && code === "password_change_required") {
+		totpField.value = "";
+		setLoginStep(false, true);
+		return;
+	}
 	if (res.status === 401 && code === "invalid_otp") {
 		if (!totpVisible) {
-			setLoginStep(true);
+			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
 		errorEl.textContent = "That code is not valid. Try the next one.";
@@ -1130,6 +1158,8 @@ async function loadProfile() {
 	const request = ++profileRequest;
 	const res = await api("/api/v1/me").catch(() => null);
 	if (request !== profileRequest) { return; }
+	const adminLink = document.getElementById("admin-link");
+	if (adminLink) { adminLink.hidden = !res?.ok || res.data?.role !== "admin"; }
 	if (!res?.ok || !res.data) {
 		const detail = document.getElementById("storage-detail");
 		if (detail) { detail.textContent = "Storage usage is unavailable."; }
@@ -1835,18 +1865,27 @@ document.addEventListener("DOMContentLoaded", async () => {
 		// Main page: guard client-side, redirect to /login without a token.
 		bindIndex();
 		await initIndex();
+		document.addEventListener("visibilitychange", () => {
+			if (!document.hidden && document.getElementById("admin-link")?.hidden === false) { void loadProfile(); }
+		});
 		return;
 	}
 
 	const loginForm = document.getElementById("login-form");
 	if (loginForm) {
 		loginForm.addEventListener("submit", handleLogin);
+		window.addEventListener("pagehide", () => {
+			loginForm.reset();
+			setLoginStep(false);
+			document.getElementById("login-error").hidden = true;
+		});
 		document.getElementById("login-back").addEventListener("click", () => {
 			setLoginStep(false);
 			document.getElementById("login-error").hidden = true;
 			document.getElementById("totp").value = "";
 			const password = document.getElementById("password");
 			password.value = "";
+			document.getElementById("new-password").value = "";
 			password.focus();
 		});
 		return;
@@ -1855,6 +1894,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
 		if (!getToken()) { redirectToLogin(); return; }
+		const target = new URLSearchParams(location.search).get("return");
+		if (adminRoutes.has(target)) {
+			document.getElementById("setup-sign-in").href = "/login?" + new URLSearchParams({ return: target });
+		}
 		setupForm.addEventListener("submit", handleSetup);
 		const confirmForm = document.getElementById("setup-confirm");
 		if (confirmForm) { confirmForm.addEventListener("submit", handleSetupConfirm); }
