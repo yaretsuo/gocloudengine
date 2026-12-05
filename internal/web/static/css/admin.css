@@ -12,7 +12,6 @@
 	min-height: 100dvh;
 	padding: var(--space-4);
 	border-inline-end: var(--border);
-	background: var(--panel);
 }
 .admin-brand, .admin-heading, .admin-actions, .admin-page-control, .admin-modal-head {
 	display: flex;
@@ -34,7 +33,6 @@
 	margin-inline: auto;
 }
 .admin-heading { align-items: flex-start; margin-block-end: var(--space-6); }
-.admin-heading .page-title { font-size: clamp(26px, 3.2vw, 36px); }
 .admin-section-label { font-size: var(--type-xs); font-weight: var(--weight-semibold); margin-block-end: var(--space-2); }
 #admin-description { margin-block-start: var(--space-2); }
 .admin-actions { flex-wrap: wrap; justify-content: flex-end; }
@@ -45,7 +43,6 @@
 #admin-dialog-description { margin-block-start: var(--space-2); overflow-wrap: anywhere; }
 #admin-status { margin-block-end: var(--space-4); }
 .admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr)); gap: var(--space-3); }
-.admin-metric, .admin-panel { min-width: 0; border: var(--border); border-radius: var(--radius-card); background: var(--panel); }
 .admin-metric { padding: var(--space-4); }
 .admin-metric dt { color: var(--muted); font-size: var(--type-sm); }
 .admin-metric dd {
@@ -61,11 +58,6 @@
 .admin-filters .field { flex: 1 1 140px; min-width: 0; margin: 0; }
 .admin-filters .admin-search { flex-basis: 210px; }
 .admin-filters .input { min-width: 0; }
-.admin-table-scroll { overflow-x: auto; }
-.admin-table { width: 100%; border-collapse: collapse; text-align: start; font-variant-numeric: tabular-nums; }
-.admin-table th, .admin-table td { padding: 11px var(--space-4); text-align: start; vertical-align: middle; }
-.admin-table th { background: var(--surface); color: var(--muted); font-size: var(--type-xs); font-weight: var(--weight-semibold); white-space: nowrap; }
-.admin-table td { border-block-start: var(--border); overflow-wrap: anywhere; }
 .admin-table td:first-child { font-weight: var(--weight-medium); }
 .admin-table td .btn { white-space: nowrap; }
 .admin-id { font: var(--type-xs)/var(--leading) var(--font-mono); overflow-wrap: anywhere; }
@@ -98,5 +90,6 @@
 		padding: 7px 3px;
 		font-size: var(--type-xs);
 	}
+	.admin-nav .sidebar-link::before { inset: auto 4px 0; width: auto; height: 2px; }
 }
 .admin-setup-link { justify-self: start; font-size: var(--type-sm); }
