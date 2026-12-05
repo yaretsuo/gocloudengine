@@ -203,6 +203,13 @@ jobs:
       - name: Production TLS/readiness/grants and isolated paired restore drill
         if: ${{ !inputs.production-restore-in-candidate }}
         run: python3 test/acceptance/b2_smoke.py --version ci > artifacts/container/production-restore.log 2>&1
+      - name: Ensure pinned PostgreSQL image is available
+        run: |
+          IMAGE="$(python3 -c 'import json; print(json.load(open("scripts/ci/images.lock.json"))["postgres16"])')"
+          if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            docker pull "$IMAGE"
+          fi
+
       - run: python3 test/acceptance/compose_smoke.py --image gocloudengine:ci > artifacts/container/dev.log 2>&1
       - run: python3 -m unittest discover -s test/acceptance -p '*_test.py' -v > artifacts/container/contracts.log 2>&1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
