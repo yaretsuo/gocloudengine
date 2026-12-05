@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="color-scheme" content="dark light">
+  <title>Overview · GoCloudEngine</title>
+  <script src="prototype.js" defer></script>
+  <script src="demo-ui.js" defer></script>
+  <script src="admin-pages.js" defer></script>
+  <script src="workspace.js" defer></script>
+  <script src="workspace-media.js" defer></script>
+  <script src="access.js" defer></script>
+  <script src="inventory.js" defer></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#admin-title">Skip to content</a>
+  <div class="shell">
+    <aside class="admin-sidebar glass">
+      <div class="admin-brand">
+        <a class="brand" id="workspace-brand" href="#/files" data-inventory-id="admin.brand" aria-label="GoCloudEngine files">
+          <span class="brand-mark" data-icon="cloud"></span>
+          <span>GoCloudEngine</span>
+        </a>
+        <button id="admin-menu-toggle" class="button icon-button mobile-menu" type="button" aria-label="Open administration menu" aria-controls="admin-drawer" aria-expanded="false" aria-haspopup="dialog">
+          <span data-icon="menu"></span>
+        </button>
+      </div>
+      <nav id="admin-nav" aria-label="Administration">
+        <a href="#/admin" class="sidebar-link" data-inventory-id="admin.nav.overview" aria-current="page"><span data-icon="home"></span>Overview</a>
+        <a href="#/admin/users" class="sidebar-link" data-inventory-id="admin.nav.users"><span data-icon="user-round"></span>Users</a>
+        <a href="#/admin/storage" class="sidebar-link" data-inventory-id="admin.nav.storage"><span data-icon="hard-drive"></span>Storage</a>
+        <a href="#/admin/security" class="sidebar-link" data-inventory-id="admin.nav.security"><span data-icon="lock-keyhole"></span>Security</a>
+        <a href="#/admin/audit" class="sidebar-link" data-inventory-id="admin.nav.audit"><span data-icon="list-checks"></span>Audit log</a>
+      </nav>
+      <nav id="file-nav" aria-label="Workspace" hidden>
+        <a class="sidebar-link" href="#/files" data-inventory-id="files.nav.files"><span data-icon="folder-closed"></span>My files</a>
+        <a class="sidebar-link" href="#/shares" data-inventory-id="files.nav.shares"><span data-icon="link-2"></span>Public links</a>
+        <a class="sidebar-link" href="#/trash" data-inventory-id="files.nav.trash"><span data-icon="trash-2"></span>Trash</a>
+        <a class="sidebar-link" id="admin-link" href="#/admin" data-inventory-id="files.nav.admin"><span data-icon="shield-check"></span>Administration</a>
+      </nav>
+      <div class="admin-sidebar-footer">
+        <a href="#/files" class="sidebar-link" data-inventory-id="admin.back"><span data-icon="arrow-left"></span>Back to files</a>
+        <div class="profile">
+          <span class="avatar" aria-hidden="true">AM</span>
+          <div><strong>Alex Morgan</strong><span id="admin-account">alex@northstar.example</span></div>
+        </div>
+      </div>
+      <div id="file-sidebar-footer" hidden>
+        <div id="sidebar-actions" class="file-sidebar-actions"></div>
+        <div class="profile-storage"><span class="muted">Storage</span><strong id="profile-usage"></strong><progress id="profile-progress" max="100" aria-label="Storage usage"></progress></div>
+        <div class="profile">
+          <span class="avatar" id="profile-initial" aria-hidden="true">A</span>
+          <div><a class="account-link" href="#/settings/2fa" data-inventory-id="files.account">Account settings</a><span id="profile-email"></span></div>
+          <button id="sign-out" class="button icon-button quiet" aria-label="Sign out" type="button" data-inventory-id="files.sign-out"><span data-icon="log-out"></span></button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <div class="workspace-bar">
+        <span class="workspace-name"><span data-icon="shield-check"></span><span id="shell-label">Administration</span></span>
+        <div class="workspace-tools">
+          <span class="demo-label">Prototype · demo data</span>
+          <button id="theme-toggle" class="button icon-button" type="button" aria-label="Dark theme" aria-pressed="true" data-inventory-id="theme.admin">
+            <span data-icon="sun" class="theme-sun"></span><span data-icon="moon" class="theme-moon"></span>
+          </button>
+        </div>
+      </div>
+      <div class="workspace-content">
+        <header class="page-header">
+          <div>
+            <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb" hidden></nav>
+            <h1 id="admin-title" tabindex="-1">Overview</h1>
+            <p id="admin-description">Instance health, resource usage and accounts.</p>
+          </div>
+          <div id="file-actions" class="page-actions" hidden></div>
+          <div id="admin-actions" class="page-actions">
+            <button type="button" id="create-account" class="button primary" data-inventory-id="admin.users.create" hidden><span data-icon="user-round"></span>Create account</button>
+            <button type="button" id="refresh" class="button" data-inventory-id="admin.refresh.overview"><span data-icon="loader-circle" class="refresh-busy"></span>Refresh</button>
+          </div>
+        </header>
+        <div id="admin-status" class="notice" role="status" hidden></div>
+
+        <div id="admin-content">
+          <section id="overview-page" aria-label="Overview metrics">
+            <div class="summary glass" aria-label="Instance summary">
+              <section class="summary-group">
+                <h2><span data-icon="home"></span>Instance</h2>
+                <div class="metric-lead">
+                  <div><span class="metric-label">Uptime</span><strong id="uptime">6d 14h</strong></div>
+                  <span class="signal" id="instance-signal"><span class="dot"></span>Online</span>
+                </div>
+                <dl class="compact-facts">
+                  <div><dt>Version</dt><dd class="version">1.0.0-rc4</dd></div>
+                  <div><dt>PostgreSQL</dt><dd class="good">Ready</dd></div>
+                </dl>
+              </section>
+              <section class="summary-group">
+                <h2><span data-icon="hard-drive"></span>Application resources</h2>
+                <div class="metric-lead memory-metric">
+                  <div><span class="metric-label">Memory current</span><strong id="memory-current"></strong></div>
+                  <span id="memory-limit" class="muted"></span>
+                  <progress id="memory-progress" aria-label="Application cgroup memory usage" max="100" value="0"></progress>
+                </div>
+                <dl class="compact-facts">
+                  <div><dt>CPU utilization</dt><dd id="cpu-utilization"></dd></div>
+                  <div><dt>CPU quota</dt><dd>1 core</dd></div>
+                  <div><dt>Cumulative CPU time</dt><dd id="cpu-time"></dd></div>
+                </dl>
+              </section>
+              <section class="summary-group accounts-group">
+                <h2><span data-icon="user-round"></span>Accounts</h2>
+                <div class="metric-lead">
+                  <div><span class="metric-label">Total accounts</span><strong id="total-accounts"></strong></div>
+                </div>
+                <dl class="compact-facts">
+                  <div><dt>Administrators</dt><dd id="admin-count"></dd></div>
+                  <div><dt>Active administrators</dt><dd id="active-admin-count"></dd></div>
+                  <div><dt>Blocked accounts</dt><dd id="blocked-count"></dd></div>
+                </dl>
+              </section>
+            </div>
+
+            <div class="overview-grid">
+              <section class="pool" aria-labelledby="pool-heading">
+                <header class="section-header"><h2 id="pool-heading">PostgreSQL pool</h2><span id="last-refresh" class="muted"></span></header>
+                <div class="pool-panel solid-panel">
+                  <div class="pool-lead">
+                    <div class="pool-caption"><span class="metric-label">Open connections</span><strong><span id="pool-open"></span><span class="pool-limit"> / 12</span></strong></div>
+                    <div class="connection-slots" id="pool-slots" aria-hidden="true"></div>
+                    <div class="pool-legend">
+                      <span><i class="swatch busy"></i><strong id="pool-active"></strong> In use</span>
+                      <span><i class="swatch idle"></i><strong id="pool-idle"></strong> Idle</span>
+                    </div>
+                  </div>
+                  <dl class="pool-facts">
+                    <div><dt>Maximum open</dt><dd>12</dd></div>
+                    <div><dt>Waits</dt><dd id="pool-waits"></dd></div>
+                    <div><dt>Wait time</dt><dd id="pool-wait-time"></dd></div>
+                  </dl>
+                </div>
+              </section>
+              <aside class="context" aria-labelledby="runtime-heading">
+                <header class="section-header"><h2 id="runtime-heading">Go runtime</h2></header>
+                <dl class="runtime-facts">
+                  <div><dt>Heap objects</dt><dd id="heap"></dd></div>
+                  <div><dt>Mapped memory</dt><dd id="mapped"></dd></div>
+                  <div><dt>Goroutines</dt><dd id="goroutines"></dd></div>
+                  <div><dt>Scheduler threads</dt><dd>1</dd></div>
+                </dl>
+                <details class="exact-memory">
+                  <summary>Exact memory values</summary>
+                  <dl id="memory-details" class="runtime-facts"></dl>
+                </details>
+              </aside>
+            </div>
+          </section>
+
+          <section id="users-page" aria-labelledby="accounts-heading" hidden>
+            <form class="admin-filters" id="account-filters" role="search" aria-label="Filter accounts">
+              <label class="field"><span>Search by email</span><span class="search-wrap"><span data-icon="search"></span><input type="search" name="q" maxlength="254" placeholder="Email address" autocomplete="off" data-inventory-id="admin.filter.email.users"></span></label>
+              <details id="account-facets" class="account-facets" open>
+                <summary class="button" data-mobile-disclosure>Filters<span id="active-filter-count" hidden></span><span data-icon="chevron-down"></span></summary>
+                <div class="filter-fields">
+                  <label class="field"><span id="role-filter-label">Role</span><select aria-labelledby="role-filter-label" name="role" data-inventory-id="admin.filter.role.users"><option value="">All roles</option><option value="admin">Administrators</option><option value="user">Users</option></select></label>
+                  <label class="field"><span id="status-filter-label">Status</span><select aria-labelledby="status-filter-label" name="blocked" data-inventory-id="admin.filter.status.users"><option value="">All statuses</option><option value="false">Active</option><option value="true">Blocked</option></select></label>
+                </div>
+              </details>
+            </form>
+            <section class="solid-panel users-panel">
+              <header class="accounts-header">
+                <div><h2 id="accounts-heading">Accounts</h2><span id="accounts-count" class="muted"></span></div>
+                <button type="button" id="exact-quotas" class="button quiet" aria-controls="accounts-results" aria-pressed="false">Exact bytes</button>
+              </header>
+              <p id="accounts-status" class="table-status" role="status" hidden></p>
+              <div id="accounts-results" class="admin-results" aria-busy="false">
+                <div class="admin-table-scroll" role="region" aria-label="Accounts" tabindex="0" data-inventory-id="admin.table.scroll.accounts">
+                  <table class="admin-table" role="table">
+                    <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Email</th><th scope="col" role="columnheader">Role</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader" class="quota">Quota</th><th scope="col" role="columnheader" class="row-actions">Actions</th></tr></thead>
+                    <tbody id="account-rows" role="rowgroup"></tbody>
+                  </table>
+                </div>
+                <p id="accounts-empty" class="admin-empty" hidden>No matching accounts.</p>
+              </div>
+              <div class="admin-page-control" id="accounts-pagination" hidden>
+                <button id="accounts-previous" type="button" class="button" data-inventory-id="admin.page.prev.users"><span data-icon="chevron-left"></span>Previous</button>
+                <span id="accounts-page-number" class="muted" aria-live="polite"></span>
+                <button id="accounts-next" type="button" class="button" data-inventory-id="admin.page.next.users">Next<span data-icon="chevron-right"></span></button>
+              </div>
+            </section>
+          </section>
+          <section id="storage-page" hidden></section>
+          <section id="security-page" hidden></section>
+          <section id="audit-page" hidden></section>
+          <section id="files-page" hidden></section>
+        </div>
+
+        <details class="inventory">
+          <summary>Inventory control map</summary>
+          <div class="map-scroll" role="region" aria-label="Inventory mappings" tabindex="0">
+            <table class="map-table">
+              <thead><tr><th scope="col">Inventory ID or template</th><th scope="col">Prototype hook</th><th scope="col">Reference control</th></tr></thead>
+              <tbody id="inventory-rows"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </main>
+  </div>
+
+  <main id="entry-screen" class="entry-screen" hidden>
+    <header class="entry-header">
+      <a class="brand" id="entry-brand" href="#/files" data-inventory-id="settings.brand"><span class="brand-mark" data-icon="cloud"></span>GoCloudEngine</a>
+      <div id="entry-tools"></div>
+    </header>
+    <section id="entry-content" class="entry-content"></section>
+  </main>
+  <dialog id="workspace-dialog" class="glass" aria-labelledby="workspace-dialog-title" inert>
+    <div class="dialog-frame">
+      <header class="dialog-header"><div><h2 id="workspace-dialog-title" tabindex="-1"></h2><p id="workspace-dialog-description"></p></div><button id="workspace-dialog-close" class="button icon-button quiet" type="button" aria-label="Close dialog"><span data-icon="x"></span></button></header>
+      <div id="workspace-dialog-body"></div>
+    </div>
+  </dialog>
+  <dialog id="admin-drawer" aria-labelledby="admin-drawer-title" inert>
+    <div class="drawer-panel">
+      <header class="drawer-header">
+        <div><h2 id="admin-drawer-title">Administration</h2><p class="demo-label">Prototype · demo data</p></div>
+        <button id="admin-drawer-close" class="button icon-button quiet" type="button" aria-label="Close administration menu"><span data-icon="x"></span></button>
+      </header>
+      <div id="drawer-navigation"></div>
+    </div>
+  </dialog>
+
+  <dialog id="admin-dialog" class="glass" aria-labelledby="admin-dialog-title" aria-describedby="admin-dialog-description" inert>
+    <div class="dialog-frame">
+      <header class="dialog-header">
+        <div><h2 id="admin-dialog-title" tabindex="-1"></h2><p id="admin-dialog-description"></p></div>
+        <button id="admin-dialog-close" class="button icon-button quiet" type="button" aria-label="Close dialog" data-inventory-id="admin.dialog.close"><span data-icon="x"></span></button>
+      </header>
+      <div id="admin-dialog-body"></div>
+    </div>
+  </dialog>
+
+  <template id="editor-template">
+    <form class="admin-dialog-form" method="dialog" autocomplete="off">
+      <label class="field"><span>Email</span><input name="email" type="email" maxlength="254" required></label>
+      <div class="field-pair">
+        <label class="field"><span id="role-editor-label">Role</span><select aria-labelledby="role-editor-label" name="role"><option value="user">User</option><option value="admin">Administrator</option></select></label>
+        <label class="field" data-edit><span id="status-editor-label">Status</span><select aria-labelledby="status-editor-label" name="blocked"><option value="false">Active</option><option value="true">Blocked</option></select></label>
+      </div>
+      <label class="field" data-create><span id="temporary-password-label">Temporary password</span><input aria-labelledby="temporary-password-label" name="temporary_password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" aria-describedby="temporary-password-hint"><small id="temporary-password-hint">Use a fictional password of at least 8 characters.</small></label>
+      <label class="field"><span id="storage-quota-label">Storage quota</span><select aria-labelledby="storage-quota-label" name="quota_mode"><option value="">Instance default</option><option value="limited">Set a limit in bytes</option><option value="unlimited">Unlimited</option></select></label>
+      <label class="field" data-quota-bytes hidden><span>Quota in bytes</span><input name="quota_bytes" type="text" inputmode="numeric" pattern="0|[1-9][0-9]{0,18}" maxlength="19" disabled></label>
+      <p class="form-alert notice" role="alert" hidden></p>
+      <footer class="modal-actions"><button type="button" class="button" data-close-editor>Cancel</button><button type="submit" class="button primary">Continue<span data-icon="arrow-right"></span></button></footer>
+    </form>
+  </template>
+
+  <template id="confirmation-template">
+    <form class="admin-dialog-form" method="dialog" autocomplete="off">
+      <label class="field"><span>Current password</span><input name="password" type="password" autocomplete="current-password" aria-describedby="demo-confirmation-hint" required data-inventory-id="admin.confirm.password"></label>
+      <label class="field"><span>Six-digit authenticator code</span><input name="totp_code" class="code-field" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" aria-describedby="demo-confirmation-hint" required data-inventory-id="admin.confirm.code"></label>
+      <p id="demo-confirmation-hint" class="demo-inputs">Demo only. Password <code>local-demo</code> · code <code>123456</code>.</p>
+      <details class="demo-outcomes"><summary>Other demo outcomes</summary><p><code>123457</code> reused code · <code>123458</code> expired confirmation · <code>123459</code> unknown outcome · <code>123450</code> 2FA required.</p></details>
+      <p class="form-alert notice" role="alert" hidden></p>
+      <a class="admin-setup-link" href="#/settings/2fa?return=/admin/users" data-inventory-id="admin.confirm.setup">Set up two-factor authentication</a>
+      <footer class="modal-actions"><button type="button" class="button" data-back-editor data-inventory-id="admin.confirm.back"><span data-icon="arrow-left"></span>Back</button><button type="submit" class="button primary"></button></footer>
+    </form>
+  </template>
+</body>
+</html>
