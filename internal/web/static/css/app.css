@@ -584,8 +584,11 @@ button.crumb:hover { background: var(--surface); color: var(--text); }
 }
 .file-card:hover { border-color: var(--line-hover); }
 .file-card.is-selected { border-color: var(--focus); background: var(--accent-soft); }
-.dense-grid > .file-card { content-visibility: auto; contain-intrinsic-block-size: auto 88px; }
-.dense-grid > .folder-card, .view-list .dense-grid > .file-card { contain-intrinsic-block-size: auto 38px; }
+/* Firefox stalls when a modal changes the inert state of dense grids with content-visibility. */
+@supports not (-moz-appearance: none) {
+	.dense-grid > .file-card { content-visibility: auto; contain-intrinsic-block-size: auto 88px; }
+	.dense-grid > .folder-card, .view-list .dense-grid > .file-card { contain-intrinsic-block-size: auto 38px; }
+}
 .folder-card { flex-direction: row; align-items: center; padding-inline-end: calc(var(--icon-target) + 10px); }
 
 .file-card-actions {

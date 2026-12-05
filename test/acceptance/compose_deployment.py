@@ -112,7 +112,7 @@ class Stack:
                             "sh", query, stdout=subprocess.PIPE).stdout.strip()
 
     def close(self):
-        self.compose("down", "--volumes", "--remove-orphans")
+        self.compose("--profile", "ops", "down", "--volumes", "--remove-orphans")
 
 
 def start_upload(stack, access, chunk, tail):

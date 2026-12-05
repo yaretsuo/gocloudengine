@@ -131,7 +131,7 @@ def run(image):
         finally:
             if started_proxy:
                 docker("rm", "-f", proxy)
-            target.compose("down", "--remove-orphans")
+            target.compose("down", "--volumes", "--remove-orphans")
             for volume in volumes.values():
                 docker("volume", "rm", volume)
 

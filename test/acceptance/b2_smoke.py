@@ -190,7 +190,7 @@ def main():
             print("PASS: TLS-only ingress, XFF rate-limit identity, runtime grants, readiness, paired restore, resumed upload and download SHA-256")
         finally:
             for obj, name in reversed(deployments):
-                obj.compose("down", "--remove-orphans")
+                obj.compose("down", "--volumes", "--remove-orphans")
                 # These names were freshly generated above; never delete an
                 # operator-supplied or pre-existing production volume.
                 for suffix in ("-pg", "-files"):

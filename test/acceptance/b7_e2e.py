@@ -346,7 +346,7 @@ class RealBackend(BackendFixture):
             expect(self.page.locator("#folder-count")).to_have_text(str(count))
         expect(self.page.locator("#folder-more")).to_be_hidden()
         self.assertEqual(self.page.locator(".folder-card").count(),1001)
-        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
         self.page.locator("#file-input").set_input_files({"name":"image.png","mimeType":"image/png","buffer":png})
         # Upload verification is asynchronous. The preview appears after the
         # client observes the commit and reloads the file listing.
@@ -354,6 +354,7 @@ class RealBackend(BackendFixture):
         card = self.page.locator("#file-list").get_by_role("button", name="Preview image.png", exact=True)
         expect(card).to_be_visible()
         card.click()
+        self.page.wait_for_url("**/files/*")
         self.page.wait_for_function("() => document.getElementById('preview-image').naturalWidth===1")
         expect(self.page.locator("#preview-image")).to_be_visible()
         with self.page.expect_download() as received:
@@ -427,7 +428,8 @@ class RealBackend(BackendFixture):
         other.goto(self.url+"/")
         expect(other.locator("#folder-count")).to_have_text("0")
         old = self.page.evaluate("session.read()")
-        exp = json.loads(base64.urlsafe_b64decode(old["access"].split('.')[1]+"=="))["exp"]
+        claims = json.loads(base64.urlsafe_b64decode(old["access"].split('.')[1]+"=="))
+        exp, family = claims["exp"], uuid.UUID(claims["sid"])
         # Let the genuine server-issued JWT expire, including server leeway.
         # No clock override, forged token or mocked auth response.
         deadline = time.monotonic()+40
@@ -454,7 +456,9 @@ class RealBackend(BackendFixture):
             self.assertEqual(page.evaluate("outcome"),200)
         self.assertEqual(len(refreshes),1)
         self.assertTrue(self.page.evaluate("session.read().access")==other.evaluate("session.read().access"),"tabs must share the new session")
-        self.assertEqual(self.sql("SELECT count(*) FROM refresh_tokens WHERE user_id='"+self.owner+"' AND revoked_at IS NULL;"),"1")
+        # Password completion issues a separate family before the browser login.
+        self.assertEqual(self.sql(f"SELECT count(*) FROM refresh_tokens WHERE user_id='{self.owner}' "
+                                  f"AND family_id='{family}' AND revoked_at IS NULL;"), "1")
         self.page.evaluate("session.logout()")
         other.wait_for_url(self.url+"/login")
         self.assertTrue(other.evaluate("async () => { await session.load(); return session.read() === null; }"), "logout must clear the other tab")
