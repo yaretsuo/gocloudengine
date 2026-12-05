@@ -213,26 +213,29 @@ func (r *UploadReconciler) RunOnce(parent context.Context) (err error) {
 	}
 	// Check the pinned session while SQL/storage tasks execute. Its loss cancels
 	// dispatch and cooperative tasks; already-started Delete remains idempotent.
+	var heartbeatErr error
 	heartbeat := startUploadHeartbeat(ctx, r.policy.Heartbeat, func() {
-		if e := r.sql(ctx, func(ctx context.Context) error { _, e := leader.check(ctx); return e }); e != nil {
-			if ctx.Err() != nil {
-				return
-			}
+		// A cancelled pgx query can close the pin asynchronously. Let this
+		// check finish under SQLTimeout so close can explicitly unlock it.
+		heartbeatErr = r.sql(context.WithoutCancel(ctx), func(ctx context.Context) error { _, e := leader.check(ctx); return e })
+		if heartbeatErr != nil {
 			r.mu.Lock()
 			r.metrics.LeadershipLosses++
 			r.metrics.Leading = false
 			r.mu.Unlock()
-			stop(e)
+			stop(heartbeatErr)
 		}
 	})
-	// Join before the deferred stop(nil) and leader.close: do not poison a
-	// healthy pinned connection merely because this pass completed.
+	// Join before releasing the pinned connection.
 	defer func() {
 		heartbeat.finish()
 		// A real heartbeat failure (or parent deadline) during the join still
 		// fails this pass, even if its last journal query already succeeded.
 		if cause := context.Cause(ctx); cause != nil {
 			err = errors.Join(err, cause)
+		}
+		if heartbeatErr != nil && !errors.Is(err, heartbeatErr) {
+			err = errors.Join(err, heartbeatErr)
 		}
 	}()
 	r.mu.Lock()

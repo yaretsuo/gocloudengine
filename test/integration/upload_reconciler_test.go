@@ -759,15 +759,40 @@ func TestUploadReconcilerCancelRateWaitRetriesUntouchedJobs(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first task did not finish bookkeeping")
 	}
+	// Hold a real heartbeat query in PostgreSQL while the pass is cancelled.
+	gate, err := s.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = gate.Rollback() }()
+	var gatePID int
+	require.NoError(t, gate.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&gatePID))
+	_, err = gate.ExecContext(t.Context(), `LOCK TABLE pg_catalog.pg_locks IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := s.db.QueryRowContext(t.Context(), `SELECT EXISTS (
+			SELECT FROM pg_stat_activity
+			WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid))
+		)`, gatePID).Scan(&waiting)
+		return err == nil && waiting
+	}, 500*time.Millisecond, 5*time.Millisecond, "heartbeat must reach the PostgreSQL lock barrier")
 	cancel()
 	select {
 	case err := <-done:
+		t.Fatalf("pass returned before the heartbeat query finished: %v", err)
+	case <-time.After(p.Heartbeat):
+	}
+	require.NoError(t, gate.Rollback())
+	select {
+	case err := <-done:
 		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, maintenance.ErrUploadLeadership)
 	case <-time.After(2 * time.Second):
 		t.Fatal("rate wait did not stop")
 	}
 	require.Equal(t, int32(1), spy.calls.Load(), "waiting jobs must not reach storage after cancellation")
+	skipped := w.Metrics().Skipped
 	require.NoError(t, w.RunOnce(t.Context()))
+	require.Equal(t, skipped, w.Metrics().Skipped, "the cancelled pass must release leadership before returning")
 	require.Equal(t, int32(4), spy.calls.Load())
 	var cleaned int
 	require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM upload_operations WHERE cleanup_rechecks=1`).Scan(&cleaned))
