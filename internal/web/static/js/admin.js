@@ -7,6 +7,7 @@
 		create_user: "Create account",
 		update_user: "Update account",
 		reset_password: "Reset password",
+		change_password: "Change own password",
 		revoke_sessions: "Revoke all sessions",
 		revoke_session: "Revoke session",
 		bootstrap_admin: "Set up administrator",

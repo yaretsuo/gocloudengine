@@ -63,7 +63,7 @@ func TestMigrationRunnerLegacyVersions(t *testing.T) {
 			require.NoError(t, database.Up(t.Context(), db))
 			v, dirty, err := database.Version(t.Context(), db)
 			require.NoError(t, err)
-			require.Equal(t, uint(16), v)
+			require.Equal(t, uint(17), v)
 			require.False(t, dirty)
 			var quota int64
 			var secret sql.NullString
@@ -130,7 +130,7 @@ func TestMigrationPreservesZeroQuota(t *testing.T) {
 }
 
 func TestMigrationRunnerDirtyAndInvalidStates(t *testing.T) {
-	for version := -1; version <= 16; version++ {
+	for version := -1; version <= 17; version++ {
 		if version == 0 {
 			continue
 		}
@@ -254,7 +254,7 @@ func TestMigrationRunnerConcurrentSerialization(t *testing.T) {
 	require.NoError(t, migrationResult(t, second))
 	v, dirty, err := database.Version(t.Context(), db)
 	require.NoError(t, err)
-	require.Equal(t, uint(16), v)
+	require.Equal(t, uint(17), v)
 	require.False(t, dirty)
 	require.Zero(t, db.Stats().InUse)
 	var locked int

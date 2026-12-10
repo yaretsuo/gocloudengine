@@ -24,15 +24,6 @@ const PREVIEW_PIXELS = 16 * 1024 * 1024;
 const PDF_RANGE_BYTES = 64 * 1024;
 
 function getToken() { const value = session.read(); return value ? value.access : null; }
-let observedEpoch = session.read()?.epoch;
-window.addEventListener("storage", (event) => {
-	if (event.key !== "gce.session.epoch") { return; }
-	const current = session.read();
-	if (observedEpoch && current?.epoch !== observedEpoch) {
-        redirectToLogin(adminRoutes.has(location.pathname));
-    }
-});
-
 /* ---------------- icons ---------------- */
 
 function iconMarkup(name) {
@@ -137,6 +128,44 @@ const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin
 const settingsRoute = "/settings/2fa";
 const settingsSections = new Set(["#general", "#two-factor", "#password-settings"]);
 let redirectingToLogin = false;
+let observedEpoch;
+let pageParked = false;
+let reloadingSessionPage = false;
+
+function reloadSessionPage() {
+	if (pageParked || reloadingSessionPage) { return; }
+	reloadingSessionPage = true;
+	document.body.hidden = true;
+	location.reload();
+}
+
+function reloadIfSessionChanged() {
+	if (observedEpoch === undefined || observedEpoch === session.epoch()) { return false; }
+	reloadSessionPage();
+	return true;
+}
+
+window.addEventListener("storage", event => {
+	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
+});
+window.addEventListener("pagehide", () => { pageParked = true; });
+window.addEventListener("pageshow", event => {
+	if (!event.persisted) { return; }
+	pageParked = reloadingSessionPage = false;
+	// BFCache revives the old document and its JS closure. Reload this history
+	// entry when credentials changed so bootstrap reads the current IndexedDB
+	// record and renders fresh UI without consuming Back or Forward entries.
+	if (reloadIfSessionChanged()) { return; }
+	if (document.getElementById("settings-nav")) {
+		if (setupBusy || document.getElementById("password-change-form").hasAttribute("aria-busy") ||
+			!document.getElementById("password-change-result").hidden || !document.getElementById("setup-success").hidden) {
+			reloadSessionPage();
+			return;
+		}
+		closeSetupDialog(false);
+		void loadSetupProfile();
+	}
+});
 
 function parseFileRoute(path) {
 	if (path === "/" || path === "/files") { return { path: "/files", view: "files" }; }
@@ -265,6 +294,25 @@ function showStatus(msg, isError) {
 /* ---------------- login ---------------- */
 
 const invalidCredentialsMessage = "invalid email or password";
+const invalidOTPMessage = "Code invalid, expired or already used. Try a fresh code.";
+
+function continueAfterSignIn() {
+	location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
+}
+
+async function continueIfSignedIn() {
+	const current = session.read();
+	if (!current) { return false; }
+	// A stale link to /login must not run a sign-in or refresh against the
+	// session that replaced the one on the old page.
+	const profile = await fetch("/api/v1/me", {
+		headers: { Authorization: `Bearer ${current.access}` },
+		signal: AbortSignal.timeout(5000),
+	}).catch(() => null);
+	if (!profile?.ok || pageParked || current.epoch !== session.epoch()) { return false; }
+	continueAfterSignIn();
+	return true;
+}
 
 function showFormError(element, message) {
 	element.querySelector("span").textContent = message;
@@ -336,7 +384,7 @@ async function handleLogin(e) {
 	if (res.ok) {
 		passwordField.value = newPassword.value = totpField.value = "";
 		submit.disabled = back.disabled = true;
-		location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
+		continueAfterSignIn();
 		return;
 	}
 
@@ -354,7 +402,7 @@ async function handleLogin(e) {
 			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
-		showFormError(errorEl, "That code is not valid. Try the next one.");
+		showFormError(errorEl, invalidOTPMessage);
 		totpField.focus();
 		totpField.select();
 	} else {
@@ -397,6 +445,12 @@ function bindSettingsNavigation() {
 }
 
 async function loadSetupProfile() {
+	const passwordForm = document.getElementById("password-change-form");
+	const passwordSubmit = passwordForm.querySelector("button");
+	document.getElementById("setup-actions").hidden = passwordForm.hidden = true;
+	document.getElementById("password-change-status").hidden = false;
+	// Firefox can restore a previously enabled button after reload.
+	passwordSubmit.disabled = true;
 	const res = await api("/api/v1/me").catch(() => null);
 	const profile = res?.ok ? res.data : null;
 	const state = document.getElementById("setup-state");
@@ -412,10 +466,18 @@ async function loadSetupProfile() {
 		}
 	}
 	const enabled = profile?.totp_enabled;
+	const passwordStatus = document.getElementById("password-change-status");
 	if (typeof enabled !== "boolean") {
-		state.textContent = "Status unavailable. Reload to try again.";
+		passwordStatus.textContent = state.textContent = "Status unavailable. Reload to try again.";
 		return;
 	}
+
+	const passwordCode = document.getElementById("change-totp");
+	passwordCode.closest("label").hidden = passwordCode.disabled = !enabled;
+	passwordCode.required = enabled;
+	passwordSubmit.disabled = false;
+	passwordStatus.hidden = true;
+	passwordForm.hidden = false;
 
 	const code = document.getElementById("current-totp");
 	code.closest("label").hidden = code.disabled = !enabled;
@@ -426,16 +488,104 @@ async function loadSetupProfile() {
 	document.getElementById("setup-actions").hidden = false;
 }
 
+function finishPasswordChange(form, message, freshCode = false) {
+	form.reset();
+	form.hidden = true;
+	const result = document.getElementById("password-change-result");
+	const status = document.getElementById("password-change-message");
+	status.textContent = message;
+	document.getElementById("password-change-fresh-code").hidden = !freshCode;
+	result.hidden = false;
+	status.focus();
+}
+
+async function handlePasswordChange(event) {
+	event.preventDefault();
+	const form = event.currentTarget;
+	const button = form.querySelector("button");
+	if (form.hidden || button.disabled) { return; }
+	const current = document.getElementById("change-current-password");
+	const password = document.getElementById("change-new-password");
+	const confirm = document.getElementById("change-confirm-password");
+	const otp = document.getElementById("change-totp");
+	const error = document.getElementById("password-change-error");
+	const inputs = [current, password, confirm, otp];
+	error.hidden = true;
+	for (const input of inputs) { input.removeAttribute("aria-invalid"); }
+	if (password.value !== confirm.value) {
+		showFormError(error, "New passwords do not match.");
+		confirm.setAttribute("aria-invalid", "true");
+		confirm.focus();
+		return;
+	}
+	const originalSession = session.read();
+	if (!originalSession) {
+		finishPasswordChange(form, "Your session ended. Sign in to change your password.");
+		return;
+	}
+
+	button.disabled = true;
+	button.textContent = "Changing password…";
+	form.setAttribute("aria-busy", "true");
+	for (const input of inputs) { input.readOnly = true; }
+	let response, problem;
+	try {
+		// Send once. A lost response can follow a committed password change.
+		response = await fetch("/api/v1/auth/password/change", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Authorization: `Bearer ${originalSession.access}` },
+			body: JSON.stringify({
+				current_password: current.value,
+				new_password: password.value,
+				...(otp.required ? { totp_code: otp.value } : {}),
+			}),
+			redirect: "error",
+			signal: AbortSignal.timeout(15000),
+		});
+		if (response.status !== 204) { problem = (await response.json()).error; }
+	} catch { response = null; }
+	finally {
+		button.textContent = "Change password";
+		form.removeAttribute("aria-busy");
+		for (const input of inputs) { input.readOnly = false; }
+	}
+
+	if (reloadIfSessionChanged()) { return; }
+	if (response?.status === 204) {
+		form.reset();
+		await session.discard(originalSession);
+		if (pageParked || reloadingSessionPage) { return; }
+		finishPasswordChange(form, "Password changed. All sessions were signed out.", otp.required);
+		return;
+	}
+	if (pageParked) { return; }
+	if (!problem?.code || response.status >= 500 || response.status === 408) {
+		finishPasswordChange(form, "We couldn’t confirm the password change. Sign in to check which password works.");
+		return;
+	}
+	if (response.status === 401 && problem.code === "unauthorized") {
+		finishPasswordChange(form, "Your session ended. Sign in to change your password.");
+		return;
+	}
+	const field = { invalid_current_password: current, invalid_otp: otp, validation_error: password }[problem.code];
+	const message = {
+		invalid_current_password: "Incorrect current password.",
+		invalid_otp: invalidOTPMessage,
+		rate_limited: "Too many attempts. Wait a moment and try again.",
+		validation_error: problem.message,
+	}[problem.code];
+	showFormError(error, message || "Could not change your password. Please try again.");
+	button.disabled = false;
+	if (field) { field.setAttribute("aria-invalid", "true"); }
+	(field || button).focus();
+}
+
 function setupErrorMessage(res, fallback) {
 	if (!res?.data) { return fallback; }
 	const message = errorMessage(res.data);
 	const code = res.data.error?.code;
 	if (code === "unauthorized" && message === invalidCredentialsMessage) { return "Incorrect password."; }
-	if (code === "invalid_otp") {
-		return message === "invalid or already used otp code"
-			? "That authenticator code is invalid or has already been used."
-			: "Incorrect authenticator code.";
-	}
+	if (code === "invalid_otp") { return invalidOTPMessage; }
 	return message;
 }
 
@@ -520,20 +670,25 @@ async function handleSetup(e) {
 	const errorEl = document.getElementById("setup-error");
 	errorEl.hidden = true;
 
+	const originalSession = session.read();
+	if (!originalSession) { reloadSessionPage(); return; }
 	const res = await submitSetupRequest(form, disable ? "disable" : "setup", {
 		password: document.getElementById("password").value,
 		totp_code: document.getElementById("current-totp").value.trim(),
 	});
+	if (reloadIfSessionChanged()) { return; }
+	if (disable && res?.ok) {
+		document.getElementById("setup-actions").hidden = true;
+		closeSetupDialog(false);
+		await session.discard(originalSession);
+		if (!pageParked && !reloadingSessionPage) { redirectToLogin(false); }
+		return;
+	}
+	if (pageParked) { return; }
 	if (!res?.ok) {
 		const fallback = disable ? "Could not disable two-factor authentication. Please try again."
 			: "Two-factor setup failed. Please try again.";
 		showFormError(errorEl, setupErrorMessage(res, fallback));
-		return;
-	}
-	if (disable) {
-		document.getElementById("setup-actions").hidden = true;
-		closeSetupDialog(false);
-		cancelTransfers(); closePreview(); await session.logout(); redirectToLogin(false);
 		return;
 	}
 	const setup = res.data;
@@ -567,16 +722,20 @@ async function handleSetupConfirm(e) {
 	errorEl.hidden = true;
 	const code = document.getElementById("setup-code").value;
 
+	const originalSession = session.read();
+	if (!originalSession) { reloadSessionPage(); return; }
 	const res = await submitSetupRequest(e.currentTarget, "confirm", { code });
+	if (reloadIfSessionChanged()) { return; }
 	if (res?.ok) {
 		document.getElementById("setup-actions").hidden = true;
 		closeSetupDialog(false);
-		cancelTransfers(); closePreview(); await session.logout();
+		await session.discard(originalSession);
+		if (pageParked || reloadingSessionPage) { return; }
 		document.getElementById("setup-state").textContent = "Enabled";
 		const success = document.getElementById("setup-success");
 		success.hidden = false;
 		success.focus();
-	} else {
+	} else if (!pageParked) {
 		showFormError(errorEl, setupErrorMessage(res, "Two-factor confirmation failed. Please try again."));
 	}
 }
@@ -1991,11 +2150,13 @@ function bindIndex() {
 	newFolderCancel.addEventListener("click", closeForm);
 
 	signOutBtn.addEventListener("click", async () => {
+		const originalSession = session.read();
+		if (!originalSession) { reloadSessionPage(); return; }
 		cancelTransfers();
 		closePreview();
 		document.getElementById("app").hidden = true;
-		await session.logout();
-		redirectToLogin(false);
+		await session.logout(originalSession);
+		if (!pageParked && !reloadingSessionPage) { redirectToLogin(false); }
 	});
 
 	desktopLayout = window.matchMedia("(min-width: 1024px)");
@@ -2033,7 +2194,7 @@ function bindIndex() {
 
 document.addEventListener("DOMContentLoaded", async () => {
 	await session.load();
-	observedEpoch = session.read()?.epoch;
+	observedEpoch = session.read()?.epoch ?? session.epoch();
 
 	const app = document.getElementById("app");
 	if (app) {
@@ -2048,6 +2209,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 	const loginForm = document.getElementById("login-form");
 	if (loginForm) {
+		if (await continueIfSignedIn()) { return; }
 		loginForm.addEventListener("submit", handleLogin);
 		window.addEventListener("pagehide", () => {
 			loginForm.reset();
@@ -2063,6 +2225,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			document.getElementById("new-password").value = "";
 			password.focus();
 		});
+		loginForm.inert = false;
 		return;
 	}
 
@@ -2074,6 +2237,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if (adminRoutes.has(target)) {
 			document.getElementById("setup-sign-in").href = "/login?" + new URLSearchParams({ return: target });
 		}
+		const passwordForm = document.getElementById("password-change-form");
+		passwordForm.addEventListener("submit", handlePasswordChange);
+		window.addEventListener("pagehide", () => passwordForm.reset());
 		setupForm.addEventListener("submit", handleSetup);
 		document.getElementById("setup-enroll").addEventListener("click", openSetupDialog);
 		document.getElementById("disable-otp").addEventListener("click", openSetupDialog);

@@ -1437,6 +1437,10 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 .settings-actions, .settings-completion { display: flex; gap: var(--space-2); }
 .settings-completion svg { margin-block-start: 2px; }
 .settings-completion .btn { margin-block-start: var(--space-3); }
+#password-change-form { width: min(100%, 400px); margin-block-start: 0; }
+#password-change-hint, #password-change-error { margin-block-end: var(--space-3); }
+#password-change-form .field { margin-block-end: var(--space-3); }
+#password-change-sign-in { display: inline-flex; min-height: var(--touch-target); align-items: center; }
 
 #setup-dialog .modal-card { width: min(100%, 416px); overflow-wrap: anywhere; }
 #setup-dialog .btn, .settings-actions .btn { white-space: normal; }

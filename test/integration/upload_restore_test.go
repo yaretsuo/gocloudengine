@@ -126,6 +126,7 @@ func TestUploadMigrationDownUpOnDisposableSchema(t *testing.T) {
 	// No operations have ever existed in this disposable schema. Down 8 is
 	// destructive and is NOT an allowable production rollback after activation.
 	require.NoError(t, database.GuardUploadRollback(t.Context(), s.db))
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 16
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 15
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 14
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 13

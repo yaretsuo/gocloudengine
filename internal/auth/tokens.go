@@ -98,6 +98,8 @@ func (i *TokenIssuer) Verify(raw string) (uuid.UUID, error) {
 	return id, err
 }
 
+const accessClockLeeway = 30 * time.Second
+
 func (i *TokenIssuer) parse(raw string) (uuid.UUID, accessClaims, error) {
 	var claims accessClaims
 	token, err := jwt.ParseWithClaims(raw, &claims,
@@ -106,7 +108,7 @@ func (i *TokenIssuer) parse(raw string) (uuid.UUID, accessClaims, error) {
 		jwt.WithIssuer(i.issuer),
 		jwt.WithAudience(i.audience),
 		jwt.WithExpirationRequired(),
-		jwt.WithLeeway(30*time.Second),
+		jwt.WithLeeway(accessClockLeeway),
 		jwt.WithTimeFunc(i.now),
 	)
 	if err != nil || !token.Valid || claims.Type != "access" {
@@ -142,6 +144,9 @@ func (i *TokenIssuer) validateSession(ctx context.Context, id uuid.UUID, claims 
 	}
 	session := httpx.SessionIdentity{
 		UserID: id, FamilyID: familyID, SecurityVersion: claims.SecurityVersion, MFA: claims.MFA,
+	}
+	if claims.ExpiresAt != nil {
+		session.ValidUntil = claims.ExpiresAt.Add(accessClockLeeway)
 	}
 	session.Role, err = CheckSession(ctx, i.sessionDB, session)
 	if err != nil {

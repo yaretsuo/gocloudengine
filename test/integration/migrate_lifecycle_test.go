@@ -110,7 +110,7 @@ func TestMigrationSQLFailureDirtyAndResources(t *testing.T) {
 	require.NoError(t, database.Up(t.Context(), success))
 	v, dirty, err := database.Version(t.Context(), success)
 	require.NoError(t, err)
-	require.Equal(t, uint(16), v)
+	require.Equal(t, uint(17), v)
 	require.False(t, dirty)
 	require.NoError(t, success.PingContext(t.Context()))
 
@@ -170,7 +170,7 @@ func TestMigrationSQLCanOutlastAdvisoryLockBudget(t *testing.T) {
 	require.NoError(t, <-result)
 	v, dirty, err := database.Version(ctx, db)
 	require.NoError(t, err)
-	require.Equal(t, uint(16), v)
+	require.Equal(t, uint(17), v)
 	require.False(t, dirty)
 	require.NoError(t, db.PingContext(ctx))
 	require.Equal(t, baseline, db.Stats().InUse)

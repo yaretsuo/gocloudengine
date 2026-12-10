@@ -51,6 +51,13 @@ func (s *PostgresStore) CompletePasswordChange(ctx context.Context, id uuid.UUID
 	return version, nil
 }
 
+// ChangePassword updates a locked permanent account and fires the session revocation trigger.
+func (s *PostgresStore) ChangePassword(ctx context.Context, id uuid.UUID, hash string) error {
+	var changed uuid.UUID
+	return s.db.QueryRowContext(ctx, `UPDATE users SET password_hash=$2
+		WHERE id=$1 AND blocked_at IS NULL AND NOT password_change_required RETURNING id`, id, hash).Scan(&changed)
+}
+
 // ResetPasswordByID sets a temporary password on a locked account. The B4
 // trigger revokes sessions and keeps the active TOTP secret and replay state.
 func (s *PostgresStore) ResetPasswordByID(ctx context.Context, id uuid.UUID, hash string) error {

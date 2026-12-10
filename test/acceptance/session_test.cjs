@@ -120,3 +120,22 @@ test("without Web Locks a refresh never sends credentials", async () => {
     await assert.rejects(a.refresh(old), { code: "refresh_unavailable" });
     assert.equal(h.requests.length, 0);
 });
+
+test("late security completion and sign out leave the replacement generation intact", { timeout: 5000 }, async () => {
+    const h = fixture(), oldTab = h.tab(), newTab = h.tab();
+    await oldTab.load();
+    const captured = oldTab.read();
+    const signingIn = newTab.login({ email: "fixture@example.invalid" });
+    const request = await h.requested(1);
+    reply(request, next);
+    await signingIn;
+    const generation = newTab.epoch();
+    const requestCount = h.requests.length;
+
+    await oldTab.discard(captured);
+    await oldTab.logout(captured);
+    assert.equal(newTab.epoch(), generation);
+    assert.equal(newTab.read().access, next.access);
+    assert.equal(h.records.get(generation).refresh, next.refresh);
+    assert.equal(h.requests.length, requestCount);
+});

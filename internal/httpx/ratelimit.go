@@ -101,8 +101,20 @@ func (l *RateLimiter) retryAfterSeconds() int {
 
 // Middleware rejects requests over the limit with 429 and a Retry-After header.
 func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
+	return l.keyMiddleware(next, clientKey)
+}
+
+// AccountMiddleware shares a bucket across all sessions of the authenticated account.
+func (l *RateLimiter) AccountMiddleware(next http.Handler) http.Handler {
+	return l.keyMiddleware(next, func(r *http.Request) string {
+		session, _ := SessionFrom(r.Context())
+		return session.UserID.String()
+	})
+}
+
+func (l *RateLimiter) keyMiddleware(next http.Handler, key func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !l.Allow(clientKey(r)) {
+		if !l.Allow(key(r)) {
 			w.Header().Set("Retry-After", strconv.Itoa(l.retryAfterSeconds()))
 			WriteError(w, r, apperr.New(http.StatusTooManyRequests, "rate_limited", "too many requests"))
 			return

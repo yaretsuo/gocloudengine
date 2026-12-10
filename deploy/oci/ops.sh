@@ -31,8 +31,8 @@ trap 'exit 1' HUP INT TERM
 cd "$work"
 
 check_state() {
-    test "$(sql "SELECT version::text||':'||dirty::text FROM public.schema_migrations")" = 16:false ||
-        die "Backup and restore require clean schema 16."
+    test "$(sql "SELECT version::text||':'||dirty::text FROM public.schema_migrations")" = 17:false ||
+        die "Backup and restore require clean schema 17."
 }
 
 if test "$1" = backup; then

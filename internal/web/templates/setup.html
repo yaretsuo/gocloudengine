@@ -77,7 +77,35 @@
 
 				<section id="password-settings" class="settings-section" aria-labelledby="settings-password-title" hidden>
 					<h2 id="settings-password-title" class="modal-title" tabindex="-1">Password</h2>
-					<p class="muted">Self-service password changes are currently unavailable.</p>
+					<p id="password-change-status" class="muted" role="status">Checking two-factor status…</p>
+					<form id="password-change-form" class="access-form" method="post" aria-describedby="password-change-hint" hidden>
+						<p id="password-change-hint" class="muted">Changing your password will sign out all active sessions.</p>
+						<label class="field">
+							<span class="field-label">Current password</span>
+							<input class="input" type="password" id="change-current-password" autocomplete="current-password" aria-describedby="password-change-error" required>
+						</label>
+						<label class="field">
+							<span class="field-label">New password</span>
+							<input class="input" type="password" id="change-new-password" autocomplete="new-password" aria-describedby="password-change-error" required>
+						</label>
+						<label class="field">
+							<span class="field-label">Confirm new password</span>
+							<input class="input" type="password" id="change-confirm-password" autocomplete="new-password" aria-describedby="password-change-error" required>
+						</label>
+						<label class="field" hidden>
+							<span class="field-label">Authenticator code</span>
+							<input class="input input-code" id="change-totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="password-change-error" disabled>
+						</label>
+						<p id="password-change-error" class="form-error" role="alert" hidden><span></span></p>
+						<button class="btn btn-primary" type="submit" disabled>Change password</button>
+					</form>
+					<div id="password-change-result" class="settings-completion" hidden>
+						<div>
+							<p id="password-change-message" role="status" tabindex="-1"></p>
+							<p id="password-change-fresh-code" class="muted" hidden>Wait for a fresh authenticator code before signing in.</p>
+							<a id="password-change-sign-in" class="btn btn-primary" href="/login">Sign in</a>
+						</div>
+					</div>
 				</section>
 			</div>
 		</div>

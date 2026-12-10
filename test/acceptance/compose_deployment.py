@@ -160,7 +160,7 @@ def resume_upload(stack, access, path, prefix, chunk, tail):
 
 def drill(source, restored, archive):
     source.start()
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"16|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"17|f"
     assert source.request("/login")[0] == 303
     status, page = source.request("/setup")
     assert status == 200 and b"Set up GoCloudEngine" in page
@@ -229,7 +229,7 @@ def drill(source, restored, archive):
     access = restored.login(winner, password)
     assert restored.request(download, token=access) == (200, payload)
     resume_upload(restored, access, session, prefix, chunk, tail)
-    print("PASS: schema 16, one-time setup, restart, backup/restore, resumed upload and SHA-256")
+    print("PASS: schema 17, one-time setup, restart, backup/restore, resumed upload and SHA-256")
 
 
 def main():
