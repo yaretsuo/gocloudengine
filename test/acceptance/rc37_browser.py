@@ -354,9 +354,11 @@ class Administration(BackendFixture):
         self.page.wait_for_url("**/login?return=%2Fadmin")
         self.sign_in(self.page, self.email, self.password)
         expect(self.page.get_by_role("heading", name="Access denied")).to_be_visible()
+        epoch = self.page.evaluate("session.read().epoch")
         self.page.goto(self.url + "/login?return=%2F%2Fexample.invalid")
-        self.sign_in(self.page, self.email, self.password)
         self.page.wait_for_url(self.url + "/files")
+        expect(self.page.locator("#admin-link")).to_be_hidden()
+        self.assertEqual(self.page.evaluate("session.read().epoch"), epoch)
 
 
 if __name__ == "__main__":

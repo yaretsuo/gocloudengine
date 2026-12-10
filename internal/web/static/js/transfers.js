@@ -213,7 +213,7 @@ async function verifySelectedPrefix(transfer, remote, signal) {
 	transfer.verified = remote;
 }
 
-function putUploadPart(path, part, access, signal, transfer) {
+function putUploadPart(path, part, access, signal, transfer, measurement) {
 	return new Promise((resolve, reject) => {
 		checkAbort(signal);
 		const xhr = new XMLHttpRequest();
@@ -225,6 +225,7 @@ function putUploadPart(path, part, access, signal, transfer) {
 		let headers;
 		const started = performance.now();
 		let painted = started - 200;
+		let uploadDuration = 0;
 		xhr.onreadystatechange = () => {
 			if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED && xhr.status) {
 				headers = { status: xhr.status, code: xhr.getResponseHeader("X-Upload-Error-Code") };
@@ -233,10 +234,13 @@ function putUploadPart(path, part, access, signal, transfer) {
 		const measure = (event, done) => {
 			if (signal.aborted) { return; }
 			const time = performance.now();
+			if (done) { uploadDuration = time - started; }
 			transfer.sent = done ? part.size : Math.min(part.size, event.loaded);
 			if (done || time - painted >= 150) {
 				painted = time;
-				transfer.rate = time - started >= 300 ? transfer.sent * 1000 / (time - started) : 0;
+				const duration = measurement.duration + time - started;
+				const bytes = measurement.bytes + transfer.sent;
+				transfer.rate = duration >= 300 && transfer.sent > 0 ? bytes * 1000 / duration : 0;
 				updateTransfer(transfer, "working", transfer.sent === part.size ? "Awaiting server confirmation" : "Uploading…", true);
 			}
 		};
@@ -247,6 +251,11 @@ function putUploadPart(path, part, access, signal, transfer) {
 			else { finish(reject, transferError("network", "The upload connection was interrupted.")); }
 		};
 		xhr.onload = () => {
+			// Carry samples across confirmed parts, excluding server wait and retries.
+			if (xhr.status === 200 && xhr.response && uploadDuration > 0 && !signal.aborted) {
+				measurement.bytes += part.size;
+				measurement.duration += uploadDuration;
+			}
 			if (xhr.status === 0) { interrupted(); }
 			else { finish(resolve, { ...headers, status: xhr.status, data: xhr.response }); }
 		};
@@ -263,7 +272,7 @@ function putUploadPart(path, part, access, signal, transfer) {
 	});
 }
 
-async function sendNextPart(transfer, signal) {
+async function sendNextPart(transfer, signal, measurement) {
 	return retryTransfer(transfer, signal, async (tries) => {
 		if (tries) {
 			const recovered = acceptSession(transfer, await uploadJSON(currentUploadPath(transfer), signal));
@@ -279,7 +288,7 @@ async function sendNextPart(transfer, signal) {
 		const response = await authenticatedRequest(path, signal, true, access => {
 			transfer.sent = 0;
 			transfer.rate = 0;
-			return putUploadPart(path, transfer.file.slice(start, end), access, signal, transfer);
+			return putUploadPart(path, transfer.file.slice(start, end), access, signal, transfer, measurement);
 		});
 		if (response.status !== 200 || !response.data) { throw responseError(response); }
 		const remote = acceptSession(transfer, response.data);
@@ -327,8 +336,9 @@ async function runTransfer(transfer, signal) {
 		await verifySelectedPrefix(transfer, remote, signal);
 	}
 	if (remote.confirmed_bytes < remote.size) {
+		const measurement = { bytes: 0, duration: 0 };
 		while (transfer.remote.confirmed_bytes < transfer.size) {
-			const state = await sendNextPart(transfer, signal);
+			const state = await sendNextPart(transfer, signal, measurement);
 			if (["complete", "closed"].includes(transfer.phase)) { return; }
 			if (state.state === "verifying") { break; }
 		}

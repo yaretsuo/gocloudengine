@@ -100,11 +100,20 @@ class Navigation(BackendFixture):
 
         for link in ("//example.invalid", "https://example.invalid", "/files?token=bogus"):
             self.assertEqual(p.evaluate("link => loginReturnPath(link)", link), "/files")
-        p.goto(self.url + "/login?" + urlencode({"return": "//example.invalid"}))
-        p.locator("#email").fill(self.email)
-        p.locator("#password").fill(self.password)
-        p.locator("#login-submit").press("Enter")
+        unsafe_return = self.url + "/login?" + urlencode({"return": "//example.invalid"})
+        epoch = p.evaluate("session.read().epoch")
+        p.goto(unsafe_return)
         self.verify_route("/files", "My files")
+        self.assertEqual(p.evaluate("session.read().epoch"), epoch)
+
+        fresh = self.browser.new_context()
+        self.addCleanup(fresh.close)
+        login = fresh.new_page()
+        login.goto(unsafe_return)
+        login.locator("#email").fill(self.email)
+        login.locator("#password").fill(self.password)
+        login.locator("#login-submit").press("Enter")
+        self.verify_route("/files", "My files", login)
 
     def test_search_and_preview_follow_history(self):
         p = self.page

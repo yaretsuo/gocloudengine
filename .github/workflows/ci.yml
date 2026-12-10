@@ -163,6 +163,43 @@ jobs:
           python test/acceptance/b7_e2e.py \
             RealBackend.test_expired_access_two_tabs_rotate_once_and_logout \
             RealBackend.test_totp_enrollment_revocation_login_and_replay > artifacts/browser/firefox-auth.log 2>&1
+      - name: Account password and Back/Forward on Chromium and Firefox
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export GCE_PASSWORD_STAND_BINARY="$GCE_TEST_BINARY"
+          export GCE_PASSWORD_STAND_PORT=18050
+          stand_url="http://127.0.0.1:$GCE_PASSWORD_STAND_PORT"
+
+          run_account_case() (
+            log="artifacts/browser/account-$1-$2.log"
+            shift 2
+            bash test/acceptance/run_password_change_stand.sh > "$log" 2>&1 &
+            stand=$!
+            trap 'kill "$stand" 2>/dev/null || true; wait "$stand" || true' EXIT
+            for ((attempt=0; attempt<150; attempt++)); do
+              if grep -Fq 'password-temporary@example.invalid /' "$log"; then break; fi
+              if ! kill -0 "$stand" 2>/dev/null; then cat "$log"; exit 1; fi
+              sleep .2
+            done
+            grep -Fq 'password-temporary@example.invalid /' "$log" || { cat "$log"; exit 1; }
+            python "$@" --url "$stand_url" >> "$log" 2>&1 || { cat "$log"; exit 1; }
+          )
+
+          for browser in chromium firefox; do
+            for factor in off on; do
+              run_account_case "$browser" "password-form-$factor" test/acceptance/password_change_browser.py \
+                --engine "$browser" --two-factor "$factor"
+            done
+            for scenario in enable replace disable password temporary logout; do
+              options=()
+              if [[ "$browser" == chromium && "$scenario" =~ ^(enable|replace|password)$ ]]; then
+                options+=(--require-bfcache)
+              fi
+              run_account_case "$browser" "$scenario" test/acceptance/account_history_browser.py \
+                --engine "$browser" --scenario "$scenario" "${options[@]}"
+            done
+          done
       - name: RC3 administration on Chromium and Firefox with PostgreSQL 16
         env:
           GCE_RC37_SCREENSHOTS: artifacts/browser/rc37

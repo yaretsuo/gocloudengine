@@ -36,7 +36,11 @@ REQUIRED = CRITICAL + ["TestPostgresVersion", "TestBeta5SearchSQLAndPagination",
     "TestRC32BlockedAccountAndPublicShare", "TestRC33Setup", "TestRC33OperatorCLI", "TestRC33RecoverAdminTOTP",
     "TestRC33RecoveryCLIUsesControllingTTY", "TestRC34ReauthHTTP", "TestRC34ApplyBoundParameters",
     "TestRC35AdminRoutesAuthorizationAndFileIsolation", "TestRC35AdminAuditRollbackAndUnknownCommit",
-    "TestRC36JanitorAuditAndConfirmationsBatches", "TestRC36StoragePageTrashAndA02"]
+    "TestRC36JanitorAuditAndConfirmationsBatches", "TestRC36StoragePageTrashAndA02",
+    "TestRC46dPasswordChange", "TestRC46dPasswordChangeTOTP", "TestRC46dPasswordChangeAuthorization",
+    "TestRC46dPasswordChangeRateLimits", "TestRC46dPasswordChangeAtomicRollback", "TestRC46dPasswordChangeWinsRaces",
+    "TestRC46dPasswordChangeAfterRotation", "TestRC46dPasswordChangeLosesToAdminReset",
+    "TestRC46dPasswordChangeLosesToFactorActivation", "TestRC46dPasswordAuditMigrationPreservesHistory"]
 
 
 def run(group, major):
