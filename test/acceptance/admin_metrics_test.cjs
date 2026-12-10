@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const scripts = ["admin-metrics.js", "admin-runtime.js"].map(file =>
+const scripts = ["storage-metrics.js", "admin-metrics.js", "admin-runtime.js"].map(file =>
     fs.readFileSync(path.join(__dirname, "../../internal/web/static/js", file), "utf8"));
 const { AdminMetrics: metrics, AdminRuntime: runtime } = vm.runInNewContext(
     scripts.join("\n") + "\n({ AdminMetrics, AdminRuntime });", { AbortController });

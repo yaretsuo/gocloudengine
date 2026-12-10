@@ -242,6 +242,7 @@ type fileResponse struct {
 	FolderID  *uuid.UUID `json:"folder_id"`
 	Name      string     `json:"name"`
 	Size      int64      `json:"size"`
+	SizeExact string     `json:"size_exact,omitempty"`
 	MIME      string     `json:"mime"`
 	SHA256    string     `json:"sha256"`
 	CreatedAt time.Time  `json:"created_at"`
@@ -253,10 +254,20 @@ func newFileResponse(f File) fileResponse {
 		FolderID:  f.FolderID,
 		Name:      f.Name,
 		Size:      f.Size,
+		SizeExact: exactFileSize(f.Size),
 		MIME:      f.MIME,
 		SHA256:    hex.EncodeToString(f.SHA256),
 		CreatedAt: f.CreatedAt,
 	}
+}
+
+// Keep the existing numeric field and supply an exact value where JSON readers
+// using IEEE-754 cannot safely represent the size of legacy file records.
+func exactFileSize(size int64) string {
+	if size <= 1<<53-1 {
+		return ""
+	}
+	return strconv.FormatInt(size, 10)
 }
 
 type listResponse struct {

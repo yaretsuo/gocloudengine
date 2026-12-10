@@ -174,7 +174,10 @@ function initNavigation() {
 	const path = parseFileRoute(location.pathname)?.path ?? "/files";
 	const entry = history.state?.path === path && history.state?.key ? history.state : newRouteEntry(path, null);
 	history.replaceState(entry, "", path);
-	window.addEventListener("popstate", () => { void renderRoute(); });
+	window.addEventListener("popstate", () => {
+		closeSidebar();
+		void renderRoute();
+	});
 	window.addEventListener("pageshow", (event) => {
 		if (!event.persisted) { return; }
 		const current = session.read();

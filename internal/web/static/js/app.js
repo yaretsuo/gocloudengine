@@ -43,7 +43,7 @@ function iconMarkup(name) {
 
 function containTab(event) {
 	if (event.key !== "Tab") { return; }
-	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, select, [tabindex]")]
+	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, select, summary, [tabindex]")]
 		.filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
 	const first = controls[0];
 	const last = controls.at(-1);
@@ -563,27 +563,21 @@ function renderBreadcrumbs() {
 
 	const parts = [{ id: null, name: "My files" }, ...folderPath];
 	const heading = document.getElementById("directory-heading");
-	if (heading) { heading.textContent = parts.at(-1).name; }
+	if (heading) { heading.textContent = heading.title = parts.at(-1).name; }
 	nav.innerHTML = "";
 	parts.forEach((part, index) => {
 		if (index > 0) {
 			const sep = document.createElement("span");
 			sep.className = "crumb-sep";
-			sep.innerHTML = iconMarkup("chevron-right");
+			sep.setAttribute("aria-hidden", "true");
+			sep.textContent = "/";
 			nav.appendChild(sep);
 		}
 
 		const current = index === parts.length - 1;
 		const btn = document.createElement(current ? "span" : "button");
 		btn.className = "crumb" + (current ? " crumb-current" : "");
-		if (index === 0) {
-			btn.innerHTML = iconMarkup("home");
-			const label = document.createElement("span");
-			label.textContent = part.name;
-			btn.appendChild(label);
-		} else {
-			btn.textContent = part.name;
-		}
+		btn.textContent = btn.title = part.name;
 		if (current) { btn.setAttribute("aria-current", "page"); }
 		else {
 			btn.type = "button";
@@ -623,11 +617,17 @@ function renderCards(kind, items, list) {
 			card.dataset.dropName = item.name;
 		}
 		const date = formatDate(item.created_at);
+		const size = folder ? null : fileSize(item);
 		card.innerHTML = `
 			<span class="file-icon ${visual.cls}">${iconMarkup(visual.icon)}</span>
 			<div class="file-card-body">
 				<button class="file-name card-open" type="button"></button>
-				<p class="file-meta"><span>${visual.label}</span>${folder ? "" : `<span class="file-size">${formatSize(item.size)}</span>`}<span class="file-date">${date}</span></p>
+				<p class="file-meta">
+					<span>${visual.label}</span>
+					${size ? `<span class="file-size">${size.text}</span>` : ""}
+					<span class="file-date">${date}</span>
+					${size?.exact ? `<span class="file-size-exact">${size.exact}</span>` : ""}
+				</p>
 			</div>
 			<button class="icon-btn file-card-actions" type="button" data-action="menu" title="More actions"
 				aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">${iconMarkup("ellipsis")}</button>`;
@@ -732,12 +732,7 @@ function clearPDFViewer() {
 	pdfScale = 1;
 
 	const canvas = document.getElementById("pdf-canvas");
-	if (canvas) {
-		const ctx = canvas.getContext("2d");
-		if (ctx) {
-			ctx.setTransform(1, 0, 0, 1, 0, 0);
-			ctx.clearRect(0, 0, canvas.width, canvas.height);
-		}
+	if (canvas && (canvas.width || canvas.height)) {
 		canvas.width = 0;
 		canvas.height = 0;
 		canvas.style.width = "";
@@ -1055,7 +1050,7 @@ async function openPreview(file, trigger) {
 	previewTrigger = trigger || null;
 
 	const nameEl = document.getElementById("preview-file-name");
-	if (nameEl) { nameEl.textContent = file.name; }
+	if (nameEl) { nameEl.textContent = nameEl.title = file.name; }
 	const img = document.getElementById("preview-image");
 	const spinner = document.getElementById("preview-spinner");
 	const errorEl = document.getElementById("preview-error");
@@ -1066,14 +1061,14 @@ async function openPreview(file, trigger) {
 	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File details";
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
-	details.textContent = previewable ? "" : `${formatSize(file.size)} · ${file.mime} · ${formatDate(file.created_at)}`;
+	const size = fileSize(file);
+	const metadata = [size.text, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+	const headerMeta = document.getElementById("preview-meta");
+	headerMeta.hidden = !previewable;
+	headerMeta.textContent = metadata;
+	headerMeta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+	details.textContent = [metadata, size.exact, "Preview is unavailable for this file type."].filter(Boolean).join(" · ");
 	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
-	if (img) {
-		img.onerror = () => {
-			img.hidden = true;
-			showPreviewError("This image could not be displayed.");
-		};
-	}
 	updatePDFControls();
 	showDialog(modal);
 
@@ -1096,26 +1091,30 @@ async function openPreview(file, trigger) {
             const bytes=await readPreviewBytes(res,cap,controller.signal);
             if (session.read()?.epoch!==epoch) { throw abortError(); }
             previewUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
-            img.onload=()=>{
-                if(controller.signal.aborted || previewRequest!==controller){return;}
-                if (img.naturalWidth*img.naturalHeight>PREVIEW_PIXELS) {
-                    img.removeAttribute("src"); img.hidden=true; showPreviewError("Image exceeds the preview pixel limit");
-                    if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}
+            const imageError = message => {
+                if (controller.signal.aborted || previewRequest !== controller) { return; }
+                img.removeAttribute("src");
+                URL.revokeObjectURL(previewUrl);
+                previewUrl = null;
+                showPreviewError(message);
+            };
+            img.onerror = () => imageError("This image could not be displayed.");
+            img.onload = () => {
+                if (controller.signal.aborted || previewRequest !== controller) { return; }
+                if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
+                    imageError("Image exceeds the preview pixel limit");
+                } else {
+                    spinner.hidden = true;
+                    img.hidden = false;
                 }
             };
-            img.alt=file.name; img.src=previewUrl; img.hidden=false;
+            img.alt = file.name;
+            img.src = previewUrl;
         }
 	} catch (err) {
 		if (controller.signal.aborted) { return; }
 		if (err && err.name === "AbortError") { return; }
 		showPreviewError(errorMessage(err) || "Could not load this preview.");
-	} finally {
-		if (previewRequest === controller) {
-			if (!isPDF) {
-				const activeSpinner = document.getElementById("preview-spinner");
-				if (activeSpinner) { activeSpinner.hidden = true; }
-			}
-		}
 	}
 }
 
@@ -1160,59 +1159,60 @@ async function loadProfile() {
 	if (request !== profileRequest) { return; }
 	const adminLink = document.getElementById("admin-link");
 	if (adminLink) { adminLink.hidden = !res?.ok || res.data?.role !== "admin"; }
-	if (!res?.ok || !res.data) {
-		const detail = document.getElementById("storage-detail");
-		if (detail) { detail.textContent = "Storage usage is unavailable."; }
-		return;
+	const profile = res?.ok ? res.data : null;
+	const email = profile?.email || "";
+	if (email) {
+		const emailEl = document.getElementById("profile-email");
+		const fullEmail = document.getElementById("profile-email-full");
+		if (emailEl.textContent !== email) {
+			emailEl.textContent = emailEl.title = fullEmail.textContent = email;
+			document.getElementById("profile-initial").textContent = email.charAt(0).toUpperCase();
+		}
+		document.getElementById("profile-details").hidden = false;
 	}
+	renderStorageUsage(profile);
+	return profile;
+}
 
-	const email = res.data.email || "";
-	const used = Number(res.data.used_bytes) || 0;
-	const quota = Number(res.data.quota_bytes) || 0;
-	const unlimited = res.data.quota_unlimited === true;
-	const pct = quota > 0 ? Math.min(100, Math.max(0, (used / quota) * 100)) : 0;
-
-	const emailEl = document.getElementById("profile-email");
-	if (emailEl) {
-		emailEl.textContent = email || "Account";
-		emailEl.title = email;
-	}
-
-	const initialEl = document.getElementById("profile-initial");
-	if (initialEl) {
-		initialEl.textContent = (email.trim().charAt(0) || "U").toUpperCase();
-	}
+function renderStorageUsage(profile) {
+	const { byteCount, formatBytes, rounded } = StorageMetrics;
+	const unlimited = profile?.quota_unlimited === true;
+	const used = byteCount(profile?.used_bytes_exact ?? profile?.used_bytes);
+	const quota = unlimited ? null : byteCount(profile?.quota_bytes_exact ?? profile?.quota_bytes);
+	const usage = formatBytes(used);
+	const limit = formatBytes(quota, unlimited);
+	const detail = document.getElementById("storage-detail");
+	detail.textContent = quota > 0n ? `${usage.text} used of ${limit.text}` : `${usage.text} used`;
+	const quotaLabel = document.getElementById("storage-quota");
+	quotaLabel.hidden = quota > 0n;
+	quotaLabel.textContent = `${limit.text} quota`;
+	const exact = document.getElementById("storage-exact");
+	exact.textContent = [
+		usage.exact && `${usage.exact} used`,
+		limit.exact && `${limit.exact} quota`,
+	].filter(Boolean).join(" · ");
+	exact.hidden = !exact.textContent;
 
 	const storageText = document.getElementById("storage-text");
-	if (storageText) {
-		storageText.hidden = unlimited || quota === 0;
-		storageText.textContent = quota > 0 ? (pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`) : "—";
-	}
-
-	const detail = document.getElementById("storage-detail");
-	if (detail) {
-		detail.textContent = quota > 0
-			? `${transferSize(used)} used of ${transferSize(quota)}`
-			: `${transferSize(used)} used`;
-	}
-	const quotaLabel = document.getElementById("storage-quota");
-	if (quotaLabel) {
-		quotaLabel.hidden = quota > 0;
-		quotaLabel.textContent = unlimited ? "Unlimited quota" : "0 B quota";
-	}
-
 	const fill = document.getElementById("storage-fill");
-	if (fill) {
-		fill.style.width = `${pct.toFixed(1)}%`;
-		fill.classList.toggle("is-warn", pct >= 80 && pct < 95);
-		fill.classList.toggle("is-danger", pct >= 95);
+	const bar = fill.parentElement;
+	bar.hidden = storageText.hidden = used === null || quota === null || quota === 0n;
+	if (bar.hidden) {
+		bar.removeAttribute("aria-valuenow");
+		bar.removeAttribute("aria-valuetext");
+		return;
 	}
-	const bar = fill ? fill.parentElement : null;
-	if (bar) {
-		bar.hidden = unlimited || quota === 0;
-		if (!bar.hidden) { bar.setAttribute("aria-valuenow", String(Math.round(pct))); }
-	}
-	return res.data;
+	const bounded = used < quota ? used : quota;
+	const percent = rounded(bounded * 100n, quota);
+	const label = bounded > 0n && bounded * 100n < quota ? "<1%" : `${percent}%`;
+	storageText.textContent = label;
+	bar.setAttribute("aria-valuenow", String(percent));
+	bar.setAttribute("aria-valuetext", label);
+	fill.style.width = `${Number(rounded(bounded * 1000n, quota)) / 10}%`;
+	const warn = used * 100n >= quota * 80n;
+	const danger = used * 100n >= quota * 95n;
+	fill.classList.toggle("is-warn", warn && !danger);
+	fill.classList.toggle("is-danger", danger);
 }
 
 /* ---------------- file menu & sharing ---------------- */
@@ -1282,12 +1282,20 @@ function openShareModal(file, url, expiresAt, trigger) {
 	if (!modal) { return; }
 
 	shareTrigger = trigger;
-	document.getElementById("share-file-name").textContent = file.name;
+	const name = document.getElementById("share-file-name");
+	name.textContent = name.title = file.name;
 	const input = document.getElementById("share-link");
 	input.value = url;
-	const date = expiresAt ? new Date(expiresAt) : null;
-	document.getElementById("share-expires").textContent = date && !Number.isNaN(date.getTime())
-		? `Expires ${date.toLocaleString("en")}` : "";
+	document.getElementById("share-expires").replaceChildren(catalogTime("Expires", expiresAt));
+	const open = document.getElementById("share-open");
+	open.hidden = true;
+	try {
+		const publicURL = new URL(url);
+		if (publicURL.protocol === "https:" || publicURL.protocol === "http:") {
+			open.href = publicURL.href;
+			open.hidden = false;
+		}
+	} catch { /* The readonly field remains available. */ }
 	document.getElementById("share-copy").classList.remove("is-copied");
 	document.getElementById("share-feedback").textContent = "";
 	showDialog(modal);
@@ -1301,6 +1309,7 @@ function closeShareModal() {
 	hideDialog(modal, shareTrigger);
 	shareTrigger = null;
 	document.getElementById("share-link").value = "";
+	document.getElementById("share-open").removeAttribute("href");
 }
 
 async function copyShareLink() {
@@ -1393,6 +1402,7 @@ const itemActionLabel = { rename: "Rename", move: "Move", delete: "Delete", rest
 
 function openItemDialog(mode, selection) {
 	const dialog = document.getElementById("item-dialog");
+	dialog.dataset.action = mode;
 	const action = { ...selection, mode, source: currentFolderId, saving: false, destination: null };
 	itemAction = action;
 	const input = document.getElementById("rename-name");
@@ -1421,6 +1431,7 @@ function openItemDialog(mode, selection) {
 		: "Restore this file to the original location.";
 	document.getElementById("restore-location").hidden = mode !== "restore";
 	document.getElementById("share-duration-fields").hidden = mode !== "share";
+	document.getElementById("share-create-hint").hidden = mode !== "share";
 	document.getElementById("share-duration").value = "604800";
 	document.getElementById("item-cancel").textContent = "Cancel";
 	setItemError("");
@@ -1710,13 +1721,9 @@ async function downloadFile(f) {
 
 /* ---------------- helpers ---------------- */
 
-function formatSize(bytes) {
-	if (bytes == null) { return ""; }
-	if (bytes < 1024) { return `${bytes} B`; }
-	const units = ["KB", "MB", "GB", "TB"];
-	let v = bytes; let i = -1;
-	do { v /= 1024; i++; } while (v >= 1024 && i < units.length - 1);
-	return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+function fileSize(file) {
+	const { byteCount, formatBytes } = StorageMetrics;
+	return formatBytes(byteCount(file.size_exact ?? file.size));
 }
 
 const fileDateFormat = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric" });

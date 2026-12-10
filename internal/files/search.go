@@ -69,6 +69,7 @@ type SearchResult struct {
 	ParentID      *uuid.UUID      `json:"parent_id"`
 	CreatedAt     time.Time       `json:"created_at"`
 	Size          *int64          `json:"size,omitempty"`
+	SizeExact     string          `json:"size_exact,omitempty"`
 	MIME          string          `json:"mime,omitempty"`
 	DuplicateName bool            `json:"duplicate_name,omitempty"`
 }
@@ -168,6 +169,9 @@ func (r *PostgresRepository) Search(ctx context.Context, owner uuid.UUID, patter
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.Ancestors, &item.ParentID,
 			&item.CreatedAt, &item.Size, &item.MIME, &item.DuplicateName); err != nil {
 			return nil, err
+		}
+		if item.Size != nil {
+			item.SizeExact = exactFileSize(*item.Size)
 		}
 		items = append(items, item)
 	}

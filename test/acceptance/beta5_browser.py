@@ -149,6 +149,9 @@ class Beta5(BackendFixture):
         self.assertEqual(created.value.request.post_data_json, {"expires_in_seconds": 3600})
         link = page.get_by_role("textbox", name="Public link").input_value()
         self.assertEqual(page.request.get(link).status, 200)
+        expect(page.get_by_role("link", name="Open public download")).to_have_attribute("href", link)
+        page.get_by_role("button", name="Copy link").click()
+        expect(page.locator("#share-feedback")).to_have_text("Link copied.")
         page.keyboard.press("Escape")
 
         page.get_by_role("navigation", name="Breadcrumb").get_by_role("button", name="My files").press("Enter")

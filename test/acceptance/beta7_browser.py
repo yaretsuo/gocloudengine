@@ -507,6 +507,7 @@ class Beta7(BackendFixture):
                 expect(self.page.locator(".upload-result")).to_have_text("Awaiting server confirmation")
                 expect(self.page.get_by_role("progressbar", name="Transfer progress for measured.bin")).to_have_attribute("aria-valuenow", "100")
                 expect(self.page.locator("#upload-summary")).to_contain_text("0 of 1 uploaded")
+                expect(self.page.locator(".transfer-measure")).to_contain_text("100%")
                 self.capture("transfers-desktop-light")
                 self.page.get_by_role("button", name="Collapse transfers").click()
                 self.assertTrue(self.page.locator("#upload-details").evaluate("el => el.inert"))
@@ -518,6 +519,9 @@ class Beta7(BackendFixture):
                 measure = self.page.locator(".transfer-measure")
                 expect(measure).to_have_attribute("title", f"{count} of {count} bytes confirmed")
                 expect(measure).to_contain_text("768 KiB confirmed of 768 KiB")
+                self.page.locator(".transfer-exact summary").press("Enter")
+                expect(self.page.locator(".transfer-exact p")).to_have_text(f"{count} of {count} bytes confirmed")
+                expect(self.page.locator(".transfer-exact p")).to_be_visible()
             finally:
                 if cdp:
                     cdp.detach()

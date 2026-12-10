@@ -1,8 +1,5 @@
 "use strict";
 
-const exactBytes = new Intl.NumberFormat("en");
-const transferNumber = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
-const transferUnits = ["B", "KiB", "MiB", "GiB", "TiB"];
 const transferPath = "/api/v1/upload-sessions";
 const transferID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const transfers = [];
@@ -10,12 +7,17 @@ let runningTransfer = null;
 let transferOwner = null;
 
 function transferSize(bytes) {
-	let unit = 0;
-	while (bytes >= 1024 && unit < transferUnits.length - 1) {
-		bytes /= 1024;
-		unit++;
-	}
-	return `${transferNumber.format(bytes)} ${transferUnits[unit]}`;
+	return StorageMetrics.formatBytes(StorageMetrics.byteCount(bytes)).text;
+}
+
+function transferETA(seconds) {
+	if (seconds < 60) { return `${seconds}s`; }
+	const minutes = Math.ceil(seconds / 60);
+	if (minutes < 60) { return `${minutes}m`; }
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) { return [`${hours}h`, minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(" "); }
+	const roundedHours = Math.ceil(minutes / 60);
+	return [`${Math.floor(roundedHours / 24)}d`, roundedHours % 24 && `${roundedHours % 24}h`].filter(Boolean).join(" ");
 }
 
 function newUploadRequestID() {
@@ -400,21 +402,33 @@ async function cancelTransfer(transfer) {
 }
 
 function renderTransfer(transfer) {
+	const confirmed = transfer.remote?.confirmed_bytes ?? 0;
+	const total = StorageMetrics.byteCount(transfer.size);
+	const sent = total === null ? 0 : Math.min(transfer.size, confirmed + transfer.sent);
+	const pct = transfer.phase === "complete" || (total > 0n && sent === transfer.size) ? 100
+		: total > 0n ? Math.min(99, Math.floor(100 * sent / transfer.size)) : 0;
 	const bar = transfer.progress;
-	const confirmed = transfer.remote?.confirmed_bytes || 0;
-	const sent = Math.min(transfer.size, confirmed + transfer.sent);
-	const pct = transfer.size ? Math.floor(100 * sent / transfer.size) : Number(transfer.phase === "complete") * 100;
-	bar.setAttribute("aria-valuenow", String(pct));
-	bar.firstElementChild.style.transform = `scaleX(${pct / 100})`;
-	let detail = `${transferSize(confirmed)} confirmed of ${transferSize(transfer.size)}`;
-	if (sent > confirmed) { detail += ` · ${transferSize(sent)} sent`; }
-	if (transfer.rate > 0) {
-		detail += ` · ${transferSize(transfer.rate)}/s`;
-		const seconds = Math.ceil((transfer.size - sent) / transfer.rate);
-		if (seconds > 0) { detail += seconds < 60 ? ` · ~${seconds} s left` : ` · ~${Math.ceil(seconds / 60)} min left`; }
+	const value = String(pct);
+	if (bar.getAttribute("aria-valuenow") !== value) {
+		bar.setAttribute("aria-valuenow", value);
+		bar.firstElementChild.style.width = `${pct}%`;
 	}
-	transfer.detail.textContent = detail;
-	transfer.detail.title = `${exactBytes.format(confirmed)} of ${exactBytes.format(transfer.size)} bytes confirmed`;
+	let detail = `${transferSize(confirmed)} confirmed of ${transferSize(transfer.size)} · ${pct}%`;
+	if (sent > confirmed) { detail += ` · ${transferSize(sent)} sent`; }
+	if (transfer.rate > 0 && sent < transfer.size) {
+		const rate = Math.round(transfer.rate);
+		const seconds = Math.ceil((transfer.size - sent) / transfer.rate);
+		if (Number.isSafeInteger(rate)) { detail += ` · ${transferSize(rate)}/s`; }
+		if (Number.isSafeInteger(seconds) && seconds > 0) { detail += ` · ~${transferETA(seconds)} left`; }
+	}
+	if (transfer.detail.textContent !== detail) { transfer.detail.textContent = detail; }
+
+	const { integers } = StorageMetrics;
+	const exact = total === null ? "" : `${integers.format(confirmed)} of ${integers.format(total)} bytes confirmed`;
+	if (transfer.detail.title !== exact) {
+		transfer.detail.title = exact;
+		transfer.exact.textContent = exact;
+	}
 }
 
 function finishedTransfer(transfer) {
@@ -445,7 +459,7 @@ function updateTransfer(transfer, phase, message, progress = false) {
 	const destination = transfers[0]?.destination;
 	const target = destination && transfers.every(t => t.destination === destination) ? ` to ${destination}` : "";
 	const text = `${uploaded} of ${transfers.length} uploaded${target}`;
-	if (summary.textContent !== text) { summary.textContent = text; }
+	if (summary.textContent !== text) { summary.textContent = summary.title = text; }
 	renderTransfer(transfer);
 }
 
@@ -461,6 +475,10 @@ function createTransfer({ file, remote, folderId, destination, epoch }) {
 		</div>
 		<div class="transfer-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div>
 		<p class="transfer-measure muted"></p>
+		<details class="transfer-exact muted">
+			<summary>Exact bytes</summary>
+			<p></p>
+		</details>
 		<div class="transfer-actions">
 			<button class="btn btn-secondary" type="button" data-action="pause" hidden>Pause</button>
 			<button class="btn btn-secondary" type="button" data-action="resume" hidden>Resume</button>
@@ -473,6 +491,8 @@ function createTransfer({ file, remote, folderId, destination, epoch }) {
 	transfer.progress = row.querySelector(".transfer-bar");
 	transfer.progress.setAttribute("aria-label", `Transfer progress for ${transfer.name}`);
 	transfer.detail = row.querySelector(".transfer-measure");
+	transfer.exact = row.querySelector(".transfer-exact p");
+	transfer.exact.parentElement.hidden = StorageMetrics.byteCount(transfer.size) === null;
 	for (const action of ["pause", "resume", "cancel"]) {
 		transfer[action] = row.querySelector(`[data-action="${action}"]`);
 	}
@@ -559,6 +579,7 @@ function setTransfersExpanded(expanded) {
 	const details = document.getElementById("upload-details");
 	toggle.setAttribute("aria-expanded", String(expanded));
 	toggle.setAttribute("aria-label", expanded ? "Collapse transfers" : "Expand transfers");
+	if (!expanded && details.contains(document.activeElement)) { toggle.focus(); }
 	details.inert = !expanded;
 	details.hidden = !expanded;
 }

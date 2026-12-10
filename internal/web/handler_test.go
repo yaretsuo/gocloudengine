@@ -79,8 +79,10 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `id="pdf-download"`)
 	require.Contains(t, body, `id="preview-spinner"`)
 	require.Contains(t, body, `id="preview-close"`)
-	require.Contains(t, body, `max-h-[85vh]`)
-	require.Contains(t, body, `max-w-[90vw]`)
+	require.Contains(t, body, `id="preview-image" class="preview-image"`)
+	css, err := StaticFS.ReadFile("static/css/app.css")
+	require.NoError(t, err)
+	require.Regexp(t, `\.preview-image\s*\{[^}]*max-width:\s*100%;[^}]*max-height:\s*100%;[^}]*object-fit:\s*contain`, string(css))
 	require.Contains(t, body, `rounded-full`)
 	// PDF.js is loaded lazily as an ES module; no legacy UMD bundle remains.
 	require.NotContains(t, body, `/static/vendor/pdfjs/pdf.min.js`)
@@ -187,12 +189,14 @@ func TestSetupPageRenders(t *testing.T) {
 func TestSharedDownloadPageRendersFileDetails(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/s/sample-token", nil)
-	NewHandler().ShareDownload(rec, req, files.File{Name: "Design <draft> & notes.pdf", Size: 2048})
+	NewHandler().ShareDownload(rec, req, files.File{Name: "Design <draft> & notes.pdf", MIME: "application/pdf", Size: 2048})
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "text/html; charset=utf-8", rec.Header().Get("Content-Type"))
 	require.Contains(t, rec.Body.String(), "Design &lt;draft&gt; &amp; notes.pdf")
-	require.Contains(t, rec.Body.String(), "2.0 KiB")
+	require.Contains(t, rec.Body.String(), "application/pdf")
+	require.Contains(t, rec.Body.String(), `data-bytes="2048">2048 B`)
+	require.Contains(t, rec.Body.String(), `/static/js/storage-metrics.js`)
 	require.Contains(t, rec.Body.String(), `href="?download=1"`)
 	require.NotContains(t, rec.Body.String(), "sample-token")
 }

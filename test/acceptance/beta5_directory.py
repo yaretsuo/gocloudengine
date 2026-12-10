@@ -444,6 +444,101 @@ class DirectoryUX(BackendFixture):
         self.assertEqual(self.call(f"/api/v1/files/{file}")["folder_id"], destination)
         self.assertTrue(p.evaluate("window.sawTouch"))
 
+    def test_exact_storage_and_independent_directory_pages(self):
+        page = self.page
+        maximum = 9223372036854775807
+        size = maximum - 1
+        self.sql(f"""
+            UPDATE users SET quota_bytes={maximum} WHERE id='{self.owner}';
+            INSERT INTO folders(owner_id,name)
+            SELECT '{self.owner}','folder-'||lpad(i::text,3,'0') FROM generate_series(1,201) i;
+            INSERT INTO files (owner_id,name,mime,size,sha256,storage_key,created_at)
+            SELECT '{self.owner}',CASE WHEN i=101 THEN 'exact.txt' ELSE 'file-'||i||'.txt' END,'text/plain',
+                   CASE WHEN i=101 THEN {size} ELSE 0 END,
+                   decode(repeat('00',32),'hex'),gen_random_uuid()::text,
+                   statement_timestamp()+i*interval '1 second'
+            FROM generate_series(1,101) i;
+        """)
+        profile = self.call("/api/v1/me")
+        self.assertEqual(profile["used_bytes"], size)
+        self.assertEqual(profile["used_bytes_exact"], str(size))
+        self.assertEqual(profile["quota_bytes"], maximum)
+        self.assertEqual(profile["quota_bytes_exact"], str(maximum))
+
+        page.reload()
+        expect(page.locator("#storage-detail")).to_have_text("8 EiB used of 8 EiB")
+        expect(page.locator("#storage-exact")).to_have_text(f"{size:,} B used · {maximum:,} B quota")
+        expect(page.get_by_role("progressbar", name="Storage usage")).to_have_attribute("aria-valuenow", "100")
+        expect(page.locator("#folder-list > .file-card")).to_have_count(200)
+        expect(page.locator("#file-list > .file-card")).to_have_count(100)
+        exact_file = page.locator("#file-list .file-card").filter(has=page.get_by_role("button", name="exact.txt", exact=True))
+        expect(exact_file.locator(".file-size")).to_have_text("8 EiB")
+        expect(exact_file.locator(".file-size-exact")).to_have_text(f"{size:,} B")
+
+        page.locator("#file-more").press("Enter")
+        expect(page.locator("#file-list > .file-card")).to_have_count(101)
+        expect(page.locator("#folder-list > .file-card")).to_have_count(200)
+        expect(page.locator("#file-list .file-card:last-child .card-open")).to_be_focused()
+        page.locator("#folder-more").press("Enter")
+        expect(page.locator("#folder-list > .file-card")).to_have_count(201)
+        expect(page.locator("#file-list > .file-card")).to_have_count(101)
+        expect(page.locator("#folder-list .file-card:last-child .card-open")).to_be_focused()
+
+        page.get_by_role("searchbox").fill("exact")
+        expect(page.locator("#catalog-results")).to_contain_text("8 EiB")
+        expect(page.locator("#catalog-results .file-size-exact")).to_have_text(f"{size:,} B")
+        result = self.call("/api/v1/search?q=exact")["items"][0]
+        self.assertEqual(result["size"], size)
+        self.assertEqual(result["size_exact"], str(size))
+
+        self.sql(f"UPDATE users SET quota_bytes=-1 WHERE id='{self.owner}'")
+        page.reload()
+        expect(page.locator("#storage-quota")).to_have_text("Unlimited quota")
+        expect(page.locator(".storage-bar")).to_be_hidden()
+        self.sql(f"UPDATE users SET quota_bytes=0 WHERE id='{self.owner}'")
+        page.reload()
+        expect(page.locator("#storage-quota")).to_have_text("0 B quota")
+        expect(page.locator(".storage-bar")).to_be_hidden()
+
+    def test_drawer_keyboard_themes_and_full_profile_email(self):
+        page = self.page
+        long_email = "profile-" + "a" * 50 + "@example.invalid"
+        self.sql(f"UPDATE users SET email='{long_email}' WHERE id='{self.owner}'")
+        page.set_viewport_size({"width": 320, "height": 640})
+        self.email = long_email
+        page.goto(f"{self.url}/login")
+        self.login()
+        email = page.locator("#profile-email")
+        toggle = page.get_by_role("button", name="Open menu")
+        theme = page.locator("#theme-toggle")
+        initial = theme.get_attribute("aria-pressed")
+        theme.press("Enter")
+        expect(theme).to_have_attribute("aria-pressed", "true" if initial == "false" else "false")
+        page.reload()
+        expect(theme).to_have_attribute("aria-pressed", "true" if initial == "false" else "false")
+        toggle.press("Enter")
+        drawer = page.get_by_role("dialog", name="File manager menu")
+        close = drawer.get_by_role("button", name="Close menu")
+        brand = drawer.get_by_role("link", name="GoCloudEngine home")
+        sign_out = drawer.get_by_role("button", name="Sign out")
+        expect(close).to_be_focused()
+        expect(page.locator("#app-content")).to_have_attribute("inert", "")
+        expect(page.locator("#admin-link")).to_be_hidden()
+        expect(email).to_have_attribute("title", long_email)
+        self.assertTrue(email.evaluate("e => e.scrollWidth > e.clientWidth"))
+        email.press("Enter")
+        expect(page.locator("#profile-email-full")).to_have_text(long_email)
+        expect(page.locator("#profile-email-full")).to_be_visible()
+        sign_out.focus()
+        page.keyboard.press("Tab")
+        expect(brand).to_be_focused()
+        page.keyboard.press("Shift+Tab")
+        expect(sign_out).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(toggle).to_be_focused()
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
 
 if __name__ == "__main__":
     def interrupted(_signal, _frame):

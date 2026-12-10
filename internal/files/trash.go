@@ -32,6 +32,8 @@ type TrashItem struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 	Restorable bool      `json:"restorable"`
 	Purging    bool      `json:"purging"`
+	SizeExact  string    `json:"size_exact,omitempty"`
+	MIME       string    `json:"mime,omitempty"`
 }
 
 // Trash returns one page of deleted objects with their retention status.
@@ -147,20 +149,20 @@ func (s *Service) Restore(ctx context.Context, owner, id uuid.UUID, kind string,
 const trashSQL = `
 WITH page AS MATERIALIZED (
     SELECT * FROM (
-        (SELECT id,folder_id AS parent_id,name,deleted_at,trash_root_id,trash_path,purge_started,'file'::text AS kind FROM files
+        (SELECT id,folder_id AS parent_id,name,deleted_at,trash_root_id,trash_path,purge_started,'file'::text AS kind,size,mime FROM files
          WHERE owner_id=$1 AND deleted_at IS NOT NULL
            AND (deleted_at,id)<=(COALESCE($2::timestamptz,'infinity'),$3)
            AND (deleted_at,id,'file'::text)<(COALESCE($2::timestamptz,'infinity'),$3,$4)
          ORDER BY deleted_at DESC,id DESC LIMIT $5)
         UNION ALL
-        (SELECT id,parent_id,name,deleted_at,trash_root_id,trash_path,purge_started,'folder'::text FROM folders
+        (SELECT id,parent_id,name,deleted_at,trash_root_id,trash_path,purge_started,'folder'::text,NULL::bigint,''::text FROM folders
          WHERE owner_id=$1 AND deleted_at IS NOT NULL
            AND (deleted_at,id)<=(COALESCE($2::timestamptz,'infinity'),$3)
            AND (deleted_at,id,'folder'::text)<(COALESCE($2::timestamptz,'infinity'),$3,$4)
          ORDER BY deleted_at DESC,id DESC LIMIT $5)
     ) results ORDER BY deleted_at DESC,id DESC,kind DESC LIMIT $5
 )
-SELECT p.id,p.kind,p.name, anc.path,p.deleted_at,
+SELECT p.id,p.kind,p.name, anc.path,p.deleted_at,COALESCE(p.size::text,''),p.mime,
        NOT p.purge_started AND (p.trash_root_id IS NULL OR (root.id IS NOT NULL AND NOT root.purge_started)),
        p.purge_started OR COALESCE(root.purge_started,false)
 FROM page p
@@ -190,7 +192,8 @@ func (r *PostgresRepository) ListTrash(ctx context.Context, owner uuid.UUID, aft
 	items := make([]TrashItem, 0, limit)
 	for rows.Next() {
 		var item TrashItem
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.DeletedAt, &item.Restorable, &item.Purging); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.DeletedAt,
+			&item.SizeExact, &item.MIME, &item.Restorable, &item.Purging); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
