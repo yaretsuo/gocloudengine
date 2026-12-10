@@ -134,6 +134,8 @@ function closeSidebar() { setSidebarOpen(false); }
 const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"]);
 const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"]);
+const settingsRoute = "/settings/2fa";
+const settingsSections = new Set(["#general", "#two-factor", "#password-settings"]);
 let redirectingToLogin = false;
 
 function parseFileRoute(path) {
@@ -146,7 +148,8 @@ function parseFileRoute(path) {
 }
 
 function loginReturnPath(path) {
-	if (path === "/settings/2fa" || adminRoutes.has(path)) { return path; }
+	if (path === settingsRoute || adminRoutes.has(path)) { return path; }
+	if (path?.startsWith(settingsRoute) && settingsSections.has(path.slice(settingsRoute.length))) { return path; }
 	return parseFileRoute(path)?.path ?? "/files";
 }
 
@@ -159,7 +162,8 @@ function redirectToLogin(preserve = true) {
 	if (app) { app.hidden = true; }
 	const admin = document.querySelector(".admin-shell");
 	if (admin) { admin.hidden = true; }
-	const target = preserve ? loginReturnPath(location.pathname) : "/files";
+	const section = location.pathname === settingsRoute && settingsSections.has(location.hash) ? location.hash : "";
+	const target = preserve ? loginReturnPath(location.pathname + section) : "/files";
 	location.replace(target === "/files" ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
 }
 
@@ -260,6 +264,13 @@ function showStatus(msg, isError) {
 
 /* ---------------- login ---------------- */
 
+const invalidCredentialsMessage = "invalid email or password";
+
+function showFormError(element, message) {
+	element.querySelector("span").textContent = message;
+	element.hidden = false;
+}
+
 function setLoginButtonLabel(label) {
 	const button = document.getElementById("login-submit");
 	const text = button ? button.querySelector("span") : null;
@@ -315,8 +326,7 @@ async function handleLogin(e) {
 			? await session.completePasswordChange({ email, temporary_password: password, new_password: newPassword.value, totp_code: totp })
 			: await session.login({ email, password, totp_code: totp });
 	} catch {
-		errorEl.textContent = "Sign in could not complete. Please try again.";
-		errorEl.hidden = false;
+		showFormError(errorEl, "Sign in could not complete. Please try again.");
 		return;
 	} finally {
 		submit.disabled = back.disabled = false;
@@ -344,77 +354,230 @@ async function handleLogin(e) {
 			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
-		errorEl.textContent = "That code is not valid. Try the next one.";
+		showFormError(errorEl, "That code is not valid. Try the next one.");
 		totpField.focus();
 		totpField.select();
 	} else {
-		errorEl.textContent = errorMessage(res.data) || "Sign in failed";
+		const message = errorMessage(res.data);
+		showFormError(errorEl, code === "unauthorized" && message === invalidCredentialsMessage
+			? "Incorrect email or password." : message);
 	}
-	errorEl.hidden = false;
 }
 
 /* ---------------- 2FA setup ---------------- */
 
+function bindSettingsNavigation() {
+	const nav = document.getElementById("settings-nav");
+	const categories = [...nav.querySelectorAll("a")].map((link) => ({
+		link,
+		panel: document.getElementById(link.hash.slice(1)),
+	}));
+	const showCategory = (focus = false) => {
+		const hash = settingsSections.has(location.hash) ? location.hash : "#two-factor";
+		for (const { link, panel } of categories) {
+			const active = link.hash === hash;
+			panel.hidden = !active;
+			if (active) {
+				link.setAttribute("aria-current", "page");
+				if (focus) { panel.querySelector("h2").focus({ preventScroll: true }); }
+			} else {
+				link.removeAttribute("aria-current");
+			}
+		}
+	};
+	nav.addEventListener("click", (event) => {
+		const link = event.target.closest("a");
+		if (!link || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) { return; }
+		event.preventDefault();
+		if (location.hash !== link.hash) { history.pushState(null, "", link.hash); }
+		showCategory(true);
+	});
+	window.addEventListener("hashchange", () => showCategory(true));
+	showCategory();
+}
+
 async function loadSetupProfile() {
-	const res = await api("/api/v1/me");
-	if (!res.ok || !res.data) { return; }
-	const account = document.getElementById("setup-account");
-	if (account) { account.textContent = res.data.email || ""; }
+	const res = await api("/api/v1/me").catch(() => null);
+	const profile = res?.ok ? res.data : null;
+	const state = document.getElementById("setup-state");
+	if (profile) {
+		document.getElementById("setup-account").textContent = profile.email || "—";
+		const role = profile.role === "admin" ? "Administrator" : profile.role === "user" ? "User" : "—";
+		document.getElementById("settings-role").textContent = role;
+		const { usage, limit } = profileStorage(profile);
+		for (const [id, value] of [["settings-used", usage], ["settings-quota", limit]]) {
+			const field = document.getElementById(id);
+			field.textContent = value.text;
+			if (value.exact) { field.title = value.exact; }
+		}
+	}
+	const enabled = profile?.totp_enabled;
+	if (typeof enabled !== "boolean") {
+		state.textContent = "Status unavailable. Reload to try again.";
+		return;
+	}
+
+	const code = document.getElementById("current-totp");
+	code.closest("label").hidden = code.disabled = !enabled;
+	code.required = enabled;
+	document.getElementById("disable-otp").hidden = !enabled;
+	document.getElementById("setup-enroll").textContent = enabled ? "Replace authenticator" : "Enable 2FA";
+	state.textContent = enabled ? "Enabled" : "Disabled";
+	document.getElementById("setup-actions").hidden = false;
+}
+
+function setupErrorMessage(res, fallback) {
+	if (!res?.data) { return fallback; }
+	const message = errorMessage(res.data);
+	const code = res.data.error?.code;
+	if (code === "unauthorized" && message === invalidCredentialsMessage) { return "Incorrect password."; }
+	if (code === "invalid_otp") {
+		return message === "invalid or already used otp code"
+			? "That authenticator code is invalid or has already been used."
+			: "Incorrect authenticator code.";
+	}
+	return message;
+}
+
+let setupTrigger;
+let setupBusy = false;
+
+function openSetupDialog(e) {
+	setupTrigger = e.currentTarget;
+	const label = setupTrigger.textContent;
+	document.getElementById("setup-dialog-title").textContent = label;
+	document.querySelector('#setup-form [type="submit"]').textContent = label;
+	showDialog(document.getElementById("setup-dialog"));
+	document.getElementById("password").focus();
+}
+
+function closeSetupDialog(restoreFocus = true) {
+	const dialog = document.getElementById("setup-dialog");
+	if (setupBusy || !dialog.open) { return; }
+	hideDialog(dialog, restoreFocus ? setupTrigger : null);
+	setupTrigger = null;
+	const form = document.getElementById("setup-form");
+	form.reset();
+	form.hidden = false;
+	document.getElementById("setup-confirm").reset();
+	document.getElementById("setup-step").hidden = true;
+	document.getElementById("setup-manual").open = false;
+	document.getElementById("setup-error").hidden = true;
+	document.getElementById("setup-confirm-error").hidden = true;
+	document.getElementById("setup-copy-status").textContent = "";
+	document.getElementById("qr-container").replaceChildren();
+	document.getElementById("secret-value").textContent = "";
+	document.getElementById("otpauth-url").textContent = "";
+}
+
+async function submitSetupRequest(form, action, body) {
+	const dialog = form.closest("dialog");
+	const buttons = dialog.querySelectorAll("button");
+	const inputs = form.querySelectorAll("input");
+	const focused = document.activeElement;
+	setupBusy = true;
+	form.setAttribute("aria-busy", "true");
+	for (const button of buttons) { button.disabled = true; }
+	for (const input of inputs) { input.readOnly = true; }
+	try {
+		return await api(`/api/v1/auth/otp/${action}`, { method: "POST", body: JSON.stringify(body) });
+	} catch {
+		return null;
+	} finally {
+		setupBusy = false;
+		form.removeAttribute("aria-busy");
+		for (const button of buttons) { button.disabled = false; }
+		for (const input of inputs) { input.readOnly = false; }
+		if (!dialog.contains(document.activeElement) && form.contains(focused)) { focused.focus(); }
+	}
+}
+
+async function copySetupValue(e) {
+	const detail = document.getElementById(e.currentTarget.dataset.copyTarget);
+	const status = document.getElementById("setup-copy-status");
+	const value = detail.textContent;
+	if (!value) { return; }
+	status.textContent = "";
+	try {
+		await navigator.clipboard.writeText(value);
+		if (detail.textContent === value) { status.textContent = "Copied."; }
+	} catch {
+		if (detail.textContent !== value || !detail.closest("details").open) { return; }
+		const range = document.createRange();
+		range.selectNodeContents(detail);
+		const selection = window.getSelection();
+		selection.removeAllRanges();
+		selection.addRange(range);
+		status.textContent = "Copy the selected text.";
+	}
 }
 
 async function handleSetup(e) {
 	e.preventDefault();
+	const form = e.currentTarget;
+	if (setupBusy || !setupTrigger || form.hidden) { return; }
+	const disable = setupTrigger.id === "disable-otp";
 	const errorEl = document.getElementById("setup-error");
 	errorEl.hidden = true;
-	const password = document.getElementById("password").value;
 
-	const res = await api("/api/v1/auth/otp/setup", {
-		method: "POST",
-		body: JSON.stringify({ password, totp_code: document.getElementById("current-totp").value.trim() }),
+	const res = await submitSetupRequest(form, disable ? "disable" : "setup", {
+		password: document.getElementById("password").value,
+		totp_code: document.getElementById("current-totp").value.trim(),
 	});
-	if (!res.ok) {
-		errorEl.textContent = errorMessage(res.data) || "Two-factor setup failed";
-		errorEl.hidden = false;
+	if (!res?.ok) {
+		const fallback = disable ? "Could not disable two-factor authentication. Please try again."
+			: "Two-factor setup failed. Please try again.";
+		showFormError(errorEl, setupErrorMessage(res, fallback));
+		return;
+	}
+	if (disable) {
+		document.getElementById("setup-actions").hidden = true;
+		closeSetupDialog(false);
+		cancelTransfers(); closePreview(); await session.logout(); redirectToLogin(false);
 		return;
 	}
 	const setup = res.data;
 	if (!setup || !setup.otp_qr_code) {
-		errorEl.textContent = "Two-factor setup returned an invalid response";
-		errorEl.hidden = false;
+		showFormError(errorEl, "Two-factor setup returned an invalid response.");
 		return;
 	}
 	const qr = new Image(256, 256);
 	qr.id = "qr";
 	qr.alt = "TOTP QR code";
-	qr.src = `data:image/png;base64,${setup.otp_qr_code}`;
+	const png = Uint8Array.from(atob(setup.otp_qr_code), (byte) => byte.charCodeAt(0));
+	const qrURL = URL.createObjectURL(new Blob([png], { type: "image/png" }));
+	const releaseQR = () => URL.revokeObjectURL(qrURL);
+	qr.addEventListener("load", releaseQR, { once: true });
+	qr.addEventListener("error", releaseQR, { once: true });
+	qr.src = qrURL;
 	document.getElementById("qr-container").replaceChildren(qr);
 	document.getElementById("secret-value").textContent = setup.otp_secret;
 	document.getElementById("otpauth-url").textContent = setup.otpauth_url;
 
-	document.getElementById("setup-form").hidden = true;
+	form.reset();
+	form.hidden = true;
 	document.getElementById("setup-step").hidden = false;
 	document.getElementById("setup-code").focus();
 }
 
 async function handleSetupConfirm(e) {
 	e.preventDefault();
+	if (setupBusy || !setupTrigger || document.getElementById("setup-step").hidden) { return; }
 	const errorEl = document.getElementById("setup-confirm-error");
 	errorEl.hidden = true;
-	const code = (document.getElementById("setup-code") || {}).value || "";
+	const code = document.getElementById("setup-code").value;
 
-	const res = await api("/api/v1/auth/otp/confirm", {
-		method: "POST",
-		body: JSON.stringify({ code }),
-	});
-	if (res.ok) {
+	const res = await submitSetupRequest(e.currentTarget, "confirm", { code });
+	if (res?.ok) {
+		document.getElementById("setup-actions").hidden = true;
+		closeSetupDialog(false);
 		cancelTransfers(); closePreview(); await session.logout();
-		document.getElementById("setup-confirm").hidden = true;
+		document.getElementById("setup-state").textContent = "Enabled";
 		const success = document.getElementById("setup-success");
 		success.hidden = false;
 		success.focus();
 	} else {
-		errorEl.textContent = errorMessage(res.data) || "Two-factor confirmation failed";
-		errorEl.hidden = false;
+		showFormError(errorEl, setupErrorMessage(res, "Two-factor confirmation failed. Please try again."));
 	}
 }
 
@@ -1174,13 +1337,17 @@ async function loadProfile() {
 	return profile;
 }
 
-function renderStorageUsage(profile) {
-	const { byteCount, formatBytes, rounded } = StorageMetrics;
+function profileStorage(profile) {
+	const { byteCount, formatBytes } = StorageMetrics;
 	const unlimited = profile?.quota_unlimited === true;
 	const used = byteCount(profile?.used_bytes_exact ?? profile?.used_bytes);
 	const quota = unlimited ? null : byteCount(profile?.quota_bytes_exact ?? profile?.quota_bytes);
-	const usage = formatBytes(used);
-	const limit = formatBytes(quota, unlimited);
+	return { used, quota, usage: formatBytes(used), limit: formatBytes(quota, unlimited) };
+}
+
+function renderStorageUsage(profile) {
+	const { rounded } = StorageMetrics;
+	const { used, quota, usage, limit } = profileStorage(profile);
 	const detail = document.getElementById("storage-detail");
 	detail.textContent = quota > 0n ? `${usage.text} used of ${limit.text}` : `${usage.text} used`;
 	const quotaLabel = document.getElementById("storage-quota");
@@ -1837,7 +2004,19 @@ function bindIndex() {
 	sidebarToggle.addEventListener("click", () => { closeItemMenu(); setSidebarOpen(true); });
 	sidebarClose.addEventListener("click", closeSidebar);
 	sidebarBackdrop.addEventListener("click", closeSidebar);
+	const accountLink = sidebar.querySelector(".account-link");
+	const accountRow = accountLink.closest(".sidebar-account");
+	const profileDetails = document.getElementById("profile-details");
+	const resetEmailDisclosure = () => accountRow.classList.remove("email-dismissed");
+	accountLink.addEventListener("focus", resetEmailDisclosure);
+	accountLink.addEventListener("pointerenter", resetEmailDisclosure);
 	sidebar.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && event.target === accountLink && !profileDetails.hidden &&
+			getComputedStyle(profileDetails).visibility === "visible") {
+			event.preventDefault();
+			accountRow.classList.add("email-dismissed");
+			return;
+		}
 		if (!sidebar.classList.contains("is-open")) { return; }
 		if (event.key === "Escape") { event.preventDefault(); closeSidebar(); }
 		else { containTab(event); }
@@ -1852,20 +2031,9 @@ function bindIndex() {
 
 /* ---------------- bootstrap ---------------- */
 
-async function handleDisableOTP() {
-	const errorEl = document.getElementById("setup-error");
-	const res = await api("/api/v1/auth/otp/disable", { method: "POST", body: JSON.stringify({
-		password: document.getElementById("password").value,
-		totp_code: document.getElementById("current-totp").value.trim(),
-	}) });
-	if (res.ok) { cancelTransfers(); closePreview(); await session.logout(); redirectToLogin(false); return; }
-	errorEl.textContent = errorMessage(res.data); errorEl.hidden = false;
-}
-
 document.addEventListener("DOMContentLoaded", async () => {
 	await session.load();
 	observedEpoch = session.read()?.epoch;
-	document.getElementById("disable-otp")?.addEventListener("click", handleDisableOTP);
 
 	const app = document.getElementById("app");
 	if (app) {
@@ -1901,13 +2069,23 @@ document.addEventListener("DOMContentLoaded", async () => {
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
 		if (!getToken()) { redirectToLogin(); return; }
+		bindSettingsNavigation();
 		const target = new URLSearchParams(location.search).get("return");
 		if (adminRoutes.has(target)) {
 			document.getElementById("setup-sign-in").href = "/login?" + new URLSearchParams({ return: target });
 		}
 		setupForm.addEventListener("submit", handleSetup);
-		const confirmForm = document.getElementById("setup-confirm");
-		if (confirmForm) { confirmForm.addEventListener("submit", handleSetupConfirm); }
+		document.getElementById("setup-enroll").addEventListener("click", openSetupDialog);
+		document.getElementById("disable-otp").addEventListener("click", openSetupDialog);
+		document.getElementById("setup-confirm").addEventListener("submit", handleSetupConfirm);
+		const dialog = document.getElementById("setup-dialog");
+		bindDialog(dialog, closeSetupDialog);
+		for (const button of dialog.querySelectorAll("[data-setup-cancel]")) {
+			button.addEventListener("click", () => closeSetupDialog());
+		}
+		for (const button of dialog.querySelectorAll("[data-copy-target]")) {
+			button.addEventListener("click", copySetupValue);
+		}
 		await loadSetupProfile();
 		return;
 	}

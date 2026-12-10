@@ -8,22 +8,27 @@
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="signin-page">
-	<button id="theme-toggle" type="button" class="icon-btn signin-theme" aria-label="Dark theme" title="Switch to dark theme">
-		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
-	</button>
+<body class="entry-page access-page">
+	<header class="entry-header">
+		<span class="brand">
+			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
+			<span>GoCloudEngine</span>
+		</span>
+		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+		</button>
+	</header>
 
-	<main class="signin-main">
-		<section class="signin-form" aria-labelledby="login-title">
-			<p class="signin-brand">GoCloudEngine</p>
-			<div class="signin-heading">
+	<main class="access-main">
+		<section class="access-card glass-panel" aria-labelledby="login-title">
+			<div class="access-heading">
 				<h1 id="login-title" class="page-title">Sign in</h1>
 				<p id="password-change-instructions" class="muted" hidden>Replace your temporary password to finish signing in.</p>
 				<p id="login-instructions" class="muted" hidden>Enter the 6-digit code from your authenticator app.</p>
 			</div>
 
-			<form id="login-form" method="post" action="/login">
+			<form class="access-form" id="login-form" method="post" action="/login">
 				<div id="login-credentials">
 					<label class="field">
 						<span class="field-label">Email</span>
@@ -39,8 +44,8 @@
 				<div id="password-change-group" hidden>
 					<label class="field">
 						<span class="field-label">New password</span>
-						<input class="input" type="password" id="new-password" autocomplete="new-password" minlength="8">
-						<span class="field-hint">Use at least eight characters and choose a different password.</span>
+						<input class="input" type="password" id="new-password" autocomplete="new-password" minlength="8" aria-describedby="new-password-hint">
+						<span id="new-password-hint" class="field-hint">Use at least eight characters and choose a different password.</span>
 					</label>
 				</div>
 
@@ -51,13 +56,15 @@
 					</label>
 				</div>
 
-				<p id="login-error" class="alert alert-error" role="alert" hidden></p>
+				<p id="login-error" class="form-error" role="alert" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg><span></span></p>
 
-				<button id="login-submit" class="btn btn-primary btn-block" type="submit"><span>Sign in</span></button>
-				<button id="login-back" class="btn btn-ghost btn-block" type="button" hidden>Back to sign in</button>
+				<div class="modal-actions">
+					<button id="login-back" class="btn btn-secondary" type="button" hidden>Back to sign in</button>
+					<button id="login-submit" class="btn btn-primary" type="submit"><span>Sign in</span></button>
+				</div>
 			</form>
 
-			<p id="login-help" class="signin-help muted">Need an account? Contact your administrator.</p>
+			<p id="login-help" class="access-help muted">Need an account? Contact your administrator.</p>
 		</section>
 	</main>
 

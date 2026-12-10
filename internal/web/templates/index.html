@@ -60,13 +60,15 @@
 						</div>
 					</section>
 					<div class="sidebar-account">
-						<span id="profile-initial" class="profile-avatar rounded-full" aria-hidden="true">U</span>
-						<div class="account-detail">
-							<a href="/settings/2fa" class="account-link">Account settings</a>
-							<details id="profile-details" hidden>
-								<summary id="profile-email" class="account-name"></summary>
-								<span id="profile-email-full" class="account-email-full"></span>
-							</details>
+						<a href="/settings/2fa#general" class="account-link" aria-label="Account settings" aria-describedby="profile-email-full">
+							<span id="profile-initial" class="profile-avatar rounded-full" aria-hidden="true">U</span>
+							<span class="account-detail">
+								<span class="account-label">Account</span>
+								<span id="profile-email" class="account-name"></span>
+							</span>
+						</a>
+						<div id="profile-details" hidden>
+							<span id="profile-email-full" class="account-email-full surface-panel" role="tooltip"></span>
 						</div>
 						<button id="sign-out" class="icon-btn" type="button" aria-label="Sign out" title="Sign out">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#log-out"></use></svg>
@@ -81,11 +83,6 @@
 						<button id="sidebar-toggle" type="button" class="icon-btn" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
 						</button>
-
-						<span class="workspace-name">
-							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-closed"></use></svg>
-							Workspace
-						</span>
 
 						<form id="search-form" class="catalog-search input-icon-wrap" role="search">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#search"></use></svg>

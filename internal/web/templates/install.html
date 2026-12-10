@@ -8,18 +8,24 @@
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="signin-page">
-	<button id="theme-toggle" type="button" class="icon-btn signin-theme" aria-label="Dark theme" title="Switch to dark theme">
-		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
-	</button>
-	<main class="signin-main">
-		<section class="signin-form" aria-labelledby="install-title">
-			<p class="signin-brand">GoCloudEngine</p>
-			<div class="signin-heading">
+<body class="entry-page access-page">
+	<header class="entry-header">
+		<span class="brand">
+			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
+			<span>GoCloudEngine</span>
+		</span>
+		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+		</button>
+	</header>
+
+	<main class="access-main">
+		<section class="access-card glass-panel" aria-labelledby="install-title">
+			<div class="access-heading">
 				<h1 id="install-title" class="page-title">Set up your cloud</h1>
 			</div>
-			<form method="post" action="/setup">
+			<form class="access-form" method="post" action="/setup">
 				<label class="field">
 					<span class="field-label">Setup token</span>
 					<input class="input" type="password" name="token" autocomplete="off" minlength="64" maxlength="64" required aria-describedby="token-hint">
@@ -38,8 +44,10 @@
 					<input class="input" type="number" name="quota_gib" min="1" max="8589934591" step="1" aria-describedby="quota-hint">
 					<span id="quota-hint" class="field-hint">Leave blank for unlimited storage.</span>
 				</label>
-				{{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
-				<button class="btn btn-primary btn-block" type="submit">Create account</button>
+				{{if .Error}}<p class="form-error" role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg><span>{{.Error}}</span></p>{{end}}
+				<div class="modal-actions">
+					<button class="btn btn-primary" type="submit">Create account</button>
+				</div>
 			</form>
 		</section>
 	</main>

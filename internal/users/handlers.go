@@ -23,6 +23,7 @@ type meResponse struct {
 	ID              uuid.UUID `json:"id"`
 	Email           string    `json:"email"`
 	Role            string    `json:"role"`
+	TOTPEnabled     bool      `json:"totp_enabled"`
 	QuotaBytes      int64     `json:"quota_bytes"`
 	QuotaBytesExact string    `json:"quota_bytes_exact"`
 	QuotaUnlimited  bool      `json:"quota_unlimited"`
@@ -33,6 +34,7 @@ type meResponse struct {
 }
 
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	userID, ok := httpx.UserID(r.Context())
 	if !ok {
 		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
@@ -50,6 +52,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		ID:              p.ID,
 		Email:           p.Email,
 		Role:            httpx.UserRole(r.Context()),
+		TOTPEnabled:     p.TOTPEnabled,
 		QuotaBytes:      quota,
 		QuotaBytesExact: strconv.FormatInt(quota, 10),
 		QuotaUnlimited:  p.QuotaBytes == resource.UnlimitedQuota,
