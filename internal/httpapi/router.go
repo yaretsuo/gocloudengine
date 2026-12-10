@@ -65,6 +65,14 @@ func NewRouter(d Deps) http.Handler {
 		httpx.Recoverer,
 		httpx.SecurityHeaders,
 	)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/admin/runtime-sample" {
+				w.Header().Set("Cache-Control", "no-store")
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	if d.Metrics != nil {
 		r.Use(d.Metrics.Middleware)
 	}

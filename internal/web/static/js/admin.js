@@ -28,9 +28,16 @@
 	const toolbar = get("admin-actions");
 	const access = get("admin-access");
 	const accountLabel = get("admin-account");
+	const fullAccount = get("admin-account-full");
 	const pageStatus = get("admin-status");
-	const query = new URLSearchParams(location.search);
-	let me, pageLifetime, refreshPage, leaving = false;
+	const drawer = get("admin-drawer");
+	const drawerToggle = get("admin-menu-toggle");
+	const drawerClose = get("admin-drawer-close");
+	const compact = matchMedia("(max-width: 767px)");
+	const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+	const pendingReads = new Set();
+	let me, pageLifetime, refreshPage, refreshButton, activeRoute, routeMotion, leaving = false;
+	let openDisclosure;
 
 	function node(tag, className = "", value) {
 		const el = document.createElement(tag);
@@ -52,19 +59,29 @@
 		return el;
 	}
 
-	const unknown = value => value ?? "Unknown";
-	const count = value => typeof value === "string" && /^\d+$/.test(value) ?
-		BigInt(value).toLocaleString("en-US") : unknown(value?.toLocaleString("en-US"));
-	const bytes = value => typeof value === "string" && /^\d+$/.test(value) ? count(value) + " B" : "Unknown";
-	const quota = value => value === null ? "Unlimited" : bytes(value);
-	const seconds = value => value == null ? "Unknown" : value.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " s";
+	function withIcon(el, name) {
+		el.insertAdjacentHTML("afterbegin", iconMarkup(name));
+		return el;
+	}
 
-	function duration(value) {
-		if (value == null) { return "Unknown"; }
-		const days = Math.floor(value / 86400);
-		const hours = Math.floor(value % 86400 / 3600);
-		const minutes = Math.floor(value % 3600 / 60);
-		return days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m` : seconds(value);
+	const unknown = value => value ?? "Unknown";
+	const { bytes, count, counter, cpuTime, duration, sampleInterval, uint, uptime, vcpu } = AdminMetrics;
+
+	function exactValue(text, exact) {
+		if (!exact) { return text; }
+		const details = node("details", "admin-exact");
+		details.append(node("summary", "", text), node("span", "muted", exact));
+		return details;
+	}
+
+	function byteMetric(value, unlimited) {
+		const { text, exact } = bytes(value, unlimited);
+		return exactValue(text, exact);
+	}
+
+	function quotaLabel(value) {
+		const { text, exact } = bytes(value, true);
+		return exact ? text + " (" + exact + ")" : text;
 	}
 
 	const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -81,12 +98,21 @@
 	function clearPage() {
 		pageLifetime?.abort();
 		pageLifetime = null;
+		activeRoute = null;
+		routeMotion?.cancel();
 		refreshPage = null;
+		refreshButton = null;
 		me = null;
+		closeDrawer(false);
+		closeDisclosure();
 		content.replaceChildren();
 		toolbar.replaceChildren();
 		nav.replaceChildren();
-		for (const el of [content, toolbar, nav, accountLabel, pageStatus, get("admin-description")]) {
+		accountLabel.textContent = fullAccount.textContent = "";
+		accountLabel.parentElement.open = false;
+		document.querySelector(".admin-avatar").textContent = "";
+		pageStatus.replaceChildren();
+		for (const el of [content, toolbar, nav, accountLabel, accountLabel.closest(".admin-profile"), drawerToggle, pageStatus, get("admin-description")]) {
 			el.hidden = true;
 		}
 		closeEditor(true);
@@ -128,7 +154,16 @@
 
 	function field(label, input, className = "") {
 		const wrapper = node("label", "field " + className);
-		wrapper.append(node("span", "field-label", label), input);
+		wrapper.append(node("span", "field-label", label));
+		if (input.type === "search" && input.name === "q") {
+			const search = withIcon(node("span", "input-icon-wrap"), "search");
+			search.firstElementChild.classList.add("input-icon");
+			input.classList.add("with-icon");
+			search.append(input);
+			wrapper.append(search);
+		} else {
+			wrapper.append(input);
+		}
 		return wrapper;
 	}
 
@@ -145,10 +180,53 @@
 		return el;
 	}
 
-	function filters(...fields) {
+	function disclosure(className, trigger, panel) {
+		const details = node("details", "admin-disclosure " + className);
+		details.append(trigger, panel);
+		details.open = !compact.matches;
+		trigger.addEventListener("click", event => {
+			if (details.open) {
+				openDisclosure = null;
+				return;
+			}
+			event.preventDefault();
+			closeDisclosure();
+			details.open = true;
+			openDisclosure = details;
+			if (details.classList.contains("admin-row-menu")) {
+				details.classList.remove("opens-up");
+				const box = panel.getBoundingClientRect();
+				details.classList.toggle("opens-up", box.bottom > window.innerHeight && trigger.getBoundingClientRect().top > box.height);
+			}
+		});
+		return details;
+	}
+
+	function closeDisclosure(restoreFocus = false) {
+		if (!openDisclosure) { return; }
+		const trigger = openDisclosure.firstElementChild;
+		openDisclosure.open = false;
+		openDisclosure = null;
+		if (restoreFocus) { trigger.focus(); }
+	}
+
+	function filters(first, ...fields) {
 		const form = node("form", "admin-filters");
 		form.addEventListener("submit", event => event.preventDefault());
-		form.append(...fields);
+		const trigger = node("summary", "btn btn-secondary", "Filters");
+		const countLabel = node("span");
+		countLabel.hidden = true;
+		trigger.append(countLabel);
+		const panel = node("div", "admin-filter-fields");
+		panel.append(...fields);
+		form.append(first, disclosure("admin-facets", trigger, panel));
+		function showCount() {
+			const applied = [...panel.querySelectorAll("input, select")].filter(control => control.value).length;
+			countLabel.textContent = `(${applied})`;
+			countLabel.hidden = !applied;
+		}
+		form.addEventListener("input", showCount);
+		showCount();
 		return form;
 	}
 
@@ -160,52 +238,79 @@
 		);
 	}
 
-	function dataTable(label, columns, rows, empty) {
-		const panel = node("section", "admin-panel");
-		panel.append(node("h2", "modal-title admin-section-title", label));
-		if (!rows.length) {
-			panel.append(node("p", "muted admin-empty", empty));
-			return panel;
-		}
+	function dataTable(label, columns, rows, empty, accounts = false) {
+		if (!rows.length) { return node("p", "muted admin-empty", empty); }
 		const scroll = node("div", "admin-table-scroll");
 		scroll.tabIndex = 0;
 		scroll.setAttribute("role", "region");
 		scroll.setAttribute("aria-label", label);
-		const grid = node("table", "admin-table");
-		const header = grid.createTHead().insertRow();
+		const grid = node("table", accounts ? "admin-table admin-accounts" : "admin-table");
+		grid.setAttribute("role", "table");
+		const head = grid.createTHead();
+		head.setAttribute("role", "rowgroup");
+		const header = head.insertRow();
+		header.setAttribute("role", "row");
 		for (const name of columns) {
 			const cell = node("th", "", name);
 			cell.scope = "col";
+			cell.setAttribute("role", "columnheader");
 			header.append(cell);
 		}
 		const body = grid.createTBody();
+		body.setAttribute("role", "rowgroup");
 		for (const values of rows) {
 			const row = body.insertRow();
-			for (const value of values) {
+			row.setAttribute("role", "row");
+			for (const [index, value] of values.entries()) {
 				const cell = row.insertCell();
-				cell.append(value);
+				cell.setAttribute("role", "cell");
+				if (!accounts || columns[index] === "Quota") {
+					const name = node("span", "admin-cell-label", columns[index]);
+					name.setAttribute("aria-hidden", "true");
+					cell.append(name);
+				}
+				cell.append(value instanceof Node ? value : node("span", "", value));
 			}
 		}
 		scroll.append(grid);
-		panel.append(scroll);
-		return panel;
+		return scroll;
 	}
 
-	function metrics(label, values) {
-		const section = node("section");
-		section.append(node("h2", "modal-title admin-section-title", label));
-		const list = node("dl", "admin-grid");
-		for (const [name, value] of values) {
-			const card = node("div", "admin-metric");
-			card.append(node("dt", "", name), node("dd", "", unknown(value)));
-			list.append(card);
+	function facts(values, className = "admin-facts") {
+		const list = node("dl", className);
+		for (const [name, value, detail] of values) {
+			const item = node("div");
+			const term = node("dd");
+			term.append(unknown(value));
+			const label = node("dt");
+			label.append(name);
+			item.append(label, term);
+			if (detail) { item.append(detail); }
+			list.append(item);
 		}
-		section.append(list);
+		return list;
+	}
+
+	function summaryGroup(label, values, { icon, lead } = {}) {
+		const section = node("section", "admin-summary-group");
+		const title = node("h2", "admin-section-title", label);
+		section.append(icon ? withIcon(title, icon) : title);
+		if (lead) { section.append(lead); }
+		section.append(facts(values));
 		return section;
+	}
+
+	function metricLead(label, value, ...detail) {
+		const lead = node("div", "admin-metric-lead");
+		const caption = node("div");
+		caption.append(node("span", "admin-metric-label", label), node("strong", "", unknown(value)));
+		lead.append(caption, ...detail);
+		return lead;
 	}
 
 	function loader(path, render, lifetime, status, busy) {
 		let request;
+		const refresh = refreshButton;
 		function cancel() { request?.abort(); }
 		lifetime.addEventListener("abort", cancel, { once: true });
 		return {
@@ -213,6 +318,13 @@
 			async load(params = new URLSearchParams(), cursorTrail) {
 				cancel();
 				const signal = (request = new AbortController()).signal;
+				pendingReads.add(signal);
+				refresh.setAttribute("aria-busy", "true");
+				function settled() {
+					pendingReads.delete(signal);
+					if (!pendingReads.size) { refreshButton?.removeAttribute("aria-busy"); }
+				}
+				signal.addEventListener("abort", settled, { once: true });
 				busy(true);
 				alertAt(status, "Loading…");
 				try {
@@ -224,36 +336,51 @@
 						alertAt(status, error.message, "error");
 					}
 				} finally {
+					signal.removeEventListener("abort", settled);
+					settled();
 					if (!signal.aborted) { busy(false); }
 				}
 			},
 		};
 	}
 
-	function pager(container, path, form, render, lifetime, prepare = () => true) {
-		const status = node("p");
+	function pager(container, label, path, form, render, lifetime, prepare = () => true) {
+		const panel = node("section", "admin-panel");
+		const status = node("p", "muted");
 		status.setAttribute("role", "status");
+		status.hidden = true;
 		const results = node("div", "admin-results");
 		const controls = node("div", "admin-page-control");
 		let cursors = [null], nextCursor, timer;
 		const index = node("span", "muted");
-		const prev = button("Previous", () => reload(cursors.slice(0, -1)));
-		const next = button("Next", () => reload([...cursors, nextCursor]));
+		index.tabIndex = -1;
+		const prev = button("Previous", () => turn(cursors.slice(0, -1)));
+		const next = button("Next", () => turn([...cursors, nextCursor]));
 		controls.append(prev, index, next);
 		controls.hidden = true;
-		container.append(status, results, controls);
+		const heading = node("h2", "admin-section-title", label);
+		heading.tabIndex = -1;
+		panel.append(heading, status, results, controls);
+		container.append(panel);
 
 		const client = loader(path, (data, cursorTrail) => {
-			render(data, results);
+			if (results.contains(openDisclosure)) { closeDisclosure(); }
+			render(data, results, cursorTrail);
 			cursors = cursorTrail;
 			nextCursor = data.next_cursor;
 			index.textContent = `Page ${cursors.length}`;
 			controls.hidden = cursors.length === 1 && !nextCursor;
+			if (controls.hidden && document.activeElement === index) { heading.focus({ preventScroll: true }); }
 		}, lifetime, status, pending => {
 			results.setAttribute("aria-busy", String(pending));
 			prev.disabled = pending || cursors.length <= 1;
 			next.disabled = pending || !nextCursor;
 		});
+
+		function turn(cursorTrail) {
+			index.focus({ preventScroll: true });
+			reload(cursorTrail);
+		}
 
 		function reload(cursorTrail = cursors) {
 			clearTimeout(timer);
@@ -264,6 +391,7 @@
 			}
 			if (!prepare(params)) {
 				alertAt(status, "Enter valid IDs and a time range with the end after the start.", "error");
+				results.setAttribute("aria-busy", "false");
 				return;
 			}
 			const cursor = cursorTrail.at(-1);
@@ -277,14 +405,15 @@
 			cursors = [null];
 			nextCursor = null;
 			controls.hidden = true;
+			if (results.contains(openDisclosure)) { closeDisclosure(); }
 			results.replaceChildren();
-			results.setAttribute("aria-busy", "false");
-			alertAt(status, "");
+			results.setAttribute("aria-busy", "true");
+			alertAt(status, "Loading…");
 			if (delay) { timer = setTimeout(reload, delay); }
 			else { reload(); }
 		}
 
-		form.addEventListener("input", event => reset(event.target.matches('input:not([type="datetime-local"])') ? 280 : 0));
+		form.addEventListener("input", event => reset(event.target.type === "search" ? 280 : 0));
 		lifetime.addEventListener("abort", () => clearTimeout(timer), { once: true });
 		reset();
 		return reset;
@@ -301,55 +430,199 @@
 		return () => client.load();
 	}
 
-	const accountMetrics = a => [
-		["Total accounts", count(a?.total)], ["Administrators", count(a?.admins)],
-		["Active administrators", count(a?.active_admins)], ["Blocked accounts", count(a?.blocked)],
-	];
-
 	function overviewPage(lifetime) {
-		return summary("/overview", ({ version, uptime_seconds, postgresql_ready, accounts, runtime, app_cgroup: cg, db_pool: db }) => [
-			metrics("Instance", [
-				["Version", version], ["Uptime", duration(uptime_seconds)],
-				["PostgreSQL", postgresql_ready == null ? "Unknown" : postgresql_ready ? "Ready" : "Unavailable"],
-			]),
-			metrics("Accounts", accountMetrics(accounts)),
-			metrics("Application resources", [
-				["Memory current", bytes(cg?.memory_current_bytes)], ["Memory limit", bytes(cg?.memory_max_bytes)],
-				["CPU usage", cg?.cpu_usage_microseconds == null ? "Unknown" : count(cg.cpu_usage_microseconds) + " µs"],
-				["CPU quota", cg?.cpu_quota_cores == null ? "Unknown" : cg.cpu_quota_cores + " cores"],
-				["Go heap objects", bytes(runtime?.heap_objects_bytes)], ["Go mapped memory", bytes(runtime?.go_mapped_bytes)],
+		let live, paint;
+		const epoch = session.read()?.epoch;
+		const visible = () => Boolean(epoch) && !lifetime.aborted && !document.hidden && session.read()?.epoch === epoch;
+		const runtimePoll = AdminRuntime.poll({
+			read: signal => read("/runtime-sample", signal),
+			publish: state => {
+				live = state;
+				paint?.();
+			},
+			active: visible,
+		});
+		lifetime.addEventListener("abort", runtimePoll.pause, { once: true });
+		document.addEventListener("visibilitychange", () => {
+			if (visible()) { runtimePoll.resume(); }
+			else { runtimePoll.pause(); }
+		}, { signal: lifetime });
+		window.addEventListener("storage", event => {
+			if ((event.key === "gce.session.epoch" || event.key === null) && session.read()?.epoch !== epoch) {
+				signIn();
+			}
+		}, { signal: lifetime });
+
+		const refresh = summary("/overview", ({ version, uptime_seconds, postgresql_ready, accounts, runtime, app_cgroup: cg, db_pool: db }) => {
+			const strip = node("div", "admin-summary glass-panel");
+			const memoryLimit = node("span", "admin-memory-limit muted");
+			const gauge = node("progress", "admin-memory-progress");
+			gauge.max = 10000;
+			gauge.setAttribute("aria-label", "Application cgroup memory usage");
+			const memoryLead = metricLead("Application memory", "", memoryLimit, gauge);
+			memoryLead.classList.add("admin-memory-lead");
+			memoryLead.querySelector(".admin-metric-label").append(" ", node("small", "admin-memory-source", "cgroup"));
+			const memoryCurrent = memoryLead.querySelector("strong");
+			const utilization = node("span", "admin-cpu-value");
+			const cpuMeta = node("dd", "admin-cpu-meta muted");
+			const cpuBasis = node("span");
+			const sampleDetails = node("details", "admin-cpu-sample");
+			const sampleLabel = node("summary");
+			const sampleExact = node("span");
+			sampleDetails.append(sampleLabel, sampleExact);
+			cpuMeta.append(cpuBasis, sampleDetails);
+			const cpuQuota = node("span");
+			const cumulative = node("span");
+			const dbState = node("span", postgresql_ready ? "admin-good" : "", postgresql_ready == null ? "Unknown" : postgresql_ready ? "Ready" : "Unavailable");
+			strip.append(
+				summaryGroup("Instance", [
+					["Version", node("code", "", unknown(version))], ["PostgreSQL", dbState],
+				], { icon: "home", lead: metricLead("Uptime", uptime(uptime_seconds), accountState("Online")) }),
+				summaryGroup("Application resources", [
+					["CPU usage", utilization, cpuMeta], ["CPU quota", cpuQuota], ["Cumulative CPU time", cumulative],
+				], { icon: "hard-drive", lead: memoryLead }),
+				summaryGroup("Accounts", [
+					["Administrators", counter(accounts, "admins")], ["Active administrators", counter(accounts, "active_admins")],
+					["Blocked accounts", counter(accounts, "blocked")],
+				], { icon: "user-round", lead: metricLead("Total accounts", counter(accounts, "total")) }),
+			);
+
+			const work = node("div", "admin-work-grid");
+			const context = node("aside", "admin-context");
+			const heap = bytes(runtime?.heap_objects_bytes);
+			const mapped = bytes(runtime?.go_mapped_bytes);
+			const currentExact = node("span");
+			const limitExact = node("span");
+			const memoryDetails = node("details", "admin-exact-memory");
+			memoryDetails.append(node("summary", "muted", "Exact memory values"), facts([
+				["Application cgroup current", currentExact], ["Application cgroup limit", limitExact],
+				["Heap objects", heap.exact ?? heap.text], ["Mapped memory", mapped.exact ?? mapped.text],
+			]));
+			context.append(node("h2", "admin-section-title", "Go runtime"), facts([
+				["Heap objects", heap.text], ["Mapped memory", mapped.text],
 				["Goroutines", count(runtime?.goroutines)], ["Go scheduler threads", count(runtime?.gomaxprocs)],
-			]),
-			metrics("PostgreSQL pool", [
-				["Open connections", count(db?.open_connections)], ["In use", count(db?.in_use)],
-				["Idle", count(db?.idle)], ["Maximum open", count(db?.max_open_connections)],
-				["Waits", count(db?.wait_count)], ["Wait time", seconds(db?.wait_seconds)],
-			]),
-		], lifetime);
+			]), memoryDetails);
+			work.append(poolSection(db), context);
+
+			paint = () => {
+				const data = live?.data;
+				const currentValue = data ? data.memory_current_bytes : cg?.memory_current_bytes;
+				const limitValue = data ? data.memory_max_bytes : cg?.memory_max_bytes;
+				const current = bytes(currentValue), limit = bytes(limitValue);
+				memoryCurrent.textContent = current.text;
+				memoryLimit.textContent = "Limit " + limit.text;
+				currentExact.textContent = current.exact ?? current.text;
+				limitExact.textContent = limit.exact ?? limit.text;
+				const used = uint(currentValue), max = uint(limitValue);
+				const hasMemoryLimit = used !== null && Boolean(max);
+				gauge.classList.toggle("is-unavailable", !hasMemoryLimit);
+				if (hasMemoryLimit) {
+					gauge.value = used >= max ? 10000 : Number(used * 10000n / max);
+					gauge.setAttribute("aria-valuetext", current.text + " of " + limit.text);
+				}
+
+				const basis = live?.cpu.basis;
+				cpuBasis.textContent = basis === "one_cpu" ? "Relative to one logical CPU" :
+					basis === "capacity" ? "Relative to effective CPU capacity" : "";
+				utilization.textContent = live?.cpu.text ?? (visible() ? "Measuring…" : "Unknown");
+				const windowUsec = live?.cpu.elapsed;
+				const sample = windowUsec ? sampleInterval(windowUsec) : null;
+				const hasSample = live?.lastSample !== undefined;
+				sampleLabel.textContent = sample?.text ?? "Last sample";
+				sampleExact.textContent = sample ? "Exact interval " + sample.exact :
+					hasSample ? new Date(live.lastSample).toLocaleTimeString() : "";
+				sampleDetails.classList.toggle("is-unavailable", !sample && !hasSample);
+				cpuQuota.textContent = data ? (data.cpu_quota_unlimited ? "Unlimited" : vcpu(data.cpu_quota)) : vcpu(cg?.cpu_quota_cores);
+				cumulative.textContent = cpuTime(data ? data.cpu_usage_usec : cg?.cpu_usage_microseconds);
+			};
+			paint();
+			return [strip, work];
+		}, lifetime);
+		runtimePoll.resume();
+		return refresh;
+	}
+
+	function accountState(label, blocked = false) {
+		const state = node("span", blocked ? "admin-state is-blocked" : "admin-state");
+		const dot = node("span", "admin-dot");
+		dot.setAttribute("aria-hidden", "true");
+		state.append(dot, label);
+		return state;
+	}
+
+	function sectionHeader(label, detail) {
+		const header = node("header", "admin-section-head");
+		header.append(node("h2", "admin-section-title", label), node("span", "muted", detail));
+		return header;
+	}
+
+	function poolSection(db) {
+		const pool = node("section");
+		const time = new Date().toLocaleTimeString(undefined, { timeStyle: "medium" });
+		const panel = node("div", "admin-panel");
+		const lead = node("div", "admin-pool-lead");
+		const caption = node("div", "admin-pool-caption");
+		const open = node("strong", "", counter(db, "open_connections"));
+		open.append(node("span", "muted", " / " + counter(db, "max_open_connections")));
+		caption.append(node("span", "admin-metric-label", "Open connections"), open);
+		lead.append(caption);
+		if (Number.isInteger(db?.max_open_connections) && db.max_open_connections > 0 && db.max_open_connections <= 24) {
+			const slots = node("div", "admin-pool-slots");
+			slots.setAttribute("aria-hidden", "true");
+			for (let i = 0; i < db.max_open_connections; i++) {
+				slots.append(node("span", i < db.in_use ? "is-busy" : i < db.open_connections ? "is-idle" : ""));
+			}
+			lead.append(slots);
+		}
+		const legend = node("div", "admin-pool-legend");
+		for (const [label, value, style] of [["In use", "in_use", "is-busy"], ["Idle", "idle", "is-idle"]]) {
+			const item = node("span");
+			const swatch = node("i", style);
+			swatch.setAttribute("aria-hidden", "true");
+			item.append(swatch, node("strong", "", counter(db, value)), label);
+			legend.append(item);
+		}
+		lead.append(legend);
+		panel.append(lead, facts([
+			["Maximum open", counter(db, "max_open_connections")], ["Waits", count(db?.wait_count)], ["Wait time", duration(db?.wait_seconds)],
+		], "admin-metric-grid"));
+		pool.append(sectionHeader("PostgreSQL pool", "Refreshed " + time), panel);
+		return pool;
 	}
 
 	function storagePage(lifetime) {
+		const filesystem = node("section", "admin-summary admin-filesystem glass-panel");
+		const reconciler = node("section", "admin-panel admin-reconciler");
+		filesystem.hidden = reconciler.hidden = true;
 		const form = accountFilters();
-		content.append(form);
-		return pager(content, "/storage", form, (data, results) => {
+		content.append(filesystem, form);
+		const refresh = pager(content, "Account usage", "/storage", form, (data, results) => {
+			filesystem.replaceChildren(node("h2", "admin-section-title", "Filesystem"), facts([
+				["Free space", byteMetric(data.available_bytes)], ["Available inodes", count(data.available_inodes)], ["Total capacity", "Unknown"],
+			], "admin-metric-grid"));
+			results.replaceChildren(dataTable("Account usage", ["Email", "Quota", "Used", "Reserved"], data.items.map(item => [
+				item.email, byteMetric(item.quota_bytes, true), byteMetric(item.used_bytes), byteMetric(item.reserved_bytes),
+			]), "No matching accounts."));
 			const r = data.reconciler;
-			results.replaceChildren(
-				metrics("Filesystem", [
-					["Total capacity", "Unknown"], ["Free space", bytes(data.available_bytes)],
-					["Available inodes", count(data.available_inodes)],
+			const groups = node("div", "admin-reconciler-groups");
+			groups.append(
+				summaryGroup("Journal", [
+					["Size", byteMetric(r?.journal_bytes)], ["Rows", counter(r, "rows")], ["Pending", counter(r, "pending")],
+					["Committed", counter(r, "committed")], ["Aborted", counter(r, "aborted")],
 				]),
-				dataTable("Account usage", ["Email", "Quota", "Used", "Reserved"], data.items.map(item => [
-					item.email, quota(item.quota_bytes), bytes(item.used_bytes), bytes(item.reserved_bytes),
-				]), "No matching accounts."),
-				metrics("Upload reconciler", [
-					["Last sample", date(r?.sampled_at)], ["Journal size", bytes(r?.journal_bytes)], ["Journal rows", count(r?.rows)],
-					["Quota reservations", bytes(r?.quota_reserved_bytes)], ["Disk reservations", bytes(r?.disk_reserved_bytes)],
-					["Pending", count(r?.pending)], ["Committed", count(r?.committed)], ["Aborted", count(r?.aborted)],
-					["Pending due", count(r?.pending_due)], ["Cleanup due", count(r?.cleanup_due)], ["Overdue", count(r?.overdue)],
-					["Pending lag", seconds(r?.pending_lag_seconds)], ["Cleanup lag", seconds(r?.cleanup_lag_seconds)],
+				summaryGroup("Reservations", [
+					["Quota reservations", byteMetric(r?.quota_reserved_bytes)], ["Disk reservations", byteMetric(r?.disk_reserved_bytes)],
 				]),
+				summaryGroup("Queue", [
+					["Pending due", counter(r, "pending_due")], ["Cleanup due", counter(r, "cleanup_due")], ["Overdue", counter(r, "overdue")],
+				]),
+				summaryGroup("Lag", [["Pending lag", duration(r?.pending_lag_seconds)], ["Cleanup lag", duration(r?.cleanup_lag_seconds)]]),
 			);
+			reconciler.replaceChildren(sectionHeader("Upload reconciler", "Last sample · " + date(r?.sampled_at)), groups);
+			filesystem.hidden = reconciler.hidden = false;
 		}, lifetime);
+		content.append(reconciler);
+		return refresh;
 	}
 
 	function auditChanges(changes) {
@@ -357,7 +630,7 @@
 		const details = node("div", "admin-change-list");
 		for (const [key, label, format] of [
 			["email", "Email", unknown], ["role", "Role", role],
-			["blocked", "Status", value => value ? "Blocked" : "Active"], ["quota_bytes", "Quota", quota],
+			["blocked", "Status", value => value ? "Blocked" : "Active"],
 		]) {
 			if (!Object.hasOwn(changes, "new_" + key)) { continue; }
 			const value = format(changes["new_" + key]);
@@ -365,10 +638,22 @@
 			const change = Object.hasOwn(changes, oldKey) ? format(changes[oldKey]) + " → " + value : value;
 			details.append(node("p", "", label + " · " + change));
 		}
+		if (Object.hasOwn(changes, "new_quota_bytes")) {
+			const values = Object.hasOwn(changes, "old_quota_bytes")
+				? [changes.old_quota_bytes, changes.new_quota_bytes] : [changes.new_quota_bytes];
+			const quota = values.map(value => bytes(value, true));
+			const text = "Quota · " + quota.map(value => value.text).join(" → ");
+			const exact = quota.some(value => value.exact)
+				? "Quota · " + quota.map(value => value.exact ?? value.text).join(" → ") : null;
+			const line = node("div");
+			line.append(exactValue(text, exact));
+			details.append(line);
+		}
 		return details;
 	}
 
 	function auditPage(lifetime) {
+		const query = new URLSearchParams(location.search);
 		const operationID = input("operation_id", "search", { maxLength: 36, value: query.get("operation_id") || "" });
 		const form = filters(
 			field("Operation ID", operationID, "admin-search"),
@@ -378,7 +663,8 @@
 			field("To (local time, exclusive)", input("to", "datetime-local")),
 		);
 		content.append(form);
-		return pager(content, "/audit", form, (data, results) => {
+		form.classList.add("admin-audit-filters");
+		return pager(content, "Events", "/audit", form, (data, results) => {
 			results.replaceChildren(dataTable("Events", ["Action", "Time", "Account IDs", "Changes", "Operation ID"], data.items.map(item => {
 				const action = node("span", "", actions[item.action] ?? "Unknown");
 				action.append(node("span", "muted admin-cell-detail", ({ web: "Web", cli: "CLI", setup: "Setup" })[item.source] ?? "Unknown"));
@@ -402,47 +688,161 @@
 		});
 	}
 
-	async function initialize() {
-		if (leaving || pageLifetime) { return; }
+	const routeKey = () => location.pathname + location.search;
+
+	function animateRoute() {
+		routeMotion?.cancel();
+		if (reducedMotion.matches) { return; }
+		const style = getComputedStyle(document.documentElement);
+		routeMotion = document.querySelector(".admin-main").animate([
+			{ opacity: .6, transform: "translateY(5px)" },
+			{ opacity: 1, transform: "none" },
+		], {
+			duration: parseFloat(style.getPropertyValue("--motion-route")),
+			easing: style.getPropertyValue("--motion-enter").trim(),
+		});
+	}
+
+	async function renderRoute(focus = false) {
+		if (leaving || activeRoute === routeKey()) { return; }
+		const page = pages[location.pathname];
+		if (!page) { return; }
+		pageLifetime?.abort();
 		const lifetime = new AbortController();
 		pageLifetime = lifetime;
+		activeRoute = routeKey();
+		refreshPage = refreshButton = null;
+		closeEditor(true);
+		closeDrawer(false);
+		closeDisclosure();
+		content.replaceChildren();
+		toolbar.replaceChildren();
+		alertAt(pageStatus, "");
+		content.hidden = toolbar.hidden = true;
+
+		const [name, , description, render] = page;
+		document.title = name + " — GoCloudEngine";
+		title.textContent = name;
+		get("admin-description").textContent = description;
+		get("admin-description").hidden = false;
+		for (const entry of nav.querySelectorAll("a")) {
+			if (entry.pathname === location.pathname) { entry.setAttribute("aria-current", "page"); }
+			else { entry.removeAttribute("aria-current"); }
+		}
+		alertAt(access, me ? "Loading…" : "Checking access…");
+		if (focus) {
+			window.scrollTo(0, 0);
+			title.focus({ preventScroll: true });
+		}
+		animateRoute();
+
 		try {
 			const profile = await checkProfile(lifetime.signal);
 			if (!profile || lifetime.signal.aborted) { return; }
 			me = profile;
 		} catch {
 			if (!lifetime.signal.aborted) {
+				clearPage();
 				alertAt(access, "Unable to verify access. Reload the page to try again.", "error");
-				pageLifetime = null;
 			}
 			return;
 		}
-		const [name, , description, page] = pages[location.pathname];
-		document.title = name + " — GoCloudEngine";
-		for (const [path, [label, icon]] of Object.entries(pages)) {
-			const entry = link(label, path, "sidebar-link");
-			// Icon names come from the page map.
-			entry.insertAdjacentHTML("afterbegin", iconMarkup(icon));
-			if (path === location.pathname) { entry.setAttribute("aria-current", "page"); }
-			nav.append(entry);
+		if (!nav.childElementCount) {
+			for (const [path, [label, icon]] of Object.entries(pages)) {
+				const entry = withIcon(link(label, path, "sidebar-link"), icon);
+				if (path === location.pathname) { entry.setAttribute("aria-current", "page"); }
+				nav.append(entry);
+			}
 		}
-		title.textContent = name;
-		get("admin-description").textContent = description;
-		get("admin-description").hidden = false;
-		accountLabel.textContent = me.email;
-		accountLabel.hidden = nav.hidden = toolbar.hidden = content.hidden = false;
-		access.hidden = true;
-		toolbar.append(button("Refresh", () => refreshPage?.()));
-		refreshPage = page(lifetime.signal);
+		accountLabel.textContent = fullAccount.textContent = me.email;
+		document.querySelector(".admin-avatar").textContent = Array.from(me.email)[0]?.toUpperCase() ?? "";
+		accountLabel.hidden = accountLabel.closest(".admin-profile").hidden = false;
+		drawerToggle.hidden = nav.hidden = toolbar.hidden = content.hidden = false;
+		alertAt(access, "");
+		refreshButton = withIcon(button("Refresh", () => refreshPage?.()), "loader-circle");
+		toolbar.append(refreshButton);
+		refreshPage = render(lifetime.signal);
 	}
+
+	function closeDrawer(restoreFocus = true) {
+		if (!drawer.open) { return; }
+		drawerToggle.setAttribute("aria-expanded", "false");
+		hideDialog(drawer, restoreFocus ? drawerToggle : null);
+	}
+
+	function syncCompactLayout() {
+		const focused = document.activeElement;
+		const sidebar = document.querySelector(".admin-sidebar");
+		const footer = document.querySelector(".admin-sidebar-footer");
+		const theme = get("theme-toggle");
+		const inNav = nav.contains(focused) || footer.contains(focused);
+		const details = focused.closest(".admin-disclosure");
+		closeDrawer(false);
+		closeDisclosure();
+		if (compact.matches) {
+			document.querySelector(".admin-drawer-links").append(nav, footer);
+			drawerToggle.before(theme);
+		} else {
+			sidebar.append(nav, footer);
+			document.querySelector(".admin-bar").append(theme);
+		}
+		for (const details of content.querySelectorAll(".admin-disclosure")) { details.open = !compact.matches; }
+		if (inNav) {
+			(compact.matches ? drawerToggle : focused).focus();
+		} else if (focused === theme || focused === drawerClose || focused === drawerToggle) {
+			theme.focus();
+		} else if (details) {
+			const target = compact.matches ? details.firstElementChild : details.querySelector("button, select");
+			target?.focus();
+		}
+	}
+
+	bindDialog(drawer, closeDrawer);
+	drawerClose.addEventListener("click", () => closeDrawer());
+	drawerToggle.addEventListener("click", () => {
+		closeDisclosure();
+		showDialog(drawer);
+		drawerToggle.setAttribute("aria-expanded", "true");
+		(nav.querySelector('[aria-current="page"]') || drawerClose).focus();
+	});
+	compact.addEventListener("change", syncCompactLayout);
+	reducedMotion.addEventListener("change", () => {
+		if (reducedMotion.matches) { routeMotion?.cancel(); }
+	});
+	syncCompactLayout();
+
+	document.addEventListener("click", event => {
+		if (openDisclosure && !openDisclosure.contains(event.target)) {
+			closeDisclosure(openDisclosure.contains(document.activeElement));
+		}
+		const anchor = event.target.closest("a[href]");
+		if (!anchor || !me || event.defaultPrevented || event.button !== 0 ||
+			event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || anchor.target || anchor.hasAttribute("download")) { return; }
+		if (anchor.origin !== location.origin || !Object.hasOwn(pages, anchor.pathname) || anchor.hash) { return; }
+		event.preventDefault();
+		const next = anchor.pathname + anchor.search;
+		if (next === routeKey()) {
+			closeDrawer(false);
+			title.focus({ preventScroll: true });
+			return;
+		}
+		history.pushState(null, "", next);
+		void renderRoute(true);
+	});
+	document.addEventListener("keydown", event => {
+		if (event.key !== "Escape" || !openDisclosure) { return; }
+		event.preventDefault();
+		closeDisclosure(openDisclosure.contains(document.activeElement));
+	});
 
 	document.addEventListener("DOMContentLoaded", async () => {
 		await session.load();
-		void initialize();
+		void renderRoute();
 	});
-	window.addEventListener("pagehide", () => clearPage());
+	window.addEventListener("popstate", () => { void renderRoute(true); });
+	window.addEventListener("pagehide", clearPage);
 	window.addEventListener("pageshow", event => {
-		if (event.persisted) { void initialize(); }
+		if (event.persisted) { void renderRoute(); }
 	});
 	document.addEventListener("visibilitychange", () => {
 		if (!document.hidden && me && pageLifetime) {
@@ -465,8 +865,8 @@
 		dialogBody.querySelector("form")?.reset();
 		dialogBody.replaceChildren();
 		dialogClose.disabled = false;
-		hideDialog(dialog, current.trigger);
-		if (!current.trigger?.isConnected && !title.closest("[hidden]")) { title.focus(); }
+		const trigger = current.trigger?.getClientRects().length ? current.trigger : title;
+		hideDialog(dialog, trigger);
 	}
 	bindDialog(dialog, closeEditor);
 	dialogClose.addEventListener("click", () => closeEditor());
@@ -501,20 +901,27 @@
 	function usersPage(lifetime) {
 		const form = accountFilters();
 		content.append(form);
-		toolbar.prepend(button("Create account", event => editAccount(event.currentTarget, null), "btn btn-primary"));
-		return pager(content, "/users", form, (data, results) => {
+		toolbar.prepend(withIcon(button("Create account", event => editAccount(event.currentTarget, null), "btn btn-primary"), "user-round"));
+		return pager(content, "Accounts", "/users", form, (data, results) => {
 			results.replaceChildren(dataTable("Accounts", ["Email", "Role", "Status", "Quota", "Actions"], data.items.map(item => {
 				const links = node("div", "admin-row-actions");
+				const trigger = withIcon(node("summary", "icon-btn"), "ellipsis");
+				trigger.setAttribute("aria-label", "Actions for " + item.email);
 				links.append(
-					button("Edit", event => editAccount(event.currentTarget, item)),
+					button("Edit", event => {
+						const opener = compact.matches ? trigger : event.currentTarget;
+						closeDisclosure();
+						editAccount(opener, item);
+					}, "btn btn-ghost"),
 					link("Security", "/admin/security?" + new URLSearchParams({ account_id: item.id }), "btn btn-ghost"),
 				);
-				const status = node("span", "", item.blocked_at ? "Blocked" : "Active");
+				const status = node("span");
+				status.append(accountState(item.blocked_at ? "Blocked" : "Active", Boolean(item.blocked_at)));
 				if (item.password_change_required) {
 					status.append(node("span", "muted admin-cell-detail", "Password change required"));
 				}
-				return [item.email, role(item.role), status, quota(item.quota_bytes), links];
-			}), "No matching accounts."));
+				return [item.email, role(item.role), status, byteMetric(item.quota_bytes, true), disclosure("admin-row-menu", trigger, links)];
+			}), "No matching accounts.", true));
 		}, lifetime);
 	}
 
@@ -527,7 +934,7 @@
 		blocked.value = String(Boolean(account?.blocked_at));
 		const password = input("temporary_password", "password", { required: true, autocomplete: "new-password" });
 		const quotaMode = select("quota_mode", [
-			["", account ? "Keep current · " + quota(account.quota_bytes) : "Instance default"],
+			["", account ? "Keep current · " + quotaLabel(account.quota_bytes) : "Instance default"],
 			["limited", "Set a limit in bytes"], ["unlimited", "Unlimited"],
 		]);
 		const limit = input("quota_bytes", "text", {
@@ -542,9 +949,11 @@
 			limit.required = limited;
 		});
 		const error = formAlert();
-		form.append(field("Email", email), field("Role", accessRole),
-			account ? field("Status", blocked) : field("Temporary password", password),
-			field("Storage quota", quotaMode), limitField, error,
+		const identity = node("div", "admin-field-pair");
+		identity.append(field("Role", accessRole), account ? field("Status", blocked) : field("Temporary password", password));
+		const capacity = node("div", "admin-field-pair");
+		capacity.append(field("Storage quota", quotaMode), limitField);
+		form.append(field("Email", email), identity, capacity, error,
 			formActions(button("Cancel", () => closeEditor()), submitButton("Continue")));
 		const label = account ? "Edit account" : "Create account";
 		const description = account?.email ?? "The user will choose a new password at first sign-in.";
@@ -578,7 +987,7 @@
 
 	function securityPage(lifetime) {
 		const head = node("div", "admin-results");
-		const manage = node("section", "admin-results");
+		const manage = node("section", "admin-panel admin-manage");
 		const picker = node("div", "admin-results");
 		const selected = node("div", "admin-results");
 		const status = formAlert();
@@ -589,7 +998,7 @@
 			if (!picker.hidden && !refreshPicker) {
 				const form = accountFilters();
 				picker.append(form);
-				refreshPicker = pager(picker, "/users", form, (data, results) => {
+				refreshPicker = pager(picker, "Matching accounts", "/users", form, (data, results) => {
 					results.replaceChildren(dataTable("Matching accounts", ["Email", "Role", "Actions"], data.items.map(item => [
 						item.email, role(item.role), button("Manage", () => selectAccount(item.id, true)),
 					]), "No matching accounts."));
@@ -605,19 +1014,21 @@
 		const setup = link("Set up my 2FA", setupPath(), "btn btn-ghost");
 		const actionRow = node("div", "admin-account-actions");
 		actionRow.append(choose, own, setup);
-		const heading = node("h2", "modal-title", "Manage account security");
-		manage.append(heading, actionRow, picker, status, selected);
-		content.append(head, manage);
-		const refreshSummary = summary("/security", data => [
-			metrics("Two-factor authentication", [
-				["Enabled accounts", count(data.totp?.enabled)], ["Disabled accounts", count(data.totp?.disabled)],
-				["Active admins without TOTP", count(data.totp?.active_admins_disabled)],
+		const heading = node("h2", "admin-section-title", "Manage account security");
+		manage.append(heading, actionRow, picker);
+		content.append(head, manage, status, selected);
+		const refreshSummary = summary("/security", data => {
+			const strip = node("div", "admin-summary admin-summary-two glass-panel");
+			strip.append(summaryGroup("Two-factor authentication", [
+				["Enabled accounts", counter(data.totp, "enabled")], ["Disabled accounts", counter(data.totp, "disabled")],
+				["Active admins without TOTP", counter(data.totp, "active_admins_disabled")],
 			]),
-			metrics("Session health", [
-				["Active sessions", count(data.sessions?.active_families)], ["Sessions with MFA", count(data.sessions?.mfa_families)],
-				["Pending password changes", count(data.accounts?.password_change_required)],
-			]),
-		], lifetime, head);
+			summaryGroup("Session health", [
+				["Active sessions", counter(data.sessions, "active_families")], ["Sessions with MFA", counter(data.sessions, "mfa_families")],
+				["Pending password changes", counter(data.accounts, "password_change_required")],
+			]));
+			return [strip];
+		}, lifetime, head);
 
 		lifetime.addEventListener("abort", () => selection?.abort(), { once: true });
 		async function selectAccount(id, focus = false) {
@@ -627,20 +1038,25 @@
 			selected.replaceChildren();
 			// A selected account may be bookmarked without retaining any credentials.
 			history.replaceState(null, "", "/admin/security?" + new URLSearchParams({ account_id: id }));
+			activeRoute = routeKey();
 			alertAt(status, "Loading account…");
 			try {
 				const account = await read("/users/" + id, signal);
-				const accountTitle = node("h3", "modal-title", account.email);
+				const subject = node("section", "admin-panel admin-manage");
+				const accountTitle = node("h2", "admin-section-title", account.email);
 				accountTitle.tabIndex = -1;
 				const detail = node("p", "muted", account.totp_enabled ? "TOTP enabled" : "TOTP disabled");
 				const controls = node("div", "admin-account-actions");
+				const revokeAll = button("Revoke all sessions", event => revoke(event.currentTarget, account));
 				controls.append(
 					button("Reset password", event => resetPassword(event.currentTarget, account)),
-					button("Revoke all sessions", event => revoke(event.currentTarget, account)),
+					revokeAll,
 				);
 				alertAt(status, "");
-				selected.append(accountTitle, detail, controls);
-				pager(selected, "/users/" + id + "/sessions", node("form"), (data, results) => {
+				subject.append(accountTitle, detail, controls);
+				selected.append(subject);
+				pager(selected, "Active sessions", "/users/" + id + "/sessions", node("form"), (data, results, cursorTrail) => {
+					if (cursorTrail.length === 1) { revokeAll.disabled = !(data.items.length || data.next_cursor); }
 					results.replaceChildren(dataTable("Active sessions", ["Session", "Last issued", "Refresh expires", "Session expires", "Actions"], data.items.map(item => [
 						node("code", "admin-id", item.family_id), date(item.last_issued_at), date(item.refresh_expires_at),
 						date(item.family_expires_at), button("Revoke", event => revoke(event.currentTarget, account, item.family_id)),
@@ -654,6 +1070,7 @@
 
 		const requested = new URLSearchParams(location.search).get("account_id");
 		if (uuid.test(requested)) { void selectAccount(requested); }
+		else if (requested !== null) { alertAt(status, "Enter a valid account ID.", "error"); }
 		return () => {
 			void refreshSummary();
 			if (target) { void selectAccount(target); }
@@ -690,7 +1107,7 @@
 		if (Object.hasOwn(values, "email") && action !== "create_user") { changes.push("Email → " + values.email); }
 		if (Object.hasOwn(values, "role")) { changes.push("Role → " + role(values.role)); }
 		if (Object.hasOwn(values, "blocked")) { changes.push(values.blocked ? "Block sign-in" : "Unblock sign-in"); }
-		if (Object.hasOwn(values, "quota_bytes")) { changes.push("Quota → " + quota(values.quota_bytes)); }
+		if (Object.hasOwn(values, "quota_bytes")) { changes.push("Quota → " + quotaLabel(values.quota_bytes)); }
 		if (familyID) { changes.push("Session " + familyID); }
 		if (action === "reset_password" || action === "revoke_sessions") { changes.push("Sign out all sessions"); }
 		return [email, ...changes].join(" · ");
@@ -750,19 +1167,29 @@
 		});
 		const error = formAlert();
 		const setup = link("Set up two-factor authentication", setupPath(), "admin-setup-link");
+		setup.addEventListener("click", event => {
+			if (current.busy) { event.preventDefault(); }
+		});
+		const pending = node("p", "muted admin-pending", "Confirming…");
+		pending.setAttribute("role", "status");
+		pending.hidden = true;
 		const back = button(current.restore ? "Back" : "Cancel", () => {
 			form.reset();
 			if (current.restore) { current.restore(); }
 			else { closeEditor(); }
 		});
 		const submit = submitButton("Confirm " + actions[action].toLowerCase());
-		form.append(field("Current password", password), field("Six-digit authenticator code", otp), error, setup, formActions(back, submit));
+		form.append(field("Current password", password), field("Six-digit authenticator code", otp),
+			error, setup, pending, formActions(back, submit));
 
 		form.addEventListener("submit", async event => {
 			event.preventDefault();
 			if (current.busy) { return; }
 			current.busy = dialogClose.disabled = back.disabled = submit.disabled = true;
 			password.readOnly = otp.readOnly = true;
+			pending.hidden = false;
+			setup.tabIndex = -1;
+			setup.setAttribute("aria-disabled", "true");
 			alertAt(error, "");
 			const signal = pageLifetime.signal;
 			const epoch = session.read()?.epoch;
@@ -838,6 +1265,9 @@
 				if (editor === current) {
 					current.busy = dialogClose.disabled = back.disabled = submit.disabled = false;
 					password.readOnly = otp.readOnly = false;
+					pending.hidden = true;
+					setup.removeAttribute("tabindex");
+					setup.removeAttribute("aria-disabled");
 				}
 			}
 		});

@@ -103,7 +103,8 @@ class Administration(BackendFixture):
             expect(self.page.get_by_role("navigation", name="Administration").get_by_role("link", name=title)).to_have_attribute("aria-current", "page")
         self.page.get_by_label("Operation ID", exact=True).fill(event_id)
         expect(self.page.get_by_text("Email · " + markup)).to_be_visible()
-        expect(self.page.get_by_text("Quota · 9,223,372,036,854,775,807 B")).to_be_visible()
+        self.page.get_by_text("Quota · 8 EiB", exact=True).click()
+        expect(self.page.get_by_text("Quota · 9,223,372,036,854,775,807 B", exact=True)).to_be_visible()
         expect(self.page.locator("#admin-content img")).to_have_count(0)
         self.page.get_by_role("combobox", name="Action", exact=True).select_option("revoke_session")
         expect(self.page.get_by_text("No matching events.")).to_be_visible()
@@ -122,15 +123,77 @@ class Administration(BackendFixture):
         self.capture("users-desktop-dark")
         self.page.set_viewport_size({"width": 390, "height": 844})
         nav = self.page.get_by_role("navigation", name="Administration")
+        self.page.locator("#admin-menu-toggle").click()
         nav.get_by_role("link", name="Storage").click()
         expect(self.page.get_by_text("Unknown", exact=True).first).to_be_visible()
         self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth === innerWidth"))
         self.capture("storage-mobile-dark")
         self.page.locator("#theme-toggle").click()
+        self.page.locator("#admin-menu-toggle").click()
         nav.get_by_role("link", name="Security").click()
         expect(self.page.get_by_text("Active admins without TOTP")).to_be_visible()
         self.capture("security-mobile-light")
         self.assertEqual(self.page.evaluate("__gceBrowserFixture.snapshot().exceptions"), [])
+
+    def test_admin_history_motion_and_mobile_focus(self):
+        self.admin(path="/admin")
+        page = self.page
+        expect(page.get_by_text("Ready", exact=True)).to_be_visible()
+        self.assertTrue(page.evaluate("""() => {
+            const nav = document.getElementById("admin-nav");
+            const main = document.querySelector(".admin-main");
+            nav.querySelector('[href="/admin/storage"]').click();
+            const first = main.getAnimations()[0];
+            nav.querySelector('[href="/admin/users"]').click();
+            const second = main.getAnimations()[0];
+            return first.playState === "idle" && first !== second && second.effect.getTiming().duration === 280;
+        }"""))
+        expect(page.get_by_role("heading", name="Accounts")).to_be_visible()
+        page.evaluate("""() => {
+            window.adminHistoryMotion = [];
+            addEventListener("popstate", () => {
+                const [motion] = document.querySelector(".admin-main").getAnimations();
+                window.adminHistoryMotion.push([location.pathname, motion?.effect.getTiming().duration ?? 0]);
+            });
+        }""")
+        page.evaluate("history.back()")
+        expect(page.get_by_role("heading", name="Account usage")).to_be_visible()
+        page.evaluate("history.forward()")
+        expect(page.get_by_role("heading", name="Accounts")).to_be_visible()
+        self.assertEqual(page.evaluate("window.adminHistoryMotion"), [["/admin/storage", 280], ["/admin/users", 280]])
+        page.emulate_media(reduced_motion="reduce")
+        page.evaluate("history.back()")
+        expect(page.get_by_role("heading", name="Account usage")).to_be_visible()
+        self.assertEqual(page.evaluate("window.adminHistoryMotion.at(-1)"), ["/admin/storage", 0])
+        page.evaluate("history.forward()")
+        expect(page.get_by_role("heading", name="Accounts")).to_be_visible()
+
+        page.set_viewport_size({"width": 320, "height": 740})
+        menu = page.locator("#admin-menu-toggle")
+        menu.click()
+        expect(page.locator("#admin-nav a[aria-current=page]")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(menu).to_be_focused()
+        filters = page.locator(".admin-facets > summary")
+        filters.click()
+        page.get_by_role("combobox", name="Role").select_option("admin")
+        expect(filters).to_contain_text("(1)")
+        page.keyboard.press("Escape")
+        expect(filters).to_be_focused()
+
+        row = page.get_by_role("row").filter(has_text=self.email)
+        expect(row).to_be_visible()
+        self.assertTrue(page.evaluate("""() => {
+            const scroller = document.querySelector(".admin-table-scroll");
+            return scroller.scrollWidth === scroller.clientWidth && document.documentElement.scrollWidth === innerWidth;
+        }"""))
+        actions = row.get_by_label("Actions for " + self.email)
+        self.assertGreaterEqual(actions.bounding_box()["height"], 44)
+        actions.press("Enter")
+        row.get_by_role("button", name="Edit").click()
+        expect(self.dialog.get_by_label("Email")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(actions).to_be_focused()
 
     def test_create_edit_replay_and_temporary_login(self):
         self.admin(path="/admin/users")
@@ -161,11 +224,14 @@ class Administration(BackendFixture):
             expect(other.locator("#admin-link")).to_be_hidden()
             other.locator("#file-input").set_input_files({"name": "regression.txt", "buffer": b"RC3.7", "mimeType": "text/plain"})
             expect(other.get_by_text("regression.txt", exact=True).last).to_be_visible()
+            transfer = other.locator(".transfer-row").filter(has_text="regression.txt")
+            expect(transfer.locator(".upload-result")).to_have_text("Uploaded")
 
         updated = "changed-" + email
         self.page.get_by_label("Search by email").fill(email)
         row = self.page.get_by_role("row").filter(has_text=email)
-        expect(row).to_contain_text("9,223,372,036,854,775,807 B")
+        row.get_by_text("8 EiB", exact=True).click()
+        expect(row.get_by_text("9,223,372,036,854,775,807 B", exact=True)).to_be_visible()
         row.get_by_role("button", name="Edit").click()
         self.dialog.get_by_label("Email").fill(updated)
         self.dialog.get_by_label("Role").select_option("admin")

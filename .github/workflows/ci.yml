@@ -123,13 +123,13 @@ jobs:
         run: |
           go build -mod=readonly -trimpath -o "$RUNNER_TEMP/gce-browser-app" ./cmd/app
           printf 'GCE_TEST_BINARY=%s\n' "$RUNNER_TEMP/gce-browser-app" >> "$GITHUB_ENV"
-      - name: Shipped JS upload, bounded preview and PDF transport regressions
+      - name: Shipped JS upload, preview, PDF transport and admin metrics regressions
         run: |
           NODE="$(python -c 'from playwright._impl._driver import compute_driver_executable; print(compute_driver_executable()[0])')"
           for file in internal/web/static/js/*.js; do "$NODE" --check "$file"; done
           "$NODE" assets/lucide-sprite.cjs --check
           "$NODE" --test --test-isolation=none --test-concurrency=1 \
-            test/acceptance/{browser_fixture,session,b8}_test.cjs test/acceptance/pdf_test.mjs > artifacts/browser/b8-js.log 2>&1
+            test/acceptance/{browser_fixture,session,b8,admin_metrics}_test.cjs test/acceptance/pdf_test.mjs > artifacts/browser/b8-js.log 2>&1
       - name: B4/B5 controlled HTTP fixture tests (not backend E2E)
         run: |
           CHROMIUM_PATH="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"

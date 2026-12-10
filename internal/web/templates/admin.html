@@ -3,6 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="color-scheme" content="light dark">
 	<title>Administration — GoCloudEngine</title>
 	<script src="/static/js/theme-init.js"></script>
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
@@ -10,9 +11,12 @@
 	<link rel="stylesheet" href="/static/css/admin.css">
 	<script defer src="/static/js/session.js"></script>
 	<script defer src="/static/js/app.js"></script>
+	<script defer src="/static/js/admin-metrics.js"></script>
+	<script defer src="/static/js/admin-runtime.js"></script>
 	<script defer src="/static/js/admin.js"></script>
 </head>
-<body>
+<body class="admin-body">
+	<a class="admin-skip btn btn-secondary" href="#admin-title">Skip to content</a>
 	<div class="admin-shell">
 		<aside class="admin-sidebar">
 			<div class="admin-brand">
@@ -20,34 +24,61 @@
 					<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
 					<span>GoCloudEngine</span>
 				</a>
-				<button id="theme-toggle" type="button" class="icon-btn" aria-label="Dark theme">
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+				<button id="admin-menu-toggle" type="button" class="icon-btn" aria-label="Open administration menu" aria-controls="admin-drawer" aria-expanded="false" aria-haspopup="dialog" hidden>
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
 				</button>
 			</div>
 			<nav id="admin-nav" class="sidebar-nav admin-nav" aria-label="Administration" hidden></nav>
 			<div class="admin-sidebar-footer">
-				<p id="admin-account" class="muted" hidden></p>
 				<a href="/files" class="sidebar-link">
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-left"></use></svg> Back to files
 				</a>
+				<div class="admin-profile" hidden>
+					<span class="admin-avatar" aria-hidden="true"></span>
+					<div class="admin-profile-info">
+						<strong>Administrator</strong>
+						<details class="admin-profile-email">
+							<summary id="admin-account" class="muted" tabindex="0" hidden></summary>
+							<p id="admin-account-full" class="muted"></p>
+						</details>
+					</div>
+				</div>
 			</div>
 		</aside>
-		<main class="admin-main">
-			<header class="admin-heading">
-				<div>
-					<p class="admin-section-label muted">Administration</p>
-					<h1 id="admin-title" class="page-title" tabindex="-1">Administration</h1>
-					<p id="admin-description" class="muted" hidden></p>
-				</div>
-				<div id="admin-actions" class="admin-actions" hidden></div>
+		<main class="admin-workspace">
+			<header class="admin-bar">
+				<span class="admin-bar-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg> Administration</span>
+				<button id="theme-toggle" type="button" class="icon-btn btn-secondary" aria-label="Dark theme">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+				</button>
 			</header>
-			<p id="admin-access" class="muted" role="status">Checking access…</p>
-			<div id="admin-status" role="status" hidden></div>
-			<div id="admin-content" class="admin-content" hidden></div>
+			<div class="admin-main">
+				<header class="admin-heading">
+					<div>
+						<h1 id="admin-title" class="page-title" tabindex="-1">Administration</h1>
+						<p id="admin-description" class="muted" hidden></p>
+					</div>
+					<div id="admin-actions" class="admin-actions" hidden></div>
+				</header>
+				<p id="admin-access" class="muted" role="status">Checking access…</p>
+				<div id="admin-status" role="status" hidden></div>
+				<div id="admin-content" class="admin-content" hidden></div>
+			</div>
 		</main>
 	</div>
-	<dialog id="admin-dialog" class="app-dialog" aria-labelledby="admin-dialog-title" aria-describedby="admin-dialog-description" hidden>
+	<dialog id="admin-drawer" class="app-dialog" aria-labelledby="admin-drawer-title" aria-hidden="true" inert hidden>
+		<div class="admin-drawer-panel">
+			<header class="admin-drawer-head">
+				<h2 id="admin-drawer-title">Administration</h2>
+				<button id="admin-drawer-close" type="button" class="icon-btn" aria-label="Close administration menu">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
+				</button>
+			</header>
+			<div class="admin-drawer-links"></div>
+		</div>
+	</dialog>
+	<dialog id="admin-dialog" class="app-dialog" aria-labelledby="admin-dialog-title" aria-describedby="admin-dialog-description" aria-hidden="true" inert hidden>
 		<div class="modal-card">
 			<header class="modal-head admin-modal-head">
 				<div>
