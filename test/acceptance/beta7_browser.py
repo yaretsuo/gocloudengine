@@ -251,7 +251,7 @@ class Beta7(BackendFixture):
         row.get_by_role("button", name="Pause", exact=True).click()
         expect(row.locator(".upload-result")).to_have_text("Paused")
         self.capture("transfers-paused-desktop-light")
-        expect(page.locator("#storage-quota")).to_have_text("Unlimited quota")
+        expect(page.locator("#storage-quota")).to_have_text("No storage limit")
         expect(page.locator(".storage-bar")).to_be_hidden()
         self.assertFalse(page.evaluate("Object.keys(localStorage).some(k => k === 'gce.session.v2' || k.includes('token'))"))
         self.assertEqual(self.sql("SELECT count(*) FROM files WHERE owner_id='"+self.owner+"'"), "0")

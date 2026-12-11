@@ -22,7 +22,7 @@
 						<span>GoCloudEngine</span>
 					</a>
 					<button id="sidebar-close" type="button" class="icon-btn" aria-label="Close menu">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
 					</button>
 				</div>
 
@@ -54,7 +54,6 @@
 						</div>
 						<p id="storage-detail" class="storage-detail" role="status">Calculating usage…</p>
 						<p id="storage-quota" class="storage-detail" hidden></p>
-						<p id="storage-exact" class="storage-exact" hidden></p>
 						<div class="storage-bar" role="progressbar" aria-label="Storage usage" aria-describedby="storage-detail" aria-valuemin="0" aria-valuemax="100" hidden>
 							<div id="storage-fill" class="storage-fill"></div>
 						</div>
@@ -204,51 +203,79 @@
 
 						</div>
 
-						<section id="upload-panel" class="upload-panel" aria-labelledby="upload-heading" hidden>
-							<header class="upload-panel-head">
-								<div class="upload-panel-title">
-									<h2 id="upload-heading" class="modal-title">Transfers</h2>
-									<p id="upload-summary" class="list-feedback" role="status" aria-live="polite"></p>
-								</div>
-								<button id="upload-toggle" class="icon-btn" type="button" aria-controls="upload-details" aria-expanded="true" aria-label="Collapse transfers">
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-down"></use></svg>
-								</button>
-							</header>
-							<div id="upload-details" class="upload-details">
-								<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
-								<div class="upload-actions">
-									<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
-								</div>
-							</div>
-						</section>
-
-						<div id="status" class="status" role="status" aria-live="polite" hidden></div>
+						<div id="status" class="status" aria-hidden="true" hidden></div>
+						<div id="status-announcement" class="visually-hidden" role="status" aria-atomic="true"></div>
 					</div>
 				</main>
 
+				<section id="upload-panel" class="upload-panel" aria-labelledby="upload-heading" hidden>
+					<header class="upload-panel-head">
+						<div class="upload-panel-title">
+							<h2 id="upload-heading" class="modal-title">Transfers</h2>
+							<p id="upload-summary" class="list-feedback" role="status" aria-live="polite"></p>
+						</div>
+						<button id="upload-toggle" class="icon-btn" type="button" aria-controls="upload-details" aria-expanded="true" aria-label="Collapse transfers">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-down"></use></svg>
+						</button>
+						<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
+					</header>
+					<div id="upload-details" class="upload-details">
+						<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
+					</div>
+				</section>
+
 				<div id="file-menu" class="context-menu" role="menu" aria-label="Item actions" inert hidden>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="preview">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#eye"></use></svg>
+						<span>Preview</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="open-folder">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-open"></use></svg>
+						<span>Open folder</span>
+					</button>
 					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="download" data-file-only>
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 						<span>Download</span>
 					</button>
-					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="share" data-file-only>
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#link-2"></use></svg>
-						<span>Share</span>
-					</button>
+					<div class="context-menu-sep" role="separator"></div>
 					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="rename">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#pencil"></use></svg>
 						<span>Rename</span>
 					</button>
 					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="move">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-input"></use></svg>
-						<span>Move</span>
+						<span data-menu-label>Move</span>
 					</button>
 					<div class="context-menu-sep" role="separator" data-file-only></div>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="share" data-file-only>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#link-2"></use></svg>
+						<span>Share</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" aria-haspopup="dialog" data-menu-action="details" data-file-only>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#info"></use></svg>
+						<span>File information</span>
+					</button>
+					<div class="context-menu-sep" role="separator"></div>
 					<button type="button" class="context-menu-item context-menu-danger" role="menuitem" data-menu-action="delete">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#trash-2"></use></svg>
-						<span>Delete</span>
+						<span data-menu-label>Move to trash</span>
 					</button>
 				</div>
+
+				<dialog id="file-details-dialog" class="app-dialog" aria-labelledby="file-details-title" aria-describedby="file-details-name" hidden>
+					<div class="modal-card">
+						<header class="modal-head">
+							<div class="min-w-0">
+								<h2 id="file-details-title" class="modal-title">File information</h2>
+								<p id="file-details-name" class="modal-subtitle"></p>
+							</div>
+						</header>
+						<dl id="file-details-facts" class="file-details-facts"></dl>
+						<div class="modal-actions">
+							<button id="file-details-close" type="button" class="btn btn-secondary" autofocus>Close</button>
+						</div>
+					</div>
+				</dialog>
 
 				<dialog id="item-dialog" class="app-dialog modal-backdrop" aria-labelledby="item-title" aria-describedby="item-name" hidden>
 					<form id="item-form" class="modal-card">
@@ -371,7 +398,7 @@
 								<p>Loading preview…</p>
 							</div>
 							<div id="preview-error" class="alert alert-error preview-error" role="alert" hidden></div>
-							<p id="preview-details" class="preview-details" hidden></p>
+							<dl id="preview-details" class="preview-details file-details-facts" hidden></dl>
 							<img id="preview-image" class="preview-image" alt="" hidden>
 							<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
 								<div class="pdf-toolbar">

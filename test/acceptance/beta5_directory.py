@@ -341,7 +341,7 @@ class DirectoryUX(BackendFixture):
 
         def delete():
             p.get_by_role("button", name="Actions for quota.txt").click()
-            p.get_by_role("menuitem", name="Delete", exact=True).click()
+            p.get_by_role("menuitem", name="Move to trash", exact=True).click()
             p.get_by_role("button", name="Delete", exact=True).click()
             expect(self.card(file)).to_have_count(0)
             expect(storage).to_have_text("6 B used of 6 B")
@@ -467,13 +467,28 @@ class DirectoryUX(BackendFixture):
 
         page.reload()
         expect(page.locator("#storage-detail")).to_have_text("8 EiB used of 8 EiB")
-        expect(page.locator("#storage-exact")).to_have_text(f"{size:,} B used · {maximum:,} B quota")
+        expect(page.locator("#storage-exact")).to_have_count(0)
         expect(page.get_by_role("progressbar", name="Storage usage")).to_have_attribute("aria-valuenow", "100")
         expect(page.locator("#folder-list > .file-card")).to_have_count(200)
         expect(page.locator("#file-list > .file-card")).to_have_count(100)
         exact_file = page.locator("#file-list .file-card").filter(has=page.get_by_role("button", name="exact.txt", exact=True))
+        expect(exact_file.locator(".file-size")).to_be_hidden()
+        name = exact_file.locator(".card-open")
+        name.press("Shift+F10")
+        page.get_by_role("menuitem", name="File information").press("Enter")
+        details = page.locator("#file-details-dialog")
+        expect(details).to_be_visible()
+        expect(details).to_contain_text("8 EiB")
+        expect(details).not_to_contain_text(f"{size:,} B")
+        page.keyboard.press("Escape")
+        expect(name).to_be_focused()
+
+        page.locator("#view-toggle").press("Enter")
         expect(exact_file.locator(".file-size")).to_have_text("8 EiB")
+        expect(exact_file.locator(".file-size-exact")).to_be_hidden()
+        exact_file.locator("summary").press("Enter")
         expect(exact_file.locator(".file-size-exact")).to_have_text(f"{size:,} B")
+        expect(exact_file.locator(".file-size-exact")).to_be_visible()
 
         page.locator("#file-more").press("Enter")
         expect(page.locator("#file-list > .file-card")).to_have_count(101)
@@ -493,7 +508,7 @@ class DirectoryUX(BackendFixture):
 
         self.sql(f"UPDATE users SET quota_bytes=-1 WHERE id='{self.owner}'")
         page.reload()
-        expect(page.locator("#storage-quota")).to_have_text("Unlimited quota")
+        expect(page.locator("#storage-quota")).to_have_text("No storage limit")
         expect(page.locator(".storage-bar")).to_be_hidden()
         self.sql(f"UPDATE users SET quota_bytes=0 WHERE id='{self.owner}'")
         page.reload()

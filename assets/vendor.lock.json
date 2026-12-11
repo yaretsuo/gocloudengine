@@ -20,7 +20,7 @@
       "purl": "pkg:npm/lucide@0.468.0",
       "files": {
         "lucide.min.js": "d0e2c96358addcc6c537c80de85f984dfd64d2f7de5d3c9b5457ba5d860279e8",
-        "lucide.svg": "0f49d0433d8d306c94fa2d9fdf4a9a202c527e6db70dc2038ee572bc4dc7b5dd",
+        "lucide.svg": "b347ae2590b2e95639cbc3ad8a21ec2eeb4985796efc006797c4d2dda2505fb1",
         "LUCIDE-LICENSE.txt": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc"
       },
       "transform": "Remove the final sourceMappingURL comment from the UMD source. Generate the runtime SVG subset with assets/lucide-sprite.cjs.",

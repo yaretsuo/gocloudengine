@@ -141,7 +141,7 @@ class Administration(BackendFixture):
         expect(page.get_by_text("Ready", exact=True)).to_be_visible()
         self.assertTrue(page.evaluate("""() => {
             const nav = document.getElementById("admin-nav");
-            const main = document.querySelector(".admin-main");
+            const main = document.getElementById("admin-title");
             nav.querySelector('[href="/admin/storage"]').click();
             const first = main.getAnimations()[0];
             nav.querySelector('[href="/admin/users"]').click();
@@ -152,7 +152,7 @@ class Administration(BackendFixture):
         page.evaluate("""() => {
             window.adminHistoryMotion = [];
             addEventListener("popstate", () => {
-                const [motion] = document.querySelector(".admin-main").getAnimations();
+                const [motion] = document.getElementById("admin-title").getAnimations();
                 window.adminHistoryMotion.push([location.pathname, motion?.effect.getTiming().duration ?? 0]);
             });
         }""")

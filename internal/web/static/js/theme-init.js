@@ -10,7 +10,7 @@
 
 	function applyTheme(animate = false) {
 		const dark = preference === "dark" || (preference !== "light" && system.matches);
-		if (animate && toggle?.closest(".app-shell, .access-page") && root.classList.contains("dark") !== dark) {
+		if (animate && root.classList.contains("dark") !== dark) {
 			const duration = Number.parseFloat(getComputedStyle(root).getPropertyValue("--motion-theme"));
 			clearTimeout(transitionTimer);
 			root.classList.toggle("theme-changing", duration > 0);

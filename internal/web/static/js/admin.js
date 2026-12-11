@@ -35,9 +35,8 @@
 	const drawerToggle = get("admin-menu-toggle");
 	const drawerClose = get("admin-drawer-close");
 	const compact = matchMedia("(max-width: 767px)");
-	const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 	const pendingReads = new Set();
-	let me, pageLifetime, refreshPage, refreshButton, activeRoute, routeMotion, leaving = false;
+	let me, pageLifetime, refreshPage, refreshButton, activeRoute, leaving = false;
 	let openDisclosure;
 
 	function node(tag, className = "", value) {
@@ -100,7 +99,7 @@
 		pageLifetime?.abort();
 		pageLifetime = null;
 		activeRoute = null;
-		routeMotion?.cancel();
+		cancelRouteMotion();
 		refreshPage = null;
 		refreshButton = null;
 		me = null;
@@ -691,19 +690,6 @@
 
 	const routeKey = () => location.pathname + location.search;
 
-	function animateRoute() {
-		routeMotion?.cancel();
-		if (reducedMotion.matches) { return; }
-		const style = getComputedStyle(document.documentElement);
-		routeMotion = document.querySelector(".admin-main").animate([
-			{ opacity: .6, transform: "translateY(5px)" },
-			{ opacity: 1, transform: "none" },
-		], {
-			duration: parseFloat(style.getPropertyValue("--motion-route")),
-			easing: style.getPropertyValue("--motion-enter").trim(),
-		});
-	}
-
 	async function renderRoute(focus = false) {
 		if (leaving || activeRoute === routeKey()) { return; }
 		const page = pages[location.pathname];
@@ -734,8 +720,8 @@
 		if (focus) {
 			window.scrollTo(0, 0);
 			title.focus({ preventScroll: true });
+			animateRouteHeading(title);
 		}
-		animateRoute();
 
 		try {
 			const profile = await checkProfile(lifetime.signal);
@@ -807,9 +793,6 @@
 		(nav.querySelector('[aria-current="page"]') || drawerClose).focus();
 	});
 	compact.addEventListener("change", syncCompactLayout);
-	reducedMotion.addEventListener("change", () => {
-		if (reducedMotion.matches) { routeMotion?.cancel(); }
-	});
 	syncCompactLayout();
 
 	document.addEventListener("click", event => {

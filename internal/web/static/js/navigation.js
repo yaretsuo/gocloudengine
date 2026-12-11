@@ -40,7 +40,12 @@ function showRouteSearch(term, debounce = false) {
 		searches.set(key, term);
 		if (searches.size > 32) { searches.delete(searches.keys().next().value); }
 	}
-	showCatalog(term ? "search" : baseView, term, debounce);
+	const view = term ? "search" : baseView;
+	const changed = view !== (catalog?.view ?? "files");
+	showCatalog(view, term, debounce);
+	if (changed) {
+		animateRouteHeading(document.getElementById(catalog ? "catalog-heading" : "directory-heading"));
+	}
 }
 
 function showFolderForAction() {
@@ -74,7 +79,7 @@ function resetRouteView() {
 	directFileParent = null;
 	clearDirectorySelection();
 	thumbnailObserver?.clear();
-	showCatalog("files");
+	showCatalog(null);
 	for (const kind of ["file", "folder"]) {
 		listings[kind]?.controller.abort();
 		delete listings[kind];
@@ -82,7 +87,6 @@ function resetRouteView() {
 	}
 	currentFolderId = null;
 	folderPath = [];
-	document.getElementById("file-browser").hidden = true;
 	document.getElementById("new-folder-form").hidden = true;
 	setRouteControls(false);
 }
@@ -109,6 +113,7 @@ function routeIsCurrent(read) {
 
 async function renderRoute(trigger, focus = true) {
 	routeRead?.controller.abort();
+	cancelRouteMotion();
 	cancelDirectoryDrag();
 	if (!getToken()) { redirectToLogin(); return; }
 	const read = { controller: new AbortController(), epoch: session.read()?.epoch };
@@ -116,6 +121,7 @@ async function renderRoute(trigger, focus = true) {
 	const route = parseFileRoute(location.pathname);
 	const entry = history.state;
 	closeItemMenu();
+	closeFileDetails();
 	closeItemDialog();
 	closeTrashDialog();
 	closeShareModal();
@@ -151,7 +157,9 @@ async function renderRoute(trigger, focus = true) {
 				void loadFolder(folder);
 			}
 			if (focus && !file) {
-				document.getElementById(catalog ? "catalog-heading" : "directory-heading").focus();
+				const heading = document.getElementById(catalog ? "catalog-heading" : "directory-heading");
+				heading.focus();
+				animateRouteHeading(heading);
 			}
 		}
 		if (file) {

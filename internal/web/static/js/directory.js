@@ -77,15 +77,6 @@ function setDirectoryLayout(list, persist = false) {
 	thumbnailObserver?.setLayout(!list);
 	if (persist) {
 		try { localStorage.setItem(directoryLayoutKey, list ? "list" : "grid"); } catch { /* unavailable */ }
-		const motion = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--motion-route"));
-		if (motion > 0) {
-			const sections = document.querySelector(".file-sections");
-			sections.getAnimations().find(animation => animation.id === "directory-layout")?.cancel();
-			sections.animate(
-				[{ opacity: .6 }, { opacity: 1 }],
-				{ duration: motion, easing: "ease-out" },
-			).id = "directory-layout";
-		}
 	}
 }
 
@@ -166,8 +157,12 @@ function handleDirectoryShortcut(event) {
 		return;
 	}
 	if (!directoryIsOpen() || !target.closest("#file-browser")) { return; }
-	const entry = cardEntries.get(target.closest(".file-card"));
-	if (key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey) && !event.altKey) {
+	const card = target.closest(".file-card");
+	const entry = cardEntries.get(card);
+	if (entry && (key === "ContextMenu" || (key === "F10" && event.shiftKey))) {
+		event.preventDefault();
+		openItemMenu(card.querySelector('[data-action="menu"]'), entry, { trigger: target });
+	} else if (key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey) && !event.altKey) {
 		event.preventDefault();
 		selectLoadedCards();
 	} else if (key === "Escape" && selectionMode) {
@@ -208,12 +203,21 @@ function bindDirectoryItems() {
 		const entry = cardEntries.get(card);
 		if (!entry) { return; }
 		const menu = event.target.closest("[data-action='menu']");
-		if (menu) { openItemMenu(menu, entry.item, entry.kind); return; }
+		if (menu) { openItemMenu(menu, entry); return; }
 		const trigger = event.target.closest(".card-open");
 		if (!trigger) { return; }
 		if (selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) { selectFromCard(card, event.shiftKey); }
 		else if (entry.kind === "folder") { openFolder(entry.item); }
 		else { void navigateTo(`/files/${entry.item.id}`, { trigger }); }
+	});
+	directory.addEventListener("contextmenu", event => {
+		const card = event.target.closest(".file-card");
+		const entry = cardEntries.get(card);
+		if (!entry || !directoryIsOpen() || event.defaultPrevented) { return; }
+		event.preventDefault();
+		const trigger = event.target.closest('.card-open, [data-action="menu"], summary') || card.querySelector(".card-open");
+		const point = event.button === 2 ? { x: event.clientX, y: event.clientY } : undefined;
+		openItemMenu(card.querySelector('[data-action="menu"]'), entry, { trigger, point });
 	});
 	document.addEventListener("keydown", handleDirectoryShortcut);
 }

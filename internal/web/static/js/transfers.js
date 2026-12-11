@@ -471,6 +471,7 @@ function updateTransfer(transfer, phase, message, progress = false) {
 	const text = `${uploaded} of ${transfers.length} uploaded${target}`;
 	if (summary.textContent !== text) { summary.textContent = summary.title = text; }
 	renderTransfer(transfer);
+	if (phase === "complete" && uploaded === transfers.length) { setTransfersExpanded(false); }
 }
 
 function createTransfer({ file, remote, folderId, destination, epoch }) {
@@ -563,13 +564,13 @@ async function restoreTransfers(owner, epoch) {
 	const signal = AbortSignal.timeout(30000);
 	const show = (remote) => {
 		if (!validSession(remote) || session.read()?.epoch !== epoch || transfers.some(t => t.remote?.id === remote.id)) { return; }
+		if (document.getElementById("upload-panel").hidden) { showTransfers(); }
 		const transfer = createTransfer({ remote, folderId: remote.folder_id, epoch });
 		if (!applyUploadOutcome(transfer, remote)) {
 			const ready = remote.confirmed_bytes === remote.size;
 			updateTransfer(transfer, "paused", ready ? "Ready for server verification" : "Paused · select the original file to resume");
 		}
 		rememberTransfer(transfer, !["complete", "closed"].includes(transfer.phase));
-		showTransfers();
 	};
 	try {
 		const active = await uploadJSON(transferPath, signal);
@@ -598,6 +599,7 @@ function bindTransfers() {
 	const toggle = document.getElementById("upload-toggle");
 	toggle.addEventListener("click", () => setTransfersExpanded(toggle.getAttribute("aria-expanded") !== "true"));
 	document.getElementById("upload-dismiss").addEventListener("click", () => {
+		if (transfers.some(transfer => !finishedTransfer(transfer))) { return; }
 		document.getElementById("upload-panel").hidden = true;
 		focusCurrentView();
 		document.getElementById("upload-results").replaceChildren();

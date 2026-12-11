@@ -8,7 +8,8 @@ const fileID="00000000-0000-0000-0000-000000000001";
 function deferred(){return Promise.withResolvers();}
 function ui(){
     let value={epoch:"one",access:"private-access",refresh:"private-refresh"};
-    const clicks=[],events=new Map(),status={textContent:"",hidden:true,classList:{toggle(){}}};
+    const clicks=[],events=new Map();
+    const status={textContent:"",hidden:true,classList:{toggle(){},add(){}}},announcement={textContent:""};
     const session={read:()=>value,refresh:async()=>{value={...value,access:"new-access"};return value;}};
     const location={origin:"http://b8.test",pathname:"/",replace(path){this.pathname=path;}};
     class BrowserRequest extends Request{
@@ -18,13 +19,13 @@ function ui(){
     const context=vm.createContext({
         CloudSession:{create:()=>session},
         window:{location,addEventListener:(type,fn)=>events.set(type,fn)},
-        document:{addEventListener(){},getElementById:id=>id==='status'?status:null,querySelector:()=>null,
+        document:{addEventListener(){},getElementById:id=>({status,"status-announcement":announcement})[id]??null,querySelector:()=>null,
             body:{appendChild(){}},createElement:()=>({click(){clicks.push(this.href)},remove(){}})},
         location,Request:BrowserRequest,Response,Headers,URL,URLSearchParams,FormData,Blob,File,AbortController,DOMException,Uint8Array,
         setTimeout:()=>1,clearTimeout(){},
     });
     vm.runInContext(app,context);
-    return {context,session,clicks,status,setSession(v){value=v},getSession:()=>value,
+    return {context,session,clicks,status,announcement,setSession(v){value=v},getSession:()=>value,
         storageChange(){events.get('storage')({key:'gce.session.epoch'})}};
 }
 
@@ -121,6 +122,7 @@ test("foreign/JWT download URLs are rejected without leaking their value",async(
         const h=ui();h.context.fetch=async()=>Response.json({url});
         await h.context.downloadFile({id:fileID,name:'file'});
         assert.equal(h.clicks.length,0);assert.ok(!h.status.textContent.includes('private-access'));
+        assert.equal(h.announcement.textContent,h.status.textContent);
     }
 });
 

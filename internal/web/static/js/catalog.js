@@ -21,12 +21,13 @@ function catalogTime(label, value) {
 function showCatalog(view, query = "", debounce = false) {
 	clearTimeout(searchTimer);
 	if (view !== "files") {
+		closeItemMenu();
 		cancelDirectoryDrag();
 		clearDirectorySelection();
 	}
 	thumbnailObserver?.setVisible(view === "files");
 	catalog?.controller.abort();
-	catalog = view === "files" ? null : {
+	catalog = view === "files" || !view ? null : {
 		view, query, controller: new AbortController(), epoch: session.read()?.epoch,
 		seen: new Set(), cursor: null, loading: false, loaded: false, ready: !debounce,
 	};
@@ -40,19 +41,20 @@ function showCatalog(view, query = "", debounce = false) {
 	panel.classList.toggle("trash-catalog", view === "trash");
 	panel.classList.toggle("shares-catalog", view === "shares");
 	document.getElementById("sidebar-actions").hidden = !catalog;
-	document.getElementById("file-browser").hidden = Boolean(catalog);
+	document.getElementById("file-browser").hidden = view !== "files";
 	document.getElementById("trash-quota").hidden = view !== "trash";
 	document.getElementById("trash-actions").hidden = true;
 	document.getElementById("search-count").hidden = true;
 	document.getElementById("trash-cleanup").hidden = true;
-	for (const control of document.querySelectorAll("[data-catalog-view]")) {
-		if (control.dataset.catalogView === (view === "search" ? baseView : view)) { control.setAttribute("aria-current", "page"); }
-		else { control.removeAttribute("aria-current"); }
+	if (view) {
+		for (const control of document.querySelectorAll("[data-catalog-view]")) {
+			if (control.dataset.catalogView === (view === "search" ? baseView : view)) { control.setAttribute("aria-current", "page"); }
+			else { control.removeAttribute("aria-current"); }
+		}
 	}
 	if (view !== "search") { document.getElementById("global-search").value = ""; }
 	const list = document.getElementById("catalog-results");
 	list.replaceChildren();
-	list.classList.remove("listing-arrival");
 	if (!catalog) { return; }
 	document.getElementById("catalog-heading").textContent = catalogTitles[view];
 	document.getElementById("catalog-more").hidden = true;
@@ -110,7 +112,6 @@ async function loadCatalogResults(request) {
 			firstNew ||= row;
 		}
 		list.appendChild(rows);
-		if (firstNew && !request.loaded) { list.classList.add("listing-arrival"); }
 		request.loaded = true;
 		request.cursor = response.data.next_cursor || null;
 		more.textContent = "Show more";
@@ -174,6 +175,9 @@ function catalogRow(request, item) {
 		const path = `/${item.kind}s/${item.id}`;
 		const open = catalogButton(item.name, "catalog-row-name", (trigger) => navigateTo(path, { trigger }));
 		open.dataset.objectPath = path;
+		if (item.kind === "file" && item.path?.endsWith(`/${item.name}`)) {
+			open.dataset.fileLocation = `My files${item.path.slice(0, -(item.name.length + 1))}`;
+		}
 		open.title = item.name;
 		name.replaceWith(open);
 		const size = item.kind === "file" ? fileSize(item) : null;
@@ -441,27 +445,17 @@ async function checkTrashCleanup(watch) {
 
 	trashWatch = null;
 	const request = catalog?.view === "trash" ? catalog : null;
-	const fades = [];
 	let removed = false;
-	const duration = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--motion-hover"));
 	for (const [key, { item, row }] of request?.trash || []) {
 		if (!item.purging) { continue; }
 		if (row.contains(document.activeElement)) { focusCurrentView(); }
 		request.trash.delete(key);
 		removed = true;
-		if (duration > 0) {
-			row.inert = true;
-			const fade = row.animate([{ opacity: 1 }, { opacity: 0 }], { duration, fill: "forwards", easing: "ease-out" });
-			fades.push(fade.finished.catch(() => {}).then(() => row.remove()));
-		} else {
-			row.remove();
-		}
+		row.remove();
 	}
 	if (watch.pending || watch.refreshQuota || removed) { void loadProfile(); }
 	if (!request) { return; }
 	updateTrashControls(request);
-	await Promise.all(fades);
-	if (!currentCatalog(request)) { return; }
 	if (request.refreshAfterCleanup && !trashWatch) {
 		showCatalog("trash");
 	} else if (!request.trash.size && !request.cursor && !request.loading) {

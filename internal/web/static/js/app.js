@@ -6,6 +6,7 @@ let currentFolderId = null; // null = root
 let folderPath = []; // [{ id, name }] from root to the current folder
 let statusTimer = null;
 let menuSelection = null;
+let fileDetailsTrigger = null;
 let shareTrigger = null;
 let previewUrl = null;
 let previewRequest = null;
@@ -31,6 +32,20 @@ function iconMarkup(name) {
 }
 
 /* ---------------- focus and dialogs ---------------- */
+
+let routeMotionTarget;
+
+function cancelRouteMotion() {
+	routeMotionTarget?.classList.remove("route-arrival");
+}
+
+function animateRouteHeading(heading) {
+	cancelRouteMotion();
+	// Commit the removal when the next route reuses this same heading.
+	if (routeMotionTarget === heading) { heading.getAnimations(); }
+	routeMotionTarget = heading;
+	heading.classList.add("route-arrival");
+}
 
 function containTab(event) {
 	if (event.key !== "Tab") { return; }
@@ -83,7 +98,7 @@ function bindDialog(dialog, close) {
 	});
 }
 
-/* ---------------- mobile sidebar ---------------- */
+/* ---------------- workspace sidebar ---------------- */
 
 let desktopLayout;
 
@@ -110,10 +125,10 @@ function setSidebarOpen(open) {
 	} else {
 		sidebar.removeAttribute("role");
 		sidebar.removeAttribute("aria-modal");
-		if (compact && (wasOpen || sidebar.contains(focused))) {
-			toggle.focus();
-		} else if (!compact && (focused === toggle || focused === close)) {
+		if (!compact && (focused === toggle || focused === close)) {
 			document.getElementById("files-home").focus();
+		} else if (compact && (wasOpen || sidebar.contains(focused))) {
+			toggle.focus();
 		}
 	}
 }
@@ -148,7 +163,7 @@ function reloadIfSessionChanged() {
 window.addEventListener("storage", event => {
 	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
 });
-window.addEventListener("pagehide", () => { pageParked = true; });
+window.addEventListener("pagehide", () => { pageParked = true; cancelRouteMotion(); });
 window.addEventListener("pageshow", event => {
 	if (!event.persisted) { return; }
 	pageParked = reloadingSessionPage = false;
@@ -281,12 +296,21 @@ function errorMessage(err) {
 function showStatus(msg, isError) {
 	const el = document.getElementById("status");
 	if (!el) { return; }
+	if (!el.hidden) {
+		el.classList.remove("status-arrival");
+		el.getAnimations();
+	}
+	const announcement = document.getElementById("status-announcement");
 	el.textContent = msg;
 	el.classList.toggle("error", !!isError);
 	el.hidden = false;
+	el.classList.add("status-arrival");
+	announcement.textContent = msg;
 	if (statusTimer) { clearTimeout(statusTimer); }
 	statusTimer = setTimeout(() => {
+		el.classList.remove("status-arrival");
 		el.hidden = true;
+		announcement.textContent = "";
 		statusTimer = null;
 	}, isError ? 6000 : 3500);
 }
@@ -420,17 +444,32 @@ function bindSettingsNavigation() {
 		link,
 		panel: document.getElementById(link.hash.slice(1)),
 	}));
+	const revealCurrent = () => {
+		if (nav.scrollWidth <= nav.clientWidth) { return; }
+		const strip = nav.getBoundingClientRect();
+		const tab = nav.querySelector('[aria-current="page"]').getBoundingClientRect();
+		if (tab.left < strip.left) { nav.scrollLeft -= Math.ceil(strip.left - tab.left); }
+		else if (tab.right > strip.right) { nav.scrollLeft += Math.ceil(tab.right - strip.right); }
+	};
+	let activeHash;
 	const showCategory = (focus = false) => {
 		const hash = settingsSections.has(location.hash) ? location.hash : "#two-factor";
+		const changed = hash !== activeHash;
+		activeHash = hash;
 		for (const { link, panel } of categories) {
 			const active = link.hash === hash;
 			panel.hidden = !active;
 			if (active) {
 				link.setAttribute("aria-current", "page");
-				if (focus) { panel.querySelector("h2").focus({ preventScroll: true }); }
 			} else {
 				link.removeAttribute("aria-current");
 			}
+		}
+		if (changed) { revealCurrent(); }
+		if (focus) {
+			const heading = document.getElementById(hash.slice(1)).querySelector("h2");
+			heading.focus({ preventScroll: true });
+			if (changed) { animateRouteHeading(heading); }
 		}
 	};
 	nav.addEventListener("click", (event) => {
@@ -442,6 +481,7 @@ function bindSettingsNavigation() {
 	});
 	window.addEventListener("hashchange", () => showCategory(true));
 	showCategory();
+	void document.fonts.ready.then(revealCurrent);
 }
 
 async function loadSetupProfile() {
@@ -817,8 +857,6 @@ async function loadCatalogPage(kind, restoreFocus) {
 		const offset = list?.childElementCount ?? 0;
 		renderCards(kind, items, list);
 		list?.classList.toggle("dense-grid", page.ids.size >= 100);
-		if (!append && items.length) { list?.classList.add("listing-arrival"); }
-
 		firstNewCard = items.length ? list?.children[offset] : null;
 		page.loaded = true;
 		page.cursor = data.next_cursor || null;
@@ -851,12 +889,15 @@ function reloadListing(kind, folderId, preserveFocus = false) {
 	let restoreFocus;
 	if (preserveFocus && list?.contains(focused)) {
 		const id = focused.closest(".file-card")?.dataset.id;
-		if (id) { restoreFocus = { id, control: focused.matches(".card-open") ? ".card-open" : "[data-action=menu]" }; }
+		if (id) {
+			const control = focused.matches("summary") ? "summary" : focused.matches(".card-open") ? ".card-open" : "[data-action=menu]";
+			restoreFocus = { id, control };
+		}
 		document.getElementById(`${kind}s-heading`)?.focus({ preventScroll: true });
 	}
 	listings[kind]?.controller.abort();
 	if (kind === "file") { thumbnailObserver?.clear(); }
-	list?.classList.remove("dense-grid", "listing-arrival");
+	list?.classList.remove("dense-grid");
 	listings[kind] = { folderId, controller: new AbortController(), ids: new Set(), cursor: null, loaded: false, loading: false, error: "" };
 	list?.replaceChildren();
 	setCount(`${kind}-count`, "—");
@@ -943,19 +984,20 @@ function renderCards(kind, items, list) {
 		card.innerHTML = `
 			<span class="file-icon ${visual.cls}">${iconMarkup(visual.icon)}</span>
 			<div class="file-card-body">
-				<button class="file-name card-open" type="button"></button>
-				<p class="file-meta">
-					<span>${visual.label}</span>
+				<button class="file-name card-open" type="button" aria-keyshortcuts="Shift+F10 ContextMenu"></button>
+				<div class="file-meta">
+					<span class="file-type">${visual.label}</span>
 					${size ? `<span class="file-size">${size.text}</span>` : ""}
 					<span class="file-date">${date}</span>
-					${size?.exact ? `<span class="file-size-exact">${size.exact}</span>` : ""}
-				</p>
+					${size?.exact ? `<details class="file-size-details"><summary>Exact bytes</summary><span class="file-size-exact">${size.exact}</span></details>` : ""}
+				</div>
 			</div>
 			<button class="icon-btn file-card-actions" type="button" data-action="menu" title="More actions"
-				aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">${iconMarkup("ellipsis")}</button>`;
+				aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false" aria-keyshortcuts="Shift+F10 ContextMenu">${iconMarkup("ellipsis")}</button>`;
 		const name = card.querySelector(".file-name");
 		name.textContent = item.name;
 		name.title = item.name;
+		card.querySelector("summary")?.setAttribute("aria-label", `Exact bytes for ${item.name}`);
 		if (previewable) { name.setAttribute("aria-label", `Preview ${item.name}`); }
 		card.querySelector("[data-action='menu']").setAttribute("aria-label", `Actions for ${item.name}`);
 		const entry = { item, kind, key: moveKey(kind, item.id) };
@@ -1380,7 +1422,7 @@ async function openPreview(file, trigger) {
 	if (spinner) { spinner.hidden = !previewable; }
 	document.getElementById("preview-download").hidden = isPDF;
 	document.getElementById("pdf-download").hidden = !isPDF;
-	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File details";
+	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File information";
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
 	const size = fileSize(file);
@@ -1389,7 +1431,7 @@ async function openPreview(file, trigger) {
 	headerMeta.hidden = !previewable;
 	headerMeta.textContent = metadata;
 	headerMeta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
-	details.textContent = [metadata, size.exact, "Preview is unavailable for this file type."].filter(Boolean).join(" · ");
+	if (!previewable) { renderFileInformation(details, file, trigger?.dataset.fileLocation); }
 	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
 	updatePDFControls();
 	showDialog(modal);
@@ -1501,23 +1543,17 @@ function profileStorage(profile) {
 	const unlimited = profile?.quota_unlimited === true;
 	const used = byteCount(profile?.used_bytes_exact ?? profile?.used_bytes);
 	const quota = unlimited ? null : byteCount(profile?.quota_bytes_exact ?? profile?.quota_bytes);
-	return { used, quota, usage: formatBytes(used), limit: formatBytes(quota, unlimited) };
+	return { used, quota, unlimited, usage: formatBytes(used), limit: formatBytes(quota, unlimited) };
 }
 
 function renderStorageUsage(profile) {
 	const { rounded } = StorageMetrics;
-	const { used, quota, usage, limit } = profileStorage(profile);
+	const { used, quota, unlimited, usage, limit } = profileStorage(profile);
 	const detail = document.getElementById("storage-detail");
 	detail.textContent = quota > 0n ? `${usage.text} used of ${limit.text}` : `${usage.text} used`;
 	const quotaLabel = document.getElementById("storage-quota");
 	quotaLabel.hidden = quota > 0n;
-	quotaLabel.textContent = `${limit.text} quota`;
-	const exact = document.getElementById("storage-exact");
-	exact.textContent = [
-		usage.exact && `${usage.exact} used`,
-		limit.exact && `${limit.exact} quota`,
-	].filter(Boolean).join(" · ");
-	exact.hidden = !exact.textContent;
+	quotaLabel.textContent = unlimited ? "No storage limit" : `${limit.text} quota`;
 
 	const storageText = document.getElementById("storage-text");
 	const fill = document.getElementById("storage-fill");
@@ -1543,22 +1579,27 @@ function renderStorageUsage(profile) {
 
 /* ---------------- file menu & sharing ---------------- */
 
-function openItemMenu(button, item, kind) {
+function openItemMenu(button, { item, kind, key }, { trigger = button, point } = {}) {
 	const menu = document.getElementById("file-menu");
-	if (!menu) { return; }
-	if (menuSelection?.trigger === button) {
+	if (!point && menuSelection?.button === button) {
 		closeItemMenu(true);
 		return;
 	}
 	closeItemMenu();
 
-	menuSelection = { item, kind, trigger: button };
+	const batch = selectedEntries.size > 1 && selectedEntries.has(key);
+	menuSelection = { item, kind, button, trigger, point, batch };
 	menu.querySelectorAll("[data-file-only]").forEach((el) => { el.hidden = kind !== "file"; });
+	menu.querySelector('[data-menu-action="open-folder"]').hidden = kind !== "folder";
+	menu.querySelector('[data-menu-action="preview"]').hidden = kind !== "file" || !isPreviewable(item);
+	menu.querySelector('[data-menu-action="move"] [data-menu-label]').textContent = batch ? "Move selected" : "Move";
+	menu.querySelector('[data-menu-action="delete"] [data-menu-label]').textContent = batch ? "Move selected to trash" : "Move to trash";
 	button.setAttribute("aria-expanded", "true");
 
 	menu.hidden = false;
 	menu.inert = false;
 	menu.removeAttribute("aria-hidden");
+	menu.scrollTop = 0;
 	positionItemMenu();
 
 	const firstItem = menu.querySelector(".context-menu-item:not([hidden])");
@@ -1567,40 +1608,99 @@ function openItemMenu(button, item, kind) {
 
 function positionItemMenu() {
 	if (!menuSelection) { return; }
-	const button = menuSelection.trigger;
+	const { button, point } = menuSelection;
 	const menu = document.getElementById("file-menu");
 	const rect = button.getBoundingClientRect();
-	if (!button.isConnected || !rect.height || rect.bottom < 0 || rect.top >= window.innerHeight) {
-		closeItemMenu();
+	const anchor = point ? button.closest(".file-card")?.getBoundingClientRect() ?? rect : rect;
+	const workspace = document.getElementById("drop-zone").getBoundingClientRect();
+	const pointerLeftCard = point && (point.x < anchor.left || point.x > anchor.right ||
+		point.y < Math.max(anchor.top, workspace.top) || point.y > Math.min(anchor.bottom, workspace.bottom));
+	if (!button.isConnected || !anchor.height || anchor.bottom <= workspace.top || anchor.top >= workspace.bottom || pointerLeftCard) {
+		closeItemMenu(true);
 		return;
 	}
-	const menuRect = menu.getBoundingClientRect();
 
-	let left = rect.right - menuRect.width;
-	let top = rect.bottom + 6;
-	if (left < 8) { left = 8; }
-	if (left + menuRect.width > window.innerWidth - 8) {
-		left = window.innerWidth - menuRect.width - 8;
-	}
-	if (top + menuRect.height > window.innerHeight - 8) {
-		top = rect.top - menuRect.height - 6;
-	}
-	if (top < 8) { top = 8; }
-
-	menu.style.left = `${left}px`;
-	menu.style.top = `${top}px`;
+	const width = menu.offsetWidth;
+	const height = menu.offsetHeight;
+	const right = window.innerWidth - width - 8;
+	const bottom = window.innerHeight - height - 8;
+	let left = point?.x ?? rect.right - width;
+	let top = point?.y ?? rect.bottom + 6;
+	if (point && left > right) { left -= width; }
+	if (top > bottom) { top = (point?.y ?? rect.top - 6) - height; }
+	menu.style.left = `${Math.max(8, Math.min(left, right))}px`;
+	menu.style.top = `${Math.max(8, Math.min(top, bottom))}px`;
 }
 
 function closeItemMenu(restoreFocus = false) {
 	if (!menuSelection) { return; }
-	const { trigger } = menuSelection;
+	const { button, trigger } = menuSelection;
 	menuSelection = null;
 	const menu = document.getElementById("file-menu");
 	menu.inert = true;
 	menu.hidden = true;
 	menu.setAttribute("aria-hidden", "true");
-	trigger.setAttribute("aria-expanded", "false");
-	if (restoreFocus && trigger.isConnected) { trigger.focus({ preventScroll: true }); }
+	button.setAttribute("aria-expanded", "false");
+	if (restoreFocus) { focusCurrentView(trigger); }
+}
+
+const fileFormatNames = new Map([
+	["application/pdf", "PDF document"],
+	["image/jpeg", "JPEG image"], ["image/png", "PNG image"], ["image/gif", "GIF image"],
+	["image/webp", "WebP image"], ["image/avif", "AVIF image"], ["image/svg+xml", "SVG image"],
+	["image/bmp", "Bitmap image"], ["image/tiff", "TIFF image"], ["image/heic", "HEIC image"],
+	["text/plain", "Plain text"], ["text/markdown", "Markdown document"], ["text/html", "HTML document"],
+	["text/csv", "CSV spreadsheet"], ["application/json", "JSON document"],
+	["application/zip", "ZIP archive"], ["application/gzip", "Gzip archive"],
+	["application/x-7z-compressed", "7-Zip archive"], ["application/vnd.rar", "RAR archive"],
+	["application/msword", "Word document"], ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Word document"],
+	["application/vnd.ms-excel", "Excel spreadsheet"], ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Excel spreadsheet"],
+	["application/vnd.ms-powerpoint", "PowerPoint presentation"], ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "PowerPoint presentation"],
+	["audio/mpeg", "MP3 audio"], ["audio/wav", "WAV audio"], ["audio/flac", "FLAC audio"],
+	["video/mp4", "MP4 video"], ["video/webm", "WebM video"], ["video/quicktime", "QuickTime video"],
+]);
+
+function renderFileInformation(list, file, location) {
+	const mime = (file.mime || "").split(";", 1)[0].trim().toLowerCase();
+	if (!location) {
+		if (file.folder_id === null) { location = "My files"; }
+		else if (folderPath.at(-1)?.id === file.folder_id && folderPath.length) {
+			location = ["My files", ...folderPath.map(folder => folder.name)].join(" / ");
+		}
+	}
+	const facts = [
+		["Type", fileFormatNames.get(mime) ?? fileVisual(file).label],
+		["Size", fileSize(file).text],
+		["Location", location],
+		["Created", formatDate(file.created_at)],
+	];
+	const rows = document.createDocumentFragment();
+	for (const [label, value] of facts) {
+		if (!value) { continue; }
+		const row = document.createElement("div");
+		const term = document.createElement("dt");
+		const detail = document.createElement("dd");
+		term.textContent = label;
+		detail.textContent = value;
+		row.append(term, detail);
+		rows.append(row);
+	}
+	list.replaceChildren(rows);
+}
+
+function openFileDetails(file, trigger) {
+	const dialog = document.getElementById("file-details-dialog");
+	document.getElementById("file-details-name").textContent = file.name;
+	renderFileInformation(document.getElementById("file-details-facts"), file);
+	fileDetailsTrigger = trigger;
+	showDialog(dialog);
+}
+
+function closeFileDetails() {
+	const dialog = document.getElementById("file-details-dialog");
+	if (!dialog.open) { return; }
+	hideDialog(dialog, fileDetailsTrigger);
+	fileDetailsTrigger = null;
 }
 
 function openShareModal(file, url, expiresAt, trigger) {
@@ -1677,8 +1777,13 @@ function bindItemMenu() {
 		const selection = menuSelection;
 		if (!action || !selection) { return; }
 		closeItemMenu(true);
-		if (action === "download") { void downloadFile(selection.item); }
-		else { openItemDialog(action, selection); }
+		if (action === "preview") { void navigateTo(`/files/${selection.item.id}`, { trigger: selection.trigger }); }
+		else if (action === "open-folder") { openFolder(selection.item); }
+		else if (action === "download") { void downloadFile(selection.item); }
+		else if (action === "details") { openFileDetails(selection.item, selection.trigger); }
+		else if (selection.batch && (action === "move" || action === "delete")) {
+			openDirectoryBatch(action, selection.trigger);
+		} else { openItemDialog(action, selection); }
 	});
 
 	menu.addEventListener("keydown", (e) => {
@@ -1699,15 +1804,22 @@ function bindItemMenu() {
 		}
 	});
 
-	document.addEventListener("click", (e) => {
-		if (!menuSelection) { return; }
+	const dismissOutside = (e) => {
+		if (!menuSelection || e.defaultPrevented) { return; }
 		const path = e.composedPath();
-		if (!path.includes(menu) && !path.includes(menuSelection.trigger)) {
-			closeItemMenu();
+		if (!path.includes(menu) && (e.type === "contextmenu" || !path.includes(menuSelection.button))) {
+			const active = document.activeElement;
+			closeItemMenu(menu.contains(active) || active === document.body);
 		}
-	});
+	};
+	document.addEventListener("click", dismissOutside);
+	document.addEventListener("contextmenu", dismissOutside);
 	window.addEventListener("resize", positionItemMenu);
-	window.addEventListener("scroll", positionItemMenu, true);
+	window.addEventListener("scroll", (event) => {
+		if (event.target !== menu) { positionItemMenu(); }
+	}, true);
+	bindDialog(document.getElementById("file-details-dialog"), closeFileDetails);
+	document.getElementById("file-details-close").addEventListener("click", closeFileDetails);
 
 	if (modal) {
 		bindDialog(modal, closeShareModal);
@@ -2148,6 +2260,9 @@ function bindIndex() {
 		}
 	});
 	newFolderCancel.addEventListener("click", closeForm);
+	newFolderForm.addEventListener("keydown", (event) => {
+		if (event.key === "Escape") { event.preventDefault(); closeForm(); }
+	});
 
 	signOutBtn.addEventListener("click", async () => {
 		const originalSession = session.read();
@@ -2162,7 +2277,10 @@ function bindIndex() {
 	desktopLayout = window.matchMedia("(min-width: 1024px)");
 	closeSidebar();
 	desktopLayout.addEventListener("change", closeSidebar);
-	sidebarToggle.addEventListener("click", () => { closeItemMenu(); setSidebarOpen(true); });
+	sidebarToggle.addEventListener("click", () => {
+		closeItemMenu();
+		setSidebarOpen(true);
+	});
 	sidebarClose.addEventListener("click", closeSidebar);
 	sidebarBackdrop.addEventListener("click", closeSidebar);
 	const accountLink = sidebar.querySelector(".account-link");

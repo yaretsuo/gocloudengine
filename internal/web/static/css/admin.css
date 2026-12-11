@@ -19,6 +19,7 @@
 .admin-nav .sidebar-link[aria-current="page"] { border-color: var(--line); }
 .admin-sidebar-footer { margin-block-start: auto; min-width: 0; }
 .admin-profile {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: 9px;
@@ -37,7 +38,7 @@
 	color: var(--accent);
 	background: var(--accent-soft);
 	font-weight: var(--weight-semibold);
-	transition: color var(--motion-theme) var(--motion-enter), background-color var(--motion-theme) var(--motion-enter);
+	transition: color var(--motion-theme) var(--motion-ease), background-color var(--motion-theme) var(--motion-ease);
 }
 .admin-profile-info { flex: 1; min-inline-size: 0; }
 .admin-profile-email { font-size: 11px; }
@@ -47,7 +48,16 @@
 	text-overflow: ellipsis;
 	cursor: pointer;
 }
-.admin-profile-email > p { margin-block-start: var(--space-1); }
+.admin-profile-email > p {
+	position: absolute;
+	inset: auto 0 calc(100% + var(--space-1));
+	z-index: 1;
+	padding: var(--space-2);
+	border: var(--border);
+	border-radius: var(--radius-control);
+	background: var(--panel);
+	box-shadow: var(--shadow-float);
+}
 .admin-workspace, .admin-main { min-width: 0; }
 .admin-bar, .admin-bar-label, .admin-heading, .admin-actions, .admin-section-head, .admin-drawer-head {
 	display: flex;
@@ -63,9 +73,10 @@
 	font-weight: 550;
 }
 .admin-bar-label svg, .admin-section-title svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
-.admin-body #theme-toggle { background-color: var(--surface); transition-duration: var(--motion-theme); }
-.admin-body #theme-toggle:hover { background-color: var(--surface-hover); transition-duration: var(--motion-hover); }
-.admin-body #theme-toggle:active { transition-duration: var(--motion-press); }
+.admin-body #theme-toggle { background-color: var(--surface); }
+@media (hover: hover) {
+	.admin-body #theme-toggle:hover { background-color: var(--surface-hover); }
+}
 .admin-main { max-width: 1500px; margin-inline: auto; padding: 27px 34px 36px; }
 .admin-heading { flex-wrap: wrap; margin-block-end: var(--space-6); }
 .admin-heading > div:first-child { min-width: 0; }
@@ -83,7 +94,7 @@
 .admin-content [aria-busy="true"]:empty { min-height: 60px; }
 .admin-section-title { margin: 0; font-size: var(--type-label); font-weight: var(--weight-semibold); line-height: 1.4; letter-spacing: -.01em; }
 #admin-status { margin-block-end: var(--space-4); }
-#admin-status:not([hidden]) { animation: admin-disclosure-in var(--motion-toast) var(--motion-enter); }
+#admin-status:not([hidden]) { animation: reveal-opacity var(--motion-toast) var(--motion-ease); }
 
 .admin-summary {
 	display: grid;
@@ -260,7 +271,7 @@
 	border-inline-end: var(--border);
 	background: var(--sidebar-bg);
 	box-shadow: inset -1px 0 var(--glass-edge), var(--shadow-dialog);
-	animation: admin-drawer-in var(--motion-drawer) var(--motion-enter);
+	animation: admin-drawer-in var(--motion-drawer) var(--motion-ease);
 }
 .admin-drawer-head h2 { margin: 0; font-size: var(--type-label); font-weight: var(--weight-semibold); }
 .admin-drawer-links { display: flex; flex: 1; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
@@ -340,7 +351,7 @@
 		border-radius: var(--radius-card);
 		box-shadow: var(--shadow-float);
 	}
-	.admin-disclosure[open] > :not(summary) { animation: admin-disclosure-in var(--motion-menu) var(--motion-enter); }
+	.admin-disclosure[open] > :not(summary) { animation: admin-disclosure-in var(--motion-menu) var(--motion-ease); }
 	.admin-filter-fields { inset: calc(100% + 5px) 0 auto; }
 	.admin-table-scroll { overflow: visible; }
 	.admin-table, .admin-table tbody { display: block; min-width: 0; }
@@ -382,13 +393,15 @@
 @media (max-width: 360px) {
 	.admin-actions .btn-primary svg { display: none; }
 }
-@media (max-width: 767px), (pointer: coarse) {
+@media (max-width: 767px), (pointer: coarse), (any-pointer: coarse) {
 	.admin-body :is(.btn, .icon-btn, .input, .sidebar-link, .admin-setup-link),
-	.admin-body .admin-table td .btn { min-height: var(--touch-target); min-width: var(--touch-target); }
+	.admin-body .admin-table td .btn, #admin-account { min-height: var(--touch-target); min-width: var(--touch-target); }
 	.admin-body .input { min-width: 0; font-size: 16px; }
+	#admin-account { align-content: center; }
 }
 @media (prefers-reduced-motion: reduce) {
-	.admin-actions [aria-busy="true"] svg { animation: none; }
+	.admin-actions [aria-busy="true"] svg, .admin-drawer-panel, .admin-disclosure[open] > :not(summary),
+	#admin-status:not([hidden]) { animation: none; }
 }
 
 .admin-exact summary, .admin-exact-memory summary { cursor: pointer; }
