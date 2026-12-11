@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -157,7 +158,8 @@ func TestMigrationRunnerDirtyAndInvalidStates(t *testing.T) {
 			require.Equal(t, 1, count, "dirty must not execute application DDL")
 		})
 	}
-	for _, rows := range []string{"(0,false)", "(-1,false)", "(-2,true)", "(1,false),(2,false)", "(17,false)"} {
+	futureVersion := fmt.Sprintf("(%d,false)", math.MaxInt64)
+	for _, rows := range []string{"(0,false)", "(-1,false)", "(-2,true)", "(1,false),(2,false)", futureVersion} {
 		t.Run(rows, func(t *testing.T) {
 			db, _ := legacyMigrationFixture(t, 0)
 			_, err := db.Exec(`INSERT INTO schema_migrations VALUES` + rows)
