@@ -166,7 +166,8 @@ jobs:
       - name: Account password and Back/Forward on Chromium and Firefox
         run: |
           set -euo pipefail
-          export PATH="$(pg_config --bindir):$PATH"
+          PATH="$(pg_config --bindir):$PATH"
+          export PATH
           export GCE_PASSWORD_STAND_BINARY="$GCE_TEST_BINARY"
           export GCE_PASSWORD_STAND_PORT=18050
           stand_url="http://127.0.0.1:$GCE_PASSWORD_STAND_PORT"
