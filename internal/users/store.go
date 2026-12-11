@@ -132,13 +132,14 @@ func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, err
 		SELECT u.id, u.email, u.quota_bytes, u.created_at,
 		       COALESCE((SELECT sum(size) FROM files WHERE owner_id=u.id), 0),
 		       LEAST(COALESCE((SELECT sum(reserved_bytes) FROM upload_operations
-		                     WHERE owner_id=u.id AND state='pending'),0),9223372036854775807)::bigint
+		                     WHERE owner_id=u.id AND state='pending'),0),9223372036854775807)::bigint,
+		       COALESCE(u.otp_secret,'') <> ''
 		FROM users u
 		WHERE u.id = $1`
 
 	var p Profile
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
-		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes, &p.ReservedBytes,
+		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes, &p.ReservedBytes, &p.TOTPEnabled,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Profile{}, apperr.NotFound("user not found")

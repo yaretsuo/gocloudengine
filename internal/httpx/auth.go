@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,7 @@ type SessionIdentity struct {
 	FamilyID        uuid.UUID
 	SecurityVersion int64
 	MFA             bool
+	ValidUntil      time.Time
 }
 
 // SessionFrom returns the access identity established by RequireAuth.

@@ -100,11 +100,20 @@ class Navigation(BackendFixture):
 
         for link in ("//example.invalid", "https://example.invalid", "/files?token=bogus"):
             self.assertEqual(p.evaluate("link => loginReturnPath(link)", link), "/files")
-        p.goto(self.url + "/login?" + urlencode({"return": "//example.invalid"}))
-        p.locator("#email").fill(self.email)
-        p.locator("#password").fill(self.password)
-        p.locator("#login-submit").press("Enter")
+        unsafe_return = self.url + "/login?" + urlencode({"return": "//example.invalid"})
+        epoch = p.evaluate("session.read().epoch")
+        p.goto(unsafe_return)
         self.verify_route("/files", "My files")
+        self.assertEqual(p.evaluate("session.read().epoch"), epoch)
+
+        fresh = self.browser.new_context()
+        self.addCleanup(fresh.close)
+        login = fresh.new_page()
+        login.goto(unsafe_return)
+        login.locator("#email").fill(self.email)
+        login.locator("#password").fill(self.password)
+        login.locator("#login-submit").press("Enter")
+        self.verify_route("/files", "My files", login)
 
     def test_search_and_preview_follow_history(self):
         p = self.page
@@ -234,7 +243,7 @@ class Navigation(BackendFixture):
         p = self.page
         self.login()
         token = p.evaluate("session.read().access")
-        file = small_file("shared.txt")
+        file = {**small_file("shared.txt"), "buffer": b"share data".ljust(2048, b" ")}
         file_id = self.upload(file)
         status, data = self.request(f"/api/v1/files/{file_id}/shares", token=token, data={}, method="POST")
         self.assertEqual(status, 201)
@@ -256,6 +265,11 @@ class Navigation(BackendFixture):
         self.assertIn("no-store", landing.headers["cache-control"])
         self.assertNotIn(share["token"], landing.text())
         expect(p.get_by_role("heading", name=file["name"], exact=True)).to_be_visible()
+        expect(p.locator("#public-file-size")).to_have_text("2 KiB")
+        expect(p.locator("#public-size-exact")).to_have_text("2,048 B")
+        expect(p.locator(".public-file-meta")).to_contain_text("text/plain")
+        self.assertNotIn(self.email, landing.text())
+        self.assertNotIn(file_id, landing.text())
         with p.expect_download() as downloading:
             p.get_by_role("link", name="Download file", exact=True).click()
         self.assertEqual(downloading.value.path().read_bytes(), file["buffer"])
@@ -273,9 +287,21 @@ class Navigation(BackendFixture):
             expect(p.get_by_role("heading", name="This link is unavailable", exact=True)).to_be_visible()
             self.assertEqual(p.locator("html").evaluate("el => el.classList.contains('dark')"), dark)
             self.assertNotIn(share["token"], response.text())
+        revoked_body = response.body()
+        status, data = self.request(f"/api/v1/files/{file_id}/shares", token=token, data={}, method="POST")
+        self.assertEqual(status, 201)
+        expired = json.loads(data)
+        self.sql(f"UPDATE shares SET expires_at=clock_timestamp()-interval '1 second' WHERE id='{expired['id']}'")
+        p.set_viewport_size({"width": 320, "height": 640})
+        expired_page = p.goto(expired["url"])
+        self.assertEqual(expired_page.status, 404)
+        self.assertEqual(expired_page.body(), revoked_body)
+        expect(p.get_by_role("heading", name="This link is unavailable", exact=True)).to_be_visible()
+        expect(p.get_by_role("link", name="Download file", exact=True)).to_have_count(0)
+        self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         unknown = p.request.get(self.url + "/s/" + "A" * 43, headers=headers)
         self.assertEqual(unknown.status, 404)
-        self.assertEqual(unknown.body(), response.body())
+        self.assertEqual(unknown.body(), revoked_body)
 
 
 if __name__ == "__main__":

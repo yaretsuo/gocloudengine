@@ -29,6 +29,7 @@ func (c *Confirmations) ReadRoutes(r chi.Router, options StatisticsOptions) {
 	r.Group(func(r chi.Router) {
 		r.Use(noStore)
 		r.Get("/overview", c.admin.overviewHTTP(options))
+		r.Get("/runtime-sample", runtimeSampleHTTP())
 		r.Get("/storage", c.admin.storageHTTP(options))
 		r.Get("/security", c.admin.securityHTTP)
 		r.Get("/audit", c.admin.auditHTTP)
@@ -36,10 +37,19 @@ func (c *Confirmations) ReadRoutes(r chi.Router, options StatisticsOptions) {
 }
 
 type accountTotals struct {
-	Total        int64 `json:"total"`
-	Admins       int64 `json:"admins"`
-	ActiveAdmins int64 `json:"active_admins"`
-	Blocked      int64 `json:"blocked"`
+	Total             int64 `json:"total"`
+	TotalExact        int64 `json:"total_exact,string"`
+	Admins            int64 `json:"admins"`
+	AdminsExact       int64 `json:"admins_exact,string"`
+	ActiveAdmins      int64 `json:"active_admins"`
+	ActiveAdminsExact int64 `json:"active_admins_exact,string"`
+	Blocked           int64 `json:"blocked"`
+	BlockedExact      int64 `json:"blocked_exact,string"`
+}
+
+func (a *accountTotals) fillExact() {
+	a.TotalExact, a.AdminsExact = a.Total, a.Admins
+	a.ActiveAdminsExact, a.BlockedExact = a.ActiveAdmins, a.Blocked
 }
 
 type overviewView struct {
@@ -53,22 +63,26 @@ type overviewView struct {
 }
 
 type dbPoolView struct {
-	MaxOpenConnections int     `json:"max_open_connections"`
-	OpenConnections    int     `json:"open_connections"`
-	InUse              int     `json:"in_use"`
-	Idle               int     `json:"idle"`
-	WaitCount          int64   `json:"wait_count,string"`
-	WaitSeconds        float64 `json:"wait_seconds"`
+	MaxOpenConnections      int     `json:"max_open_connections"`
+	MaxOpenConnectionsExact int     `json:"max_open_connections_exact,string"`
+	OpenConnections         int     `json:"open_connections"`
+	OpenConnectionsExact    int     `json:"open_connections_exact,string"`
+	InUse                   int     `json:"in_use"`
+	InUseExact              int     `json:"in_use_exact,string"`
+	Idle                    int     `json:"idle"`
+	IdleExact               int     `json:"idle_exact,string"`
+	WaitCount               int64   `json:"wait_count,string"`
+	WaitSeconds             float64 `json:"wait_seconds"`
 }
 
 func dbPoolStats(stats sql.DBStats) dbPoolView {
 	return dbPoolView{
-		MaxOpenConnections: stats.MaxOpenConnections,
-		OpenConnections:    stats.OpenConnections,
-		InUse:              stats.InUse,
-		Idle:               stats.Idle,
-		WaitCount:          stats.WaitCount,
-		WaitSeconds:        stats.WaitDuration.Seconds(),
+		MaxOpenConnections: stats.MaxOpenConnections, MaxOpenConnectionsExact: stats.MaxOpenConnections,
+		OpenConnections: stats.OpenConnections, OpenConnectionsExact: stats.OpenConnections,
+		InUse: stats.InUse, InUseExact: stats.InUse,
+		Idle: stats.Idle, IdleExact: stats.Idle,
+		WaitCount:   stats.WaitCount,
+		WaitSeconds: stats.WaitDuration.Seconds(),
 	}
 }
 
@@ -104,6 +118,7 @@ func (s *Service) overviewHTTP(options StatisticsOptions) http.HandlerFunc {
 				httpx.WriteError(w, r, databaseError(ctx, err, "could not count accounts"))
 				return
 			}
+			totals.fillExact()
 			result.Accounts = &totals
 		}
 		httpx.JSON(w, http.StatusOK, result)
@@ -113,16 +128,22 @@ func (s *Service) overviewHTTP(options StatisticsOptions) http.HandlerFunc {
 type securityView struct {
 	Accounts struct {
 		accountTotals
-		PasswordChangeRequired int64 `json:"password_change_required"`
+		PasswordChangeRequired      int64 `json:"password_change_required"`
+		PasswordChangeRequiredExact int64 `json:"password_change_required_exact,string"`
 	} `json:"accounts"`
 	TOTP struct {
-		Enabled              int64 `json:"enabled"`
-		Disabled             int64 `json:"disabled"`
-		ActiveAdminsDisabled int64 `json:"active_admins_disabled"`
+		Enabled                   int64 `json:"enabled"`
+		EnabledExact              int64 `json:"enabled_exact,string"`
+		Disabled                  int64 `json:"disabled"`
+		DisabledExact             int64 `json:"disabled_exact,string"`
+		ActiveAdminsDisabled      int64 `json:"active_admins_disabled"`
+		ActiveAdminsDisabledExact int64 `json:"active_admins_disabled_exact,string"`
 	} `json:"totp"`
 	Sessions struct {
-		ActiveFamilies int64 `json:"active_families"`
-		MFAFamilies    int64 `json:"mfa_families"`
+		ActiveFamilies      int64 `json:"active_families"`
+		ActiveFamiliesExact int64 `json:"active_families_exact,string"`
+		MFAFamilies         int64 `json:"mfa_families"`
+		MFAFamiliesExact    int64 `json:"mfa_families_exact,string"`
 	} `json:"sessions"`
 }
 
@@ -156,6 +177,10 @@ func (s *Service) securityHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, databaseError(ctx, err, "could not read security summary"))
 		return
 	}
+	a.fillExact()
+	a.PasswordChangeRequiredExact = a.PasswordChangeRequired
+	t.EnabledExact, t.DisabledExact, t.ActiveAdminsDisabledExact = t.Enabled, t.Disabled, t.ActiveAdminsDisabled
+	f.ActiveFamiliesExact, f.MFAFamiliesExact = f.ActiveFamilies, f.MFAFamilies
 	httpx.JSON(w, http.StatusOK, result)
 }
 
@@ -171,12 +196,19 @@ type reconcilerView struct {
 	SampledAt         time.Time `json:"sampled_at"`
 	JournalBytes      int64     `json:"journal_bytes,string"`
 	Rows              int64     `json:"rows"`
+	RowsExact         int64     `json:"rows_exact,string"`
 	Pending           int64     `json:"pending"`
+	PendingExact      int64     `json:"pending_exact,string"`
 	Committed         int64     `json:"committed"`
+	CommittedExact    int64     `json:"committed_exact,string"`
 	Aborted           int64     `json:"aborted"`
+	AbortedExact      int64     `json:"aborted_exact,string"`
 	PendingDue        int64     `json:"pending_due"`
+	PendingDueExact   int64     `json:"pending_due_exact,string"`
 	CleanupDue        int64     `json:"cleanup_due"`
+	CleanupDueExact   int64     `json:"cleanup_due_exact,string"`
 	Overdue           int64     `json:"overdue"`
+	OverdueExact      int64     `json:"overdue_exact,string"`
 	QuotaReserveBytes int64     `json:"quota_reserved_bytes,string"`
 	DiskReserveBytes  int64     `json:"disk_reserved_bytes,string"`
 	PendingLagSeconds float64   `json:"pending_lag_seconds"`
@@ -220,7 +252,9 @@ func (s *Service) storageHTTP(options StatisticsOptions) http.HandlerFunc {
 				result.Reconciler = &reconcilerView{
 					SampledAt: sample.SampledAt.UTC(), JournalBytes: j.Bytes,
 					Rows: j.Rows, Pending: j.Pending, Committed: j.Committed, Aborted: j.Aborted,
+					RowsExact: j.Rows, PendingExact: j.Pending, CommittedExact: j.Committed, AbortedExact: j.Aborted,
 					PendingDue: j.PendingDue, CleanupDue: j.CleanupDue, Overdue: j.Overdue,
+					PendingDueExact: j.PendingDue, CleanupDueExact: j.CleanupDue, OverdueExact: j.Overdue,
 					QuotaReserveBytes: j.ReservedBytes, DiskReserveBytes: j.DiskReservedBytes,
 					PendingLagSeconds: j.PendingLag.Seconds(), CleanupLagSeconds: j.CleanupLag.Seconds(),
 				}

@@ -35,8 +35,9 @@ class Beta5(BackendFixture):
         return self.page.evaluate("session.read().access")
 
     def navigate(self, label):
-        if self.page.locator("#sidebar-toggle").is_visible():
-            self.page.get_by_role("button", name="Open menu").press("Enter")
+        toggle = self.page.locator("#sidebar-toggle")
+        if toggle.is_visible() and toggle.get_attribute("aria-expanded") == "false":
+            toggle.press("Enter")
         self.page.get_by_role("navigation", name="Workspace", exact=True).get_by_role(
             "button", name=label, exact=True
         ).press("Enter")
@@ -101,7 +102,7 @@ class Beta5(BackendFixture):
         expect(page.locator("#search-count")).to_have_text("152 results")
         expect(rows.filter(has_text="needle-1.txt")).to_contain_text("/Needle folder/needle-1.txt")
         page.get_by_role("button", name="needle-1.txt", exact=True).press("Enter")
-        expect(page.get_by_role("dialog", name="File details")).to_be_visible()
+        expect(page.get_by_role("dialog", name="File information")).to_be_visible()
         expect(page.locator("#preview-file-name")).to_have_text("needle-1.txt")
         page.keyboard.press("Escape")
         expect(page.get_by_role("button", name="needle-1.txt", exact=True)).to_be_focused()
@@ -149,14 +150,17 @@ class Beta5(BackendFixture):
         self.assertEqual(created.value.request.post_data_json, {"expires_in_seconds": 3600})
         link = page.get_by_role("textbox", name="Public link").input_value()
         self.assertEqual(page.request.get(link).status, 200)
+        expect(page.get_by_role("link", name="Open public download")).to_have_attribute("href", link)
+        page.get_by_role("button", name="Copy link").click()
+        expect(page.locator("#share-feedback")).to_have_text("Link copied.")
         page.keyboard.press("Escape")
 
         page.get_by_role("navigation", name="Breadcrumb").get_by_role("button", name="My files").press("Enter")
-        trigger = self.action("Parent", "Delete")
+        trigger = self.action("Parent", "Move to trash")
         expect(page.locator("#delete-description")).to_contain_text("everything inside it")
         page.keyboard.press("Escape")
         expect(trigger).to_be_focused()
-        self.action("Parent", "Delete")
+        self.action("Parent", "Move to trash")
         page.get_by_role("button", name="Delete", exact=True).press("Enter")
         expect(page.locator("#folder-count")).to_have_text("0")
         self.assertEqual(page.request.get(link).status, 404)

@@ -128,9 +128,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "16:false":
-                raise RuntimeError("E2E backend schema is not clean version 16")
-            print(f"Real backend schema=16, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "17:false":
+                raise RuntimeError("E2E backend schema is not clean version 17")
+            print(f"Real backend schema=17, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -470,8 +470,10 @@ class RealBackend(BackendFixture):
         self.login()
         old = self.page.evaluate("session.read()")
         self.page.goto(self.url+"/settings/2fa")
+        self.page.locator("#setup-enroll").click()
         self.page.locator("#password").fill(self.password)
         self.page.locator("#setup-form button[type=submit]").click()
+        self.page.locator("#setup-manual summary").click()
         expect(self.page.locator("#secret-value")).to_be_visible()
         secret = self.page.locator("#secret-value").inner_text()
         # Previous skew step for enrollment, current step for fresh login.

@@ -8,88 +8,171 @@
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
 </head>
-<body class="entry-page">
-	<header class="entry-header">
-		<a href="/files" class="brand" aria-label="GoCloudEngine home">
-			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-			<span>GoCloudEngine</span>
-		</a>
-		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
-		</button>
+<body class="entry-page access-page settings-page">
+	<header class="entry-header workspace-header">
+		<div class="workspace-toolbar">
+			<a href="/files" class="brand" aria-label="GoCloudEngine home">
+				<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
+				<span>GoCloudEngine</span>
+			</a>
+			<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
+			</button>
+		</div>
 	</header>
 
-	<main class="settings-main">
-		<a href="/files" class="back-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-left"></use></svg> Back to files</a>
-		<h1 class="page-title">Account settings</h1>
+	<main class="content-wrap">
+		<div class="settings-content">
+			<a href="/files" class="back-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-left"></use></svg> Back to files</a>
+			<h1 class="page-title">Account settings</h1>
 
-		<section class="settings-card" aria-labelledby="settings-account-title">
-			<div class="settings-heading">
-				<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#user-round"></use></svg></span>
-				<div>
-					<h2 id="settings-account-title" class="modal-title">Account</h2>
-					<p id="setup-account" class="muted" aria-live="polite"></p>
-				</div>
+			<div class="settings-layout">
+				<nav id="settings-nav" class="settings-nav" aria-label="Account settings">
+					<a class="sidebar-link" href="#general">General</a>
+					<a class="sidebar-link" href="#two-factor" aria-current="page">Two-factor authentication</a>
+					<a class="sidebar-link" href="#password-settings">Password</a>
+				</nav>
+
+				<section id="general" class="settings-section" aria-labelledby="settings-account-title" hidden>
+					<h2 id="settings-account-title" class="modal-title" tabindex="-1">General</h2>
+					<dl class="settings-facts">
+						<div>
+							<dt>Email</dt>
+							<dd id="setup-account" aria-live="polite">—</dd>
+						</div>
+						<div>
+							<dt>Account role</dt>
+							<dd id="settings-role">—</dd>
+						</div>
+						<div>
+							<dt>Used space</dt>
+							<dd id="settings-used">—</dd>
+						</div>
+						<div>
+							<dt>Storage quota</dt>
+							<dd id="settings-quota">—</dd>
+						</div>
+					</dl>
+				</section>
+
+				<section id="two-factor" class="settings-section" aria-labelledby="settings-security-title">
+					<h2 id="settings-security-title" class="modal-title" tabindex="-1">Two-factor authentication</h2>
+					<div class="settings-factor">
+						<p id="setup-state" role="status" class="muted">Checking status…</p>
+						<div id="setup-actions" class="settings-actions" hidden>
+							<button class="btn btn-secondary" id="setup-enroll" type="button" aria-haspopup="dialog" aria-controls="setup-dialog">Enable 2FA</button>
+							<button class="btn btn-ghost" id="disable-otp" type="button" aria-haspopup="dialog" aria-controls="setup-dialog" hidden>Disable 2FA</button>
+						</div>
+					</div>
+					<div id="setup-success" class="settings-completion" role="status" tabindex="-1" hidden>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg>
+						<div>
+							<p class="field-label">Two-factor authentication enabled.</p>
+							<p class="muted">All sessions were signed out. Wait for a new authenticator code.</p>
+							<a id="setup-sign-in" class="btn btn-primary" href="/login">Sign in</a>
+						</div>
+					</div>
+				</section>
+
+				<section id="password-settings" class="settings-section" aria-labelledby="settings-password-title" hidden>
+					<h2 id="settings-password-title" class="modal-title" tabindex="-1">Password</h2>
+					<p id="password-change-status" class="muted" role="status">Checking two-factor status…</p>
+					<form id="password-change-form" class="access-form" method="post" aria-describedby="password-change-hint" hidden>
+						<p id="password-change-hint" class="muted">Changing your password will sign out all active sessions.</p>
+						<label class="field">
+							<span class="field-label">Current password</span>
+							<input class="input" type="password" id="change-current-password" autocomplete="current-password" aria-describedby="password-change-error" required>
+						</label>
+						<label class="field">
+							<span class="field-label">New password</span>
+							<input class="input" type="password" id="change-new-password" autocomplete="new-password" aria-describedby="password-change-error" required>
+						</label>
+						<label class="field">
+							<span class="field-label">Confirm new password</span>
+							<input class="input" type="password" id="change-confirm-password" autocomplete="new-password" aria-describedby="password-change-error" required>
+						</label>
+						<label class="field" hidden>
+							<span class="field-label">Authenticator code</span>
+							<input class="input input-code" id="change-totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="password-change-error" disabled>
+						</label>
+						<p id="password-change-error" class="form-error" role="alert" hidden><span></span></p>
+						<button class="btn btn-primary" type="submit" disabled>Change password</button>
+					</form>
+					<div id="password-change-result" class="settings-completion" hidden>
+						<div>
+							<p id="password-change-message" role="status" tabindex="-1"></p>
+							<p id="password-change-fresh-code" class="muted" hidden>Wait for a fresh authenticator code before signing in.</p>
+							<a id="password-change-sign-in" class="btn btn-primary" href="/login">Sign in</a>
+						</div>
+					</div>
+				</section>
 			</div>
-		</section>
+		</div>
+	</main>
 
-		<section class="settings-card" aria-labelledby="settings-security-title">
-			<div class="settings-heading">
-				<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg></span>
-				<div>
-					<h2 id="settings-security-title" class="modal-title">Two-factor authentication</h2>
-					<p class="muted">Protect your sign-in with a code from an authenticator app.</p>
-				</div>
-			</div>
-
-			<form id="setup-form" class="settings-form" method="post" action="/settings/2fa">
+	<dialog id="setup-dialog" class="app-dialog" aria-labelledby="setup-dialog-title" inert aria-hidden="true" hidden>
+		<div class="modal-card">
+			<h2 id="setup-dialog-title" class="modal-title"></h2>
+			<form id="setup-form" class="access-form" method="post" action="/settings/2fa">
+				<p class="muted">Confirm your identity to continue. Changing two-factor authentication signs out all sessions.</p>
 				<label class="field">
 					<span class="field-label">Password</span>
-					<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
+					<input class="input" type="password" autofocus name="password" id="password" autocomplete="current-password" required>
 				</label>
 
-				<label class="field">
-					<span class="field-label">Current authenticator code</span>
-					<input class="input input-code" id="current-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="current-totp-hint">
+				<label class="field" hidden>
+					<span class="field-label">Authenticator code</span>
+					<input class="input input-code" id="current-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="current-totp-hint" disabled>
 					<span id="current-totp-hint" class="field-hint">Required to replace or disable an existing setup.</span>
 				</label>
-				<p id="setup-error" class="alert alert-error" role="alert" hidden></p>
+				<p id="setup-error" class="form-error" role="alert" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg><span></span></p>
 
-				<div class="settings-actions">
-					<button class="btn btn-primary" type="submit">Start enrollment</button>
-					<button class="btn btn-secondary" id="disable-otp" type="button">Disable existing 2FA</button>
+				<div class="modal-actions">
+					<button class="btn btn-secondary" type="button" data-setup-cancel>Cancel</button>
+					<button class="btn btn-primary" type="submit">Enable 2FA</button>
 				</div>
 			</form>
-
 			<section id="setup-step" class="settings-enrollment" aria-labelledby="setup-step-title" hidden>
 				<h3 id="setup-step-title" class="modal-title">Scan this QR code</h3>
 				<p class="muted">Open your authenticator app and add a new account.</p>
 				<div id="qr-container" class="qr-container"></div>
 
-				<div class="settings-key">
-					<p class="field-label">Manual key</p>
-					<code id="secret-value"></code>
-					<p class="field-label">Authenticator URL</p>
-					<code id="otpauth-url"></code>
-				</div>
+				<details id="setup-manual" class="settings-key surface-panel">
+					<summary>Can't scan the code?</summary>
+					<div class="settings-key-row">
+						<div>
+							<p class="field-label">Manual key</p>
+							<code id="secret-value"></code>
+						</div>
+						<button class="btn btn-secondary" type="button" data-copy-target="secret-value" aria-label="Copy manual key">Copy</button>
+					</div>
+					<div class="settings-key-row">
+						<div>
+							<p class="field-label">Authenticator URL</p>
+							<code id="otpauth-url"></code>
+						</div>
+						<button class="btn btn-secondary" type="button" data-copy-target="otpauth-url" aria-label="Copy authenticator URL">Copy</button>
+					</div>
+					<p id="setup-copy-status" role="status" class="muted"></p>
+				</details>
 
-				<form id="setup-confirm" class="settings-form" method="post" action="/settings/2fa/confirm">
+				<form id="setup-confirm" class="access-form" method="post" action="/settings/2fa/confirm">
 					<label class="field">
 						<span class="field-label">6-digit code</span>
 						<input class="input input-code" type="text" id="setup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
 					</label>
-					<p id="setup-confirm-error" class="alert alert-error" role="alert" hidden></p>
-					<button class="btn btn-primary" type="submit">Verify and enable</button>
+					<p id="setup-confirm-error" class="form-error" role="alert" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg><span></span></p>
+					<div class="modal-actions">
+						<button class="btn btn-secondary" type="button" data-setup-cancel>Cancel</button>
+						<button class="btn btn-primary" type="submit">Verify and enable</button>
+					</div>
 				</form>
-
-				<p id="setup-success" class="alert alert-success" role="status" tabindex="-1" hidden>
-					Two-factor authentication is enabled. All sessions were signed out. Wait for a new authenticator code, then <a id="setup-sign-in" href="/login">sign in again</a>.
-				</p>
 			</section>
-		</section>
-	</main>
+		</div>
+	</dialog>
 
+	<script src="/static/js/storage-metrics.js"></script>
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
 </body>

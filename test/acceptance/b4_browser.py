@@ -340,9 +340,13 @@ class B4Browser(unittest.TestCase):
         errors = []
         self.a.on("pageerror", lambda error: errors.append(str(error)))
         self.a.add_script_tag(url=f"http://127.0.0.1:{self.server.server_port}/app.js")
-        self.a.evaluate("async () => { await session.load(); observedEpoch=session.read()?.epoch; }")
-        self.b.evaluate("s.logout()")
-        self.a.wait_for_url("**/login")
+        self.assertTrue(self.a.evaluate("async () => { await session.load(); observedEpoch=session.read()?.epoch; return !!session.read(); }"))
+        with self.a.expect_event("framenavigated", predicate=lambda frame: frame == self.a.main_frame):
+            self.b.evaluate("s.logout()")
+        self.a.wait_for_load_state("load")
+        # The shipped handler reloads the document on an epoch change. The
+        # fixture has no protected route bootstrap to redirect it to sign-in.
+        self.assertIsNone(self.a.evaluate("async () => { await s.load(); return s.read() ?? null; }"))
         self.assertEqual(errors, [])
 
 

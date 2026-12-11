@@ -158,6 +158,12 @@
 			};
 			return locks ? exclusive(run) : run();
 		}
+		async function discard(expected) {
+			if (!expected || epoch() !== expected.epoch) { return; }
+			storage.setItem(epochKey, random());
+			cached = null;
+			await records.remove(expected.epoch).catch(() => {});
+		}
 		async function logout(expected) {
 			const current = read();
 			if (expected && (!current || current.epoch !== expected.epoch)) { return; }
@@ -168,7 +174,7 @@
 			await retire(value);
 		}
 		return {
-			read, load, refresh, logout, exclusive,
+			read, load, refresh, logout, discard, exclusive, epoch,
 			login: credentials => signIn("login", credentials),
 			completePasswordChange: credentials => signIn("password/complete", credentials),
 		};

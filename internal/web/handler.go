@@ -6,9 +6,9 @@ package web
 
 import (
 	"embed"
-	"fmt"
 	"html/template"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
@@ -23,12 +23,11 @@ var templatesFS embed.FS
 var StaticFS embed.FS
 
 var (
-	loginTmpl            = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
-	setupTmpl            = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
-	indexTmpl            = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
-	adminTmpl            = template.Must(template.ParseFS(templatesFS, "templates/admin.html"))
-	shareDownloadTmpl    = template.Must(template.ParseFS(templatesFS, "templates/share-download.html"))
-	shareUnavailableTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-unavailable.html"))
+	loginTmpl = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
+	setupTmpl = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
+	indexTmpl = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
+	adminTmpl = template.Must(template.ParseFS(templatesFS, "templates/admin.html"))
+	shareTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-download.html", "templates/share-unavailable.html"))
 )
 
 // Handler serves the HTML pages of the web UI and the embedded static assets.
@@ -88,28 +87,20 @@ type loginData struct {
 
 // ShareDownload renders metadata after the share capability has been checked.
 func (h *Handler) ShareDownload(w http.ResponseWriter, r *http.Request, file files.File) {
+	mime := file.MIME
+	if mime == "" {
+		mime = "Unknown"
+	}
 	data := struct {
-		Name string
-		Size string
-	}{Name: file.Name, Size: shareSize(file.Size)}
+		Name, MIME, SizeBytes string
+	}{Name: file.Name, MIME: mime}
+	if file.Size >= 0 {
+		data.SizeBytes = strconv.FormatInt(file.Size, 10)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := shareDownloadTmpl.Execute(w, data); err != nil {
+	if err := shareTmpl.ExecuteTemplate(w, "share-download.html", data); err != nil {
 		httpx.LoggerFrom(r.Context()).Error("write shared download page", "error", err)
 	}
-}
-
-func shareSize(bytes int64) string {
-	if bytes < 1024 {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	units := []string{"KiB", "MiB", "GiB", "TiB"}
-	size := float64(bytes) / 1024
-	unit := 0
-	for size >= 1024 && unit < len(units)-1 {
-		size /= 1024
-		unit++
-	}
-	return fmt.Sprintf("%.1f %s", size, units[unit])
 }
 
 // ShareUnavailable is the same page for unknown, expired and revoked links.
@@ -119,7 +110,7 @@ func (h *Handler) ShareUnavailable(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	if err := shareUnavailableTmpl.Execute(w, nil); err != nil {
+	if err := shareTmpl.ExecuteTemplate(w, "share-download.html", nil); err != nil {
 		httpx.LoggerFrom(r.Context()).Error("write unavailable link page", "error", err)
 	}
 }

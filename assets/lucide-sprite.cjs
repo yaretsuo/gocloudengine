@@ -8,7 +8,7 @@ const { icons } = require(path.join(vendor, "lucide.min.js"));
 const names = [
 	"archive", "arrow-down-to-line", "arrow-left", "arrow-right", "chevron-down", "chevron-left", "chevron-right",
 	"circle-alert", "cloud", "copy", "download", "ellipsis", "eye", "file", "file-text", "folder-closed",
-	"folder-input", "folder-open", "folder-plus", "hard-drive", "home", "image", "key-round", "link-2",
+	"folder-input", "folder-open", "folder-plus", "hard-drive", "home", "image", "info", "key-round", "link-2",
 	"list", "list-checks", "loader-circle", "lock-keyhole", "log-out", "mail", "menu", "moon", "music",
 	"pencil", "search", "shield-check", "sun", "trash-2", "upload", "user-round", "video", "x", "zoom-in", "zoom-out",
 ];

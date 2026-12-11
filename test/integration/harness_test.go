@@ -61,6 +61,11 @@ func runIntegrationTests(m *testing.M) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	// Native, disposable PostgreSQL can run targeted tests without Docker.
+	if dsn := os.Getenv("GOCLOUD_TEST_DATABASE_URL"); dsn != "" {
+		return runWithDatabase(ctx, m, dsn, true)
+	}
+
 	image := os.Getenv("GOCLOUD_TEST_POSTGRES_IMAGE")
 	if image == "" {
 		image = "postgres:17-alpine"
@@ -93,15 +98,29 @@ func runIntegrationTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "postgres connection string: %v\n", err)
 		return 1
 	}
-	testDSN = dsn
 	testContainer = pg
+	return runWithDatabase(ctx, m, dsn, false)
+}
 
+func runWithDatabase(ctx context.Context, m *testing.M, dsn string, requireEmpty bool) int {
+	testDSN = dsn
+	var err error
 	testDB, err = database.Open(ctx, dsn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open integration database: %v\n", err)
 		return 1
 	}
 	defer testDB.Close()
+	if requireEmpty {
+		var empty bool
+		err := testDB.QueryRowContext(ctx, `SELECT NOT EXISTS (
+			SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+			WHERE n.nspname='public')`).Scan(&empty)
+		if err != nil || !empty {
+			fmt.Fprintln(os.Stderr, "GOCLOUD_TEST_DATABASE_URL requires a fresh disposable database")
+			return 1
+		}
+	}
 
 	if err := database.Up(ctx, testDB); err != nil {
 		fmt.Fprintf(os.Stderr, "apply migrations: %v\n", err)

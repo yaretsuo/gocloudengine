@@ -42,6 +42,7 @@ type User struct {
 type Profile struct {
 	User
 	UsedBytes, ReservedBytes int64
+	TOTPEnabled              bool
 }
 
 var dummyHash = sync.OnceValue(func() string {

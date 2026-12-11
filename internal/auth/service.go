@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
+	"github.com/yaretsuo/gocloudengine/internal/httpx"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/users"
 )
@@ -280,6 +281,18 @@ func (s *Service) consumeOTP(ctx context.Context, store users.AuthStore, user us
 	return store.ConsumeOTP(ctx, user.ID, step)
 }
 
+// HTTP factor changes revalidate the caller's session under the account lock.
+func (s *Service) checkTOTPWriteSession(ctx context.Context, q database.Querier, userID uuid.UUID) error {
+	session, ok := httpx.SessionFrom(ctx)
+	if !ok {
+		return nil // Trusted service callers supply the account directly.
+	}
+	if session.UserID != userID {
+		return invalidSession()
+	}
+	return s.checkWriteSession(ctx, q, session)
+}
+
 // SetupTOTP verifies the caller's password and stages a freshly generated TOTP
 // secret in otp_secret_pending. The active factor is intentionally left
 // untouched until ConfirmTOTP proves that the caller can produce a code from
@@ -311,6 +324,9 @@ func (s *Service) SetupTOTP(ctx context.Context, userID uuid.UUID, password stri
 		if fresh.BlockedAt != nil || fresh.PasswordChangeRequired || fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
 			return apperr.Unauthorized("authentication changed; sign in again")
 		}
+		if err := s.checkTOTPWriteSession(ctx, q, userID); err != nil {
+			return err
+		}
 		if fresh.OTPSecret != "" {
 			code := ""
 			if len(currentCode) > 0 {
@@ -337,6 +353,9 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID uuid.UUID, code string
 		}
 		if user.BlockedAt != nil || user.PasswordChangeRequired {
 			return apperr.Unauthorized("authentication changed; sign in again")
+		}
+		if err := s.checkTOTPWriteSession(ctx, q, userID); err != nil {
+			return err
 		}
 		if user.OTPSecretPending == "" || user.OTPPendingUntil == nil || !user.OTPPendingUntil.After(s.now()) {
 			return apperr.Validation("two-factor enrollment expired or has not been started")
@@ -370,6 +389,9 @@ func (s *Service) DisableTOTP(ctx context.Context, id uuid.UUID, password, code 
 		}
 		if fresh.BlockedAt != nil || fresh.PasswordChangeRequired || fresh.SecurityVersion != user.SecurityVersion || fresh.PasswordHash != user.PasswordHash {
 			return apperr.Unauthorized("authentication changed; sign in again")
+		}
+		if err := s.checkTOTPWriteSession(ctx, q, id); err != nil {
+			return err
 		}
 		if fresh.OTPSecret == "" {
 			return apperr.Validation("two-factor authentication is not enabled")

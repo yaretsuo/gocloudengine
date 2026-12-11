@@ -68,7 +68,7 @@ func auditRequest(r *http.Request) (auditFilters, error) {
 	f := auditFilters{limit: limit, action: Action(query.Get("action"))}
 	if query.Has("action") {
 		switch f.action {
-		case ActionCreateUser, ActionUpdateUser, ActionResetPassword, ActionRevokeSessions,
+		case ActionCreateUser, ActionUpdateUser, ActionResetPassword, ActionChangePassword, ActionRevokeSessions,
 			ActionRevokeSession, ActionBootstrapAdmin, ActionPromoteAdmin, ActionRecoverAdminTOTP:
 		default:
 			return f, apperr.Validation("invalid audit action")

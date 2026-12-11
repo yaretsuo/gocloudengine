@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -68,6 +69,16 @@ func runRC33SQLScript(t *testing.T, dbName, path, prelude string) {
 	t.Helper()
 	script, err := os.ReadFile(path)
 	require.NoError(t, err)
+	if testContainer == nil {
+		dsn, err := url.Parse(testDSN)
+		require.NoError(t, err)
+		dsn.Path = "/" + dbName
+		cmd := exec.CommandContext(t.Context(), "psql", "-X", "-d", dsn.String(), "-v", "ON_ERROR_STOP=1")
+		cmd.Stdin = bytes.NewReader(append([]byte(prelude), script...))
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
 	dest := "/tmp/rc33-" + uuid.NewString() + ".sql"
 	require.NoError(t, testContainer.CopyToContainer(t.Context(), append([]byte(prelude), script...), dest, 0o600))
 	status, out, err := testContainer.Exec(t.Context(), []string{

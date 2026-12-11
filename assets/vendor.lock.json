@@ -7,7 +7,7 @@
       "source": "https://github.com/tailwindlabs/tailwindcss/releases/tag/v3.4.17",
       "purl": "pkg:npm/tailwindcss@3.4.17",
       "files": {
-        "tailwind.min.css": "51cc3fc7ff66867eade9f5257510e694f8b282bd0e0605e519639f40f6341230",
+        "tailwind.min.css": "c591c7c91c45425d06a7358c581e8d99e9d1b6eec1ee9950fe8f623425b0798f",
         "TAILWIND-LICENSE.txt": "60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985"
       },
       "transform": "make assets; standalone CLI is checksum-pinned in scripts/ci/tools.lock.json."
@@ -20,7 +20,7 @@
       "purl": "pkg:npm/lucide@0.468.0",
       "files": {
         "lucide.min.js": "d0e2c96358addcc6c537c80de85f984dfd64d2f7de5d3c9b5457ba5d860279e8",
-        "lucide.svg": "0f49d0433d8d306c94fa2d9fdf4a9a202c527e6db70dc2038ee572bc4dc7b5dd",
+        "lucide.svg": "b347ae2590b2e95639cbc3ad8a21ec2eeb4985796efc006797c4d2dda2505fb1",
         "LUCIDE-LICENSE.txt": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc"
       },
       "transform": "Remove the final sourceMappingURL comment from the UMD source. Generate the runtime SVG subset with assets/lucide-sprite.cjs.",

@@ -6,6 +6,7 @@ let currentFolderId = null; // null = root
 let folderPath = []; // [{ id, name }] from root to the current folder
 let statusTimer = null;
 let menuSelection = null;
+let fileDetailsTrigger = null;
 let shareTrigger = null;
 let previewUrl = null;
 let previewRequest = null;
@@ -24,15 +25,6 @@ const PREVIEW_PIXELS = 16 * 1024 * 1024;
 const PDF_RANGE_BYTES = 64 * 1024;
 
 function getToken() { const value = session.read(); return value ? value.access : null; }
-let observedEpoch = session.read()?.epoch;
-window.addEventListener("storage", (event) => {
-	if (event.key !== "gce.session.epoch") { return; }
-	const current = session.read();
-	if (observedEpoch && current?.epoch !== observedEpoch) {
-        redirectToLogin(adminRoutes.has(location.pathname));
-    }
-});
-
 /* ---------------- icons ---------------- */
 
 function iconMarkup(name) {
@@ -41,9 +33,23 @@ function iconMarkup(name) {
 
 /* ---------------- focus and dialogs ---------------- */
 
+let routeMotionTarget;
+
+function cancelRouteMotion() {
+	routeMotionTarget?.classList.remove("route-arrival");
+}
+
+function animateRouteHeading(heading) {
+	cancelRouteMotion();
+	// Commit the removal when the next route reuses this same heading.
+	if (routeMotionTarget === heading) { heading.getAnimations(); }
+	routeMotionTarget = heading;
+	heading.classList.add("route-arrival");
+}
+
 function containTab(event) {
 	if (event.key !== "Tab") { return; }
-	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, select, [tabindex]")]
+	const controls = [...event.currentTarget.querySelectorAll("a[href], button, input, select, summary, [tabindex]")]
 		.filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
 	const first = controls[0];
 	const last = controls.at(-1);
@@ -92,7 +98,7 @@ function bindDialog(dialog, close) {
 	});
 }
 
-/* ---------------- mobile sidebar ---------------- */
+/* ---------------- workspace sidebar ---------------- */
 
 let desktopLayout;
 
@@ -119,10 +125,10 @@ function setSidebarOpen(open) {
 	} else {
 		sidebar.removeAttribute("role");
 		sidebar.removeAttribute("aria-modal");
-		if (compact && (wasOpen || sidebar.contains(focused))) {
-			toggle.focus();
-		} else if (!compact && (focused === toggle || focused === close)) {
+		if (!compact && (focused === toggle || focused === close)) {
 			document.getElementById("files-home").focus();
+		} else if (compact && (wasOpen || sidebar.contains(focused))) {
+			toggle.focus();
 		}
 	}
 }
@@ -134,7 +140,47 @@ function closeSidebar() { setSidebarOpen(false); }
 const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout"]);
 const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"]);
+const settingsRoute = "/settings/2fa";
+const settingsSections = new Set(["#general", "#two-factor", "#password-settings"]);
 let redirectingToLogin = false;
+let observedEpoch;
+let pageParked = false;
+let reloadingSessionPage = false;
+
+function reloadSessionPage() {
+	if (pageParked || reloadingSessionPage) { return; }
+	reloadingSessionPage = true;
+	document.body.hidden = true;
+	location.reload();
+}
+
+function reloadIfSessionChanged() {
+	if (observedEpoch === undefined || observedEpoch === session.epoch()) { return false; }
+	reloadSessionPage();
+	return true;
+}
+
+window.addEventListener("storage", event => {
+	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
+});
+window.addEventListener("pagehide", () => { pageParked = true; cancelRouteMotion(); });
+window.addEventListener("pageshow", event => {
+	if (!event.persisted) { return; }
+	pageParked = reloadingSessionPage = false;
+	// BFCache revives the old document and its JS closure. Reload this history
+	// entry when credentials changed so bootstrap reads the current IndexedDB
+	// record and renders fresh UI without consuming Back or Forward entries.
+	if (reloadIfSessionChanged()) { return; }
+	if (document.getElementById("settings-nav")) {
+		if (setupBusy || document.getElementById("password-change-form").hasAttribute("aria-busy") ||
+			!document.getElementById("password-change-result").hidden || !document.getElementById("setup-success").hidden) {
+			reloadSessionPage();
+			return;
+		}
+		closeSetupDialog(false);
+		void loadSetupProfile();
+	}
+});
 
 function parseFileRoute(path) {
 	if (path === "/" || path === "/files") { return { path: "/files", view: "files" }; }
@@ -146,7 +192,8 @@ function parseFileRoute(path) {
 }
 
 function loginReturnPath(path) {
-	if (path === "/settings/2fa" || adminRoutes.has(path)) { return path; }
+	if (path === settingsRoute || adminRoutes.has(path)) { return path; }
+	if (path?.startsWith(settingsRoute) && settingsSections.has(path.slice(settingsRoute.length))) { return path; }
 	return parseFileRoute(path)?.path ?? "/files";
 }
 
@@ -159,7 +206,8 @@ function redirectToLogin(preserve = true) {
 	if (app) { app.hidden = true; }
 	const admin = document.querySelector(".admin-shell");
 	if (admin) { admin.hidden = true; }
-	const target = preserve ? loginReturnPath(location.pathname) : "/files";
+	const section = location.pathname === settingsRoute && settingsSections.has(location.hash) ? location.hash : "";
+	const target = preserve ? loginReturnPath(location.pathname + section) : "/files";
 	location.replace(target === "/files" ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
 }
 
@@ -248,17 +296,52 @@ function errorMessage(err) {
 function showStatus(msg, isError) {
 	const el = document.getElementById("status");
 	if (!el) { return; }
+	if (!el.hidden) {
+		el.classList.remove("status-arrival");
+		el.getAnimations();
+	}
+	const announcement = document.getElementById("status-announcement");
 	el.textContent = msg;
 	el.classList.toggle("error", !!isError);
 	el.hidden = false;
+	el.classList.add("status-arrival");
+	announcement.textContent = msg;
 	if (statusTimer) { clearTimeout(statusTimer); }
 	statusTimer = setTimeout(() => {
+		el.classList.remove("status-arrival");
 		el.hidden = true;
+		announcement.textContent = "";
 		statusTimer = null;
 	}, isError ? 6000 : 3500);
 }
 
 /* ---------------- login ---------------- */
+
+const invalidCredentialsMessage = "invalid email or password";
+const invalidOTPMessage = "Code invalid, expired or already used. Try a fresh code.";
+
+function continueAfterSignIn() {
+	location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
+}
+
+async function continueIfSignedIn() {
+	const current = session.read();
+	if (!current) { return false; }
+	// A stale link to /login must not run a sign-in or refresh against the
+	// session that replaced the one on the old page.
+	const profile = await fetch("/api/v1/me", {
+		headers: { Authorization: `Bearer ${current.access}` },
+		signal: AbortSignal.timeout(5000),
+	}).catch(() => null);
+	if (!profile?.ok || pageParked || current.epoch !== session.epoch()) { return false; }
+	continueAfterSignIn();
+	return true;
+}
+
+function showFormError(element, message) {
+	element.querySelector("span").textContent = message;
+	element.hidden = false;
+}
 
 function setLoginButtonLabel(label) {
 	const button = document.getElementById("login-submit");
@@ -315,8 +398,7 @@ async function handleLogin(e) {
 			? await session.completePasswordChange({ email, temporary_password: password, new_password: newPassword.value, totp_code: totp })
 			: await session.login({ email, password, totp_code: totp });
 	} catch {
-		errorEl.textContent = "Sign in could not complete. Please try again.";
-		errorEl.hidden = false;
+		showFormError(errorEl, "Sign in could not complete. Please try again.");
 		return;
 	} finally {
 		submit.disabled = back.disabled = false;
@@ -326,7 +408,7 @@ async function handleLogin(e) {
 	if (res.ok) {
 		passwordField.value = newPassword.value = totpField.value = "";
 		submit.disabled = back.disabled = true;
-		location.replace(loginReturnPath(new URLSearchParams(location.search).get("return")));
+		continueAfterSignIn();
 		return;
 	}
 
@@ -344,77 +426,357 @@ async function handleLogin(e) {
 			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
-		errorEl.textContent = "That code is not valid. Try the next one.";
+		showFormError(errorEl, invalidOTPMessage);
 		totpField.focus();
 		totpField.select();
 	} else {
-		errorEl.textContent = errorMessage(res.data) || "Sign in failed";
+		const message = errorMessage(res.data);
+		showFormError(errorEl, code === "unauthorized" && message === invalidCredentialsMessage
+			? "Incorrect email or password." : message);
 	}
-	errorEl.hidden = false;
 }
 
 /* ---------------- 2FA setup ---------------- */
 
+function bindSettingsNavigation() {
+	const nav = document.getElementById("settings-nav");
+	const categories = [...nav.querySelectorAll("a")].map((link) => ({
+		link,
+		panel: document.getElementById(link.hash.slice(1)),
+	}));
+	const revealCurrent = () => {
+		if (nav.scrollWidth <= nav.clientWidth) { return; }
+		const strip = nav.getBoundingClientRect();
+		const tab = nav.querySelector('[aria-current="page"]').getBoundingClientRect();
+		if (tab.left < strip.left) { nav.scrollLeft -= Math.ceil(strip.left - tab.left); }
+		else if (tab.right > strip.right) { nav.scrollLeft += Math.ceil(tab.right - strip.right); }
+	};
+	let activeHash;
+	const showCategory = (focus = false) => {
+		const hash = settingsSections.has(location.hash) ? location.hash : "#two-factor";
+		const changed = hash !== activeHash;
+		activeHash = hash;
+		for (const { link, panel } of categories) {
+			const active = link.hash === hash;
+			panel.hidden = !active;
+			if (active) {
+				link.setAttribute("aria-current", "page");
+			} else {
+				link.removeAttribute("aria-current");
+			}
+		}
+		if (changed) { revealCurrent(); }
+		if (focus) {
+			const heading = document.getElementById(hash.slice(1)).querySelector("h2");
+			heading.focus({ preventScroll: true });
+			if (changed) { animateRouteHeading(heading); }
+		}
+	};
+	nav.addEventListener("click", (event) => {
+		const link = event.target.closest("a");
+		if (!link || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) { return; }
+		event.preventDefault();
+		if (location.hash !== link.hash) { history.pushState(null, "", link.hash); }
+		showCategory(true);
+	});
+	window.addEventListener("hashchange", () => showCategory(true));
+	showCategory();
+	void document.fonts.ready.then(revealCurrent);
+}
+
 async function loadSetupProfile() {
-	const res = await api("/api/v1/me");
-	if (!res.ok || !res.data) { return; }
-	const account = document.getElementById("setup-account");
-	if (account) { account.textContent = res.data.email || ""; }
+	const passwordForm = document.getElementById("password-change-form");
+	const passwordSubmit = passwordForm.querySelector("button");
+	document.getElementById("setup-actions").hidden = passwordForm.hidden = true;
+	document.getElementById("password-change-status").hidden = false;
+	// Firefox can restore a previously enabled button after reload.
+	passwordSubmit.disabled = true;
+	const res = await api("/api/v1/me").catch(() => null);
+	const profile = res?.ok ? res.data : null;
+	const state = document.getElementById("setup-state");
+	if (profile) {
+		document.getElementById("setup-account").textContent = profile.email || "—";
+		const role = profile.role === "admin" ? "Administrator" : profile.role === "user" ? "User" : "—";
+		document.getElementById("settings-role").textContent = role;
+		const { usage, limit } = profileStorage(profile);
+		for (const [id, value] of [["settings-used", usage], ["settings-quota", limit]]) {
+			const field = document.getElementById(id);
+			field.textContent = value.text;
+			if (value.exact) { field.title = value.exact; }
+		}
+	}
+	const enabled = profile?.totp_enabled;
+	const passwordStatus = document.getElementById("password-change-status");
+	if (typeof enabled !== "boolean") {
+		passwordStatus.textContent = state.textContent = "Status unavailable. Reload to try again.";
+		return;
+	}
+
+	const passwordCode = document.getElementById("change-totp");
+	passwordCode.closest("label").hidden = passwordCode.disabled = !enabled;
+	passwordCode.required = enabled;
+	passwordSubmit.disabled = false;
+	passwordStatus.hidden = true;
+	passwordForm.hidden = false;
+
+	const code = document.getElementById("current-totp");
+	code.closest("label").hidden = code.disabled = !enabled;
+	code.required = enabled;
+	document.getElementById("disable-otp").hidden = !enabled;
+	document.getElementById("setup-enroll").textContent = enabled ? "Replace authenticator" : "Enable 2FA";
+	state.textContent = enabled ? "Enabled" : "Disabled";
+	document.getElementById("setup-actions").hidden = false;
+}
+
+function finishPasswordChange(form, message, freshCode = false) {
+	form.reset();
+	form.hidden = true;
+	const result = document.getElementById("password-change-result");
+	const status = document.getElementById("password-change-message");
+	status.textContent = message;
+	document.getElementById("password-change-fresh-code").hidden = !freshCode;
+	result.hidden = false;
+	status.focus();
+}
+
+async function handlePasswordChange(event) {
+	event.preventDefault();
+	const form = event.currentTarget;
+	const button = form.querySelector("button");
+	if (form.hidden || button.disabled) { return; }
+	const current = document.getElementById("change-current-password");
+	const password = document.getElementById("change-new-password");
+	const confirm = document.getElementById("change-confirm-password");
+	const otp = document.getElementById("change-totp");
+	const error = document.getElementById("password-change-error");
+	const inputs = [current, password, confirm, otp];
+	error.hidden = true;
+	for (const input of inputs) { input.removeAttribute("aria-invalid"); }
+	if (password.value !== confirm.value) {
+		showFormError(error, "New passwords do not match.");
+		confirm.setAttribute("aria-invalid", "true");
+		confirm.focus();
+		return;
+	}
+	const originalSession = session.read();
+	if (!originalSession) {
+		finishPasswordChange(form, "Your session ended. Sign in to change your password.");
+		return;
+	}
+
+	button.disabled = true;
+	button.textContent = "Changing password…";
+	form.setAttribute("aria-busy", "true");
+	for (const input of inputs) { input.readOnly = true; }
+	let response, problem;
+	try {
+		// Send once. A lost response can follow a committed password change.
+		response = await fetch("/api/v1/auth/password/change", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Authorization: `Bearer ${originalSession.access}` },
+			body: JSON.stringify({
+				current_password: current.value,
+				new_password: password.value,
+				...(otp.required ? { totp_code: otp.value } : {}),
+			}),
+			redirect: "error",
+			signal: AbortSignal.timeout(15000),
+		});
+		if (response.status !== 204) { problem = (await response.json()).error; }
+	} catch { response = null; }
+	finally {
+		button.textContent = "Change password";
+		form.removeAttribute("aria-busy");
+		for (const input of inputs) { input.readOnly = false; }
+	}
+
+	if (reloadIfSessionChanged()) { return; }
+	if (response?.status === 204) {
+		form.reset();
+		await session.discard(originalSession);
+		if (pageParked || reloadingSessionPage) { return; }
+		finishPasswordChange(form, "Password changed. All sessions were signed out.", otp.required);
+		return;
+	}
+	if (pageParked) { return; }
+	if (!problem?.code || response.status >= 500 || response.status === 408) {
+		finishPasswordChange(form, "We couldn’t confirm the password change. Sign in to check which password works.");
+		return;
+	}
+	if (response.status === 401 && problem.code === "unauthorized") {
+		finishPasswordChange(form, "Your session ended. Sign in to change your password.");
+		return;
+	}
+	const field = { invalid_current_password: current, invalid_otp: otp, validation_error: password }[problem.code];
+	const message = {
+		invalid_current_password: "Incorrect current password.",
+		invalid_otp: invalidOTPMessage,
+		rate_limited: "Too many attempts. Wait a moment and try again.",
+		validation_error: problem.message,
+	}[problem.code];
+	showFormError(error, message || "Could not change your password. Please try again.");
+	button.disabled = false;
+	if (field) { field.setAttribute("aria-invalid", "true"); }
+	(field || button).focus();
+}
+
+function setupErrorMessage(res, fallback) {
+	if (!res?.data) { return fallback; }
+	const message = errorMessage(res.data);
+	const code = res.data.error?.code;
+	if (code === "unauthorized" && message === invalidCredentialsMessage) { return "Incorrect password."; }
+	if (code === "invalid_otp") { return invalidOTPMessage; }
+	return message;
+}
+
+let setupTrigger;
+let setupBusy = false;
+
+function openSetupDialog(e) {
+	setupTrigger = e.currentTarget;
+	const label = setupTrigger.textContent;
+	document.getElementById("setup-dialog-title").textContent = label;
+	document.querySelector('#setup-form [type="submit"]').textContent = label;
+	showDialog(document.getElementById("setup-dialog"));
+	document.getElementById("password").focus();
+}
+
+function closeSetupDialog(restoreFocus = true) {
+	const dialog = document.getElementById("setup-dialog");
+	if (setupBusy || !dialog.open) { return; }
+	hideDialog(dialog, restoreFocus ? setupTrigger : null);
+	setupTrigger = null;
+	const form = document.getElementById("setup-form");
+	form.reset();
+	form.hidden = false;
+	document.getElementById("setup-confirm").reset();
+	document.getElementById("setup-step").hidden = true;
+	document.getElementById("setup-manual").open = false;
+	document.getElementById("setup-error").hidden = true;
+	document.getElementById("setup-confirm-error").hidden = true;
+	document.getElementById("setup-copy-status").textContent = "";
+	document.getElementById("qr-container").replaceChildren();
+	document.getElementById("secret-value").textContent = "";
+	document.getElementById("otpauth-url").textContent = "";
+}
+
+async function submitSetupRequest(form, action, body) {
+	const dialog = form.closest("dialog");
+	const buttons = dialog.querySelectorAll("button");
+	const inputs = form.querySelectorAll("input");
+	const focused = document.activeElement;
+	setupBusy = true;
+	form.setAttribute("aria-busy", "true");
+	for (const button of buttons) { button.disabled = true; }
+	for (const input of inputs) { input.readOnly = true; }
+	try {
+		return await api(`/api/v1/auth/otp/${action}`, { method: "POST", body: JSON.stringify(body) });
+	} catch {
+		return null;
+	} finally {
+		setupBusy = false;
+		form.removeAttribute("aria-busy");
+		for (const button of buttons) { button.disabled = false; }
+		for (const input of inputs) { input.readOnly = false; }
+		if (!dialog.contains(document.activeElement) && form.contains(focused)) { focused.focus(); }
+	}
+}
+
+async function copySetupValue(e) {
+	const detail = document.getElementById(e.currentTarget.dataset.copyTarget);
+	const status = document.getElementById("setup-copy-status");
+	const value = detail.textContent;
+	if (!value) { return; }
+	status.textContent = "";
+	try {
+		await navigator.clipboard.writeText(value);
+		if (detail.textContent === value) { status.textContent = "Copied."; }
+	} catch {
+		if (detail.textContent !== value || !detail.closest("details").open) { return; }
+		const range = document.createRange();
+		range.selectNodeContents(detail);
+		const selection = window.getSelection();
+		selection.removeAllRanges();
+		selection.addRange(range);
+		status.textContent = "Copy the selected text.";
+	}
 }
 
 async function handleSetup(e) {
 	e.preventDefault();
+	const form = e.currentTarget;
+	if (setupBusy || !setupTrigger || form.hidden) { return; }
+	const disable = setupTrigger.id === "disable-otp";
 	const errorEl = document.getElementById("setup-error");
 	errorEl.hidden = true;
-	const password = document.getElementById("password").value;
 
-	const res = await api("/api/v1/auth/otp/setup", {
-		method: "POST",
-		body: JSON.stringify({ password, totp_code: document.getElementById("current-totp").value.trim() }),
+	const originalSession = session.read();
+	if (!originalSession) { reloadSessionPage(); return; }
+	const res = await submitSetupRequest(form, disable ? "disable" : "setup", {
+		password: document.getElementById("password").value,
+		totp_code: document.getElementById("current-totp").value.trim(),
 	});
-	if (!res.ok) {
-		errorEl.textContent = errorMessage(res.data) || "Two-factor setup failed";
-		errorEl.hidden = false;
+	if (reloadIfSessionChanged()) { return; }
+	if (disable && res?.ok) {
+		document.getElementById("setup-actions").hidden = true;
+		closeSetupDialog(false);
+		await session.discard(originalSession);
+		if (!pageParked && !reloadingSessionPage) { redirectToLogin(false); }
+		return;
+	}
+	if (pageParked) { return; }
+	if (!res?.ok) {
+		const fallback = disable ? "Could not disable two-factor authentication. Please try again."
+			: "Two-factor setup failed. Please try again.";
+		showFormError(errorEl, setupErrorMessage(res, fallback));
 		return;
 	}
 	const setup = res.data;
 	if (!setup || !setup.otp_qr_code) {
-		errorEl.textContent = "Two-factor setup returned an invalid response";
-		errorEl.hidden = false;
+		showFormError(errorEl, "Two-factor setup returned an invalid response.");
 		return;
 	}
 	const qr = new Image(256, 256);
 	qr.id = "qr";
 	qr.alt = "TOTP QR code";
-	qr.src = `data:image/png;base64,${setup.otp_qr_code}`;
+	const png = Uint8Array.from(atob(setup.otp_qr_code), (byte) => byte.charCodeAt(0));
+	const qrURL = URL.createObjectURL(new Blob([png], { type: "image/png" }));
+	const releaseQR = () => URL.revokeObjectURL(qrURL);
+	qr.addEventListener("load", releaseQR, { once: true });
+	qr.addEventListener("error", releaseQR, { once: true });
+	qr.src = qrURL;
 	document.getElementById("qr-container").replaceChildren(qr);
 	document.getElementById("secret-value").textContent = setup.otp_secret;
 	document.getElementById("otpauth-url").textContent = setup.otpauth_url;
 
-	document.getElementById("setup-form").hidden = true;
+	form.reset();
+	form.hidden = true;
 	document.getElementById("setup-step").hidden = false;
 	document.getElementById("setup-code").focus();
 }
 
 async function handleSetupConfirm(e) {
 	e.preventDefault();
+	if (setupBusy || !setupTrigger || document.getElementById("setup-step").hidden) { return; }
 	const errorEl = document.getElementById("setup-confirm-error");
 	errorEl.hidden = true;
-	const code = (document.getElementById("setup-code") || {}).value || "";
+	const code = document.getElementById("setup-code").value;
 
-	const res = await api("/api/v1/auth/otp/confirm", {
-		method: "POST",
-		body: JSON.stringify({ code }),
-	});
-	if (res.ok) {
-		cancelTransfers(); closePreview(); await session.logout();
-		document.getElementById("setup-confirm").hidden = true;
+	const originalSession = session.read();
+	if (!originalSession) { reloadSessionPage(); return; }
+	const res = await submitSetupRequest(e.currentTarget, "confirm", { code });
+	if (reloadIfSessionChanged()) { return; }
+	if (res?.ok) {
+		document.getElementById("setup-actions").hidden = true;
+		closeSetupDialog(false);
+		await session.discard(originalSession);
+		if (pageParked || reloadingSessionPage) { return; }
+		document.getElementById("setup-state").textContent = "Enabled";
 		const success = document.getElementById("setup-success");
 		success.hidden = false;
 		success.focus();
-	} else {
-		errorEl.textContent = errorMessage(res.data) || "Two-factor confirmation failed";
-		errorEl.hidden = false;
+	} else if (!pageParked) {
+		showFormError(errorEl, setupErrorMessage(res, "Two-factor confirmation failed. Please try again."));
 	}
 }
 
@@ -495,8 +857,6 @@ async function loadCatalogPage(kind, restoreFocus) {
 		const offset = list?.childElementCount ?? 0;
 		renderCards(kind, items, list);
 		list?.classList.toggle("dense-grid", page.ids.size >= 100);
-		if (!append && items.length) { list?.classList.add("listing-arrival"); }
-
 		firstNewCard = items.length ? list?.children[offset] : null;
 		page.loaded = true;
 		page.cursor = data.next_cursor || null;
@@ -529,12 +889,15 @@ function reloadListing(kind, folderId, preserveFocus = false) {
 	let restoreFocus;
 	if (preserveFocus && list?.contains(focused)) {
 		const id = focused.closest(".file-card")?.dataset.id;
-		if (id) { restoreFocus = { id, control: focused.matches(".card-open") ? ".card-open" : "[data-action=menu]" }; }
+		if (id) {
+			const control = focused.matches("summary") ? "summary" : focused.matches(".card-open") ? ".card-open" : "[data-action=menu]";
+			restoreFocus = { id, control };
+		}
 		document.getElementById(`${kind}s-heading`)?.focus({ preventScroll: true });
 	}
 	listings[kind]?.controller.abort();
 	if (kind === "file") { thumbnailObserver?.clear(); }
-	list?.classList.remove("dense-grid", "listing-arrival");
+	list?.classList.remove("dense-grid");
 	listings[kind] = { folderId, controller: new AbortController(), ids: new Set(), cursor: null, loaded: false, loading: false, error: "" };
 	list?.replaceChildren();
 	setCount(`${kind}-count`, "—");
@@ -563,27 +926,21 @@ function renderBreadcrumbs() {
 
 	const parts = [{ id: null, name: "My files" }, ...folderPath];
 	const heading = document.getElementById("directory-heading");
-	if (heading) { heading.textContent = parts.at(-1).name; }
+	if (heading) { heading.textContent = heading.title = parts.at(-1).name; }
 	nav.innerHTML = "";
 	parts.forEach((part, index) => {
 		if (index > 0) {
 			const sep = document.createElement("span");
 			sep.className = "crumb-sep";
-			sep.innerHTML = iconMarkup("chevron-right");
+			sep.setAttribute("aria-hidden", "true");
+			sep.textContent = "/";
 			nav.appendChild(sep);
 		}
 
 		const current = index === parts.length - 1;
 		const btn = document.createElement(current ? "span" : "button");
 		btn.className = "crumb" + (current ? " crumb-current" : "");
-		if (index === 0) {
-			btn.innerHTML = iconMarkup("home");
-			const label = document.createElement("span");
-			label.textContent = part.name;
-			btn.appendChild(label);
-		} else {
-			btn.textContent = part.name;
-		}
+		btn.textContent = btn.title = part.name;
 		if (current) { btn.setAttribute("aria-current", "page"); }
 		else {
 			btn.type = "button";
@@ -623,17 +980,24 @@ function renderCards(kind, items, list) {
 			card.dataset.dropName = item.name;
 		}
 		const date = formatDate(item.created_at);
+		const size = folder ? null : fileSize(item);
 		card.innerHTML = `
 			<span class="file-icon ${visual.cls}">${iconMarkup(visual.icon)}</span>
 			<div class="file-card-body">
-				<button class="file-name card-open" type="button"></button>
-				<p class="file-meta"><span>${visual.label}</span>${folder ? "" : `<span class="file-size">${formatSize(item.size)}</span>`}<span class="file-date">${date}</span></p>
+				<button class="file-name card-open" type="button" aria-keyshortcuts="Shift+F10 ContextMenu"></button>
+				<div class="file-meta">
+					<span class="file-type">${visual.label}</span>
+					${size ? `<span class="file-size">${size.text}</span>` : ""}
+					<span class="file-date">${date}</span>
+					${size?.exact ? `<details class="file-size-details"><summary>Exact bytes</summary><span class="file-size-exact">${size.exact}</span></details>` : ""}
+				</div>
 			</div>
 			<button class="icon-btn file-card-actions" type="button" data-action="menu" title="More actions"
-				aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">${iconMarkup("ellipsis")}</button>`;
+				aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false" aria-keyshortcuts="Shift+F10 ContextMenu">${iconMarkup("ellipsis")}</button>`;
 		const name = card.querySelector(".file-name");
 		name.textContent = item.name;
 		name.title = item.name;
+		card.querySelector("summary")?.setAttribute("aria-label", `Exact bytes for ${item.name}`);
 		if (previewable) { name.setAttribute("aria-label", `Preview ${item.name}`); }
 		card.querySelector("[data-action='menu']").setAttribute("aria-label", `Actions for ${item.name}`);
 		const entry = { item, kind, key: moveKey(kind, item.id) };
@@ -732,12 +1096,7 @@ function clearPDFViewer() {
 	pdfScale = 1;
 
 	const canvas = document.getElementById("pdf-canvas");
-	if (canvas) {
-		const ctx = canvas.getContext("2d");
-		if (ctx) {
-			ctx.setTransform(1, 0, 0, 1, 0, 0);
-			ctx.clearRect(0, 0, canvas.width, canvas.height);
-		}
+	if (canvas && (canvas.width || canvas.height)) {
 		canvas.width = 0;
 		canvas.height = 0;
 		canvas.style.width = "";
@@ -1055,7 +1414,7 @@ async function openPreview(file, trigger) {
 	previewTrigger = trigger || null;
 
 	const nameEl = document.getElementById("preview-file-name");
-	if (nameEl) { nameEl.textContent = file.name; }
+	if (nameEl) { nameEl.textContent = nameEl.title = file.name; }
 	const img = document.getElementById("preview-image");
 	const spinner = document.getElementById("preview-spinner");
 	const errorEl = document.getElementById("preview-error");
@@ -1063,17 +1422,17 @@ async function openPreview(file, trigger) {
 	if (spinner) { spinner.hidden = !previewable; }
 	document.getElementById("preview-download").hidden = isPDF;
 	document.getElementById("pdf-download").hidden = !isPDF;
-	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File details";
+	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File information";
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
-	details.textContent = previewable ? "" : `${formatSize(file.size)} · ${file.mime} · ${formatDate(file.created_at)}`;
+	const size = fileSize(file);
+	const metadata = [size.text, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+	const headerMeta = document.getElementById("preview-meta");
+	headerMeta.hidden = !previewable;
+	headerMeta.textContent = metadata;
+	headerMeta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+	if (!previewable) { renderFileInformation(details, file, trigger?.dataset.fileLocation); }
 	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
-	if (img) {
-		img.onerror = () => {
-			img.hidden = true;
-			showPreviewError("This image could not be displayed.");
-		};
-	}
 	updatePDFControls();
 	showDialog(modal);
 
@@ -1096,26 +1455,30 @@ async function openPreview(file, trigger) {
             const bytes=await readPreviewBytes(res,cap,controller.signal);
             if (session.read()?.epoch!==epoch) { throw abortError(); }
             previewUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
-            img.onload=()=>{
-                if(controller.signal.aborted || previewRequest!==controller){return;}
-                if (img.naturalWidth*img.naturalHeight>PREVIEW_PIXELS) {
-                    img.removeAttribute("src"); img.hidden=true; showPreviewError("Image exceeds the preview pixel limit");
-                    if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}
+            const imageError = message => {
+                if (controller.signal.aborted || previewRequest !== controller) { return; }
+                img.removeAttribute("src");
+                URL.revokeObjectURL(previewUrl);
+                previewUrl = null;
+                showPreviewError(message);
+            };
+            img.onerror = () => imageError("This image could not be displayed.");
+            img.onload = () => {
+                if (controller.signal.aborted || previewRequest !== controller) { return; }
+                if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
+                    imageError("Image exceeds the preview pixel limit");
+                } else {
+                    spinner.hidden = true;
+                    img.hidden = false;
                 }
             };
-            img.alt=file.name; img.src=previewUrl; img.hidden=false;
+            img.alt = file.name;
+            img.src = previewUrl;
         }
 	} catch (err) {
 		if (controller.signal.aborted) { return; }
 		if (err && err.name === "AbortError") { return; }
 		showPreviewError(errorMessage(err) || "Could not load this preview.");
-	} finally {
-		if (previewRequest === controller) {
-			if (!isPDF) {
-				const activeSpinner = document.getElementById("preview-spinner");
-				if (activeSpinner) { activeSpinner.hidden = true; }
-			}
-		}
 	}
 }
 
@@ -1160,79 +1523,83 @@ async function loadProfile() {
 	if (request !== profileRequest) { return; }
 	const adminLink = document.getElementById("admin-link");
 	if (adminLink) { adminLink.hidden = !res?.ok || res.data?.role !== "admin"; }
-	if (!res?.ok || !res.data) {
-		const detail = document.getElementById("storage-detail");
-		if (detail) { detail.textContent = "Storage usage is unavailable."; }
-		return;
+	const profile = res?.ok ? res.data : null;
+	const email = profile?.email || "";
+	if (email) {
+		const emailEl = document.getElementById("profile-email");
+		const fullEmail = document.getElementById("profile-email-full");
+		if (emailEl.textContent !== email) {
+			emailEl.textContent = emailEl.title = fullEmail.textContent = email;
+			document.getElementById("profile-initial").textContent = email.charAt(0).toUpperCase();
+		}
+		document.getElementById("profile-details").hidden = false;
 	}
+	renderStorageUsage(profile);
+	return profile;
+}
 
-	const email = res.data.email || "";
-	const used = Number(res.data.used_bytes) || 0;
-	const quota = Number(res.data.quota_bytes) || 0;
-	const unlimited = res.data.quota_unlimited === true;
-	const pct = quota > 0 ? Math.min(100, Math.max(0, (used / quota) * 100)) : 0;
+function profileStorage(profile) {
+	const { byteCount, formatBytes } = StorageMetrics;
+	const unlimited = profile?.quota_unlimited === true;
+	const used = byteCount(profile?.used_bytes_exact ?? profile?.used_bytes);
+	const quota = unlimited ? null : byteCount(profile?.quota_bytes_exact ?? profile?.quota_bytes);
+	return { used, quota, unlimited, usage: formatBytes(used), limit: formatBytes(quota, unlimited) };
+}
 
-	const emailEl = document.getElementById("profile-email");
-	if (emailEl) {
-		emailEl.textContent = email || "Account";
-		emailEl.title = email;
-	}
-
-	const initialEl = document.getElementById("profile-initial");
-	if (initialEl) {
-		initialEl.textContent = (email.trim().charAt(0) || "U").toUpperCase();
-	}
+function renderStorageUsage(profile) {
+	const { rounded } = StorageMetrics;
+	const { used, quota, unlimited, usage, limit } = profileStorage(profile);
+	const detail = document.getElementById("storage-detail");
+	detail.textContent = quota > 0n ? `${usage.text} used of ${limit.text}` : `${usage.text} used`;
+	const quotaLabel = document.getElementById("storage-quota");
+	quotaLabel.hidden = quota > 0n;
+	quotaLabel.textContent = unlimited ? "No storage limit" : `${limit.text} quota`;
 
 	const storageText = document.getElementById("storage-text");
-	if (storageText) {
-		storageText.hidden = unlimited || quota === 0;
-		storageText.textContent = quota > 0 ? (pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`) : "—";
-	}
-
-	const detail = document.getElementById("storage-detail");
-	if (detail) {
-		detail.textContent = quota > 0
-			? `${transferSize(used)} used of ${transferSize(quota)}`
-			: `${transferSize(used)} used`;
-	}
-	const quotaLabel = document.getElementById("storage-quota");
-	if (quotaLabel) {
-		quotaLabel.hidden = quota > 0;
-		quotaLabel.textContent = unlimited ? "Unlimited quota" : "0 B quota";
-	}
-
 	const fill = document.getElementById("storage-fill");
-	if (fill) {
-		fill.style.width = `${pct.toFixed(1)}%`;
-		fill.classList.toggle("is-warn", pct >= 80 && pct < 95);
-		fill.classList.toggle("is-danger", pct >= 95);
+	const bar = fill.parentElement;
+	bar.hidden = storageText.hidden = used === null || quota === null || quota === 0n;
+	if (bar.hidden) {
+		bar.removeAttribute("aria-valuenow");
+		bar.removeAttribute("aria-valuetext");
+		return;
 	}
-	const bar = fill ? fill.parentElement : null;
-	if (bar) {
-		bar.hidden = unlimited || quota === 0;
-		if (!bar.hidden) { bar.setAttribute("aria-valuenow", String(Math.round(pct))); }
-	}
-	return res.data;
+	const bounded = used < quota ? used : quota;
+	const percent = rounded(bounded * 100n, quota);
+	const label = bounded > 0n && bounded * 100n < quota ? "<1%" : `${percent}%`;
+	storageText.textContent = label;
+	bar.setAttribute("aria-valuenow", String(percent));
+	bar.setAttribute("aria-valuetext", label);
+	fill.style.width = `${Number(rounded(bounded * 1000n, quota)) / 10}%`;
+	const warn = used * 100n >= quota * 80n;
+	const danger = used * 100n >= quota * 95n;
+	fill.classList.toggle("is-warn", warn && !danger);
+	fill.classList.toggle("is-danger", danger);
 }
 
 /* ---------------- file menu & sharing ---------------- */
 
-function openItemMenu(button, item, kind) {
+function openItemMenu(button, { item, kind, key }, { trigger = button, point } = {}) {
 	const menu = document.getElementById("file-menu");
-	if (!menu) { return; }
-	if (menuSelection?.trigger === button) {
+	if (!point && menuSelection?.button === button) {
 		closeItemMenu(true);
 		return;
 	}
 	closeItemMenu();
 
-	menuSelection = { item, kind, trigger: button };
+	const batch = selectedEntries.size > 1 && selectedEntries.has(key);
+	menuSelection = { item, kind, button, trigger, point, batch };
 	menu.querySelectorAll("[data-file-only]").forEach((el) => { el.hidden = kind !== "file"; });
+	menu.querySelector('[data-menu-action="open-folder"]').hidden = kind !== "folder";
+	menu.querySelector('[data-menu-action="preview"]').hidden = kind !== "file" || !isPreviewable(item);
+	menu.querySelector('[data-menu-action="move"] [data-menu-label]').textContent = batch ? "Move selected" : "Move";
+	menu.querySelector('[data-menu-action="delete"] [data-menu-label]').textContent = batch ? "Move selected to trash" : "Move to trash";
 	button.setAttribute("aria-expanded", "true");
 
 	menu.hidden = false;
 	menu.inert = false;
 	menu.removeAttribute("aria-hidden");
+	menu.scrollTop = 0;
 	positionItemMenu();
 
 	const firstItem = menu.querySelector(".context-menu-item:not([hidden])");
@@ -1241,40 +1608,99 @@ function openItemMenu(button, item, kind) {
 
 function positionItemMenu() {
 	if (!menuSelection) { return; }
-	const button = menuSelection.trigger;
+	const { button, point } = menuSelection;
 	const menu = document.getElementById("file-menu");
 	const rect = button.getBoundingClientRect();
-	if (!button.isConnected || !rect.height || rect.bottom < 0 || rect.top >= window.innerHeight) {
-		closeItemMenu();
+	const anchor = point ? button.closest(".file-card")?.getBoundingClientRect() ?? rect : rect;
+	const workspace = document.getElementById("drop-zone").getBoundingClientRect();
+	const pointerLeftCard = point && (point.x < anchor.left || point.x > anchor.right ||
+		point.y < Math.max(anchor.top, workspace.top) || point.y > Math.min(anchor.bottom, workspace.bottom));
+	if (!button.isConnected || !anchor.height || anchor.bottom <= workspace.top || anchor.top >= workspace.bottom || pointerLeftCard) {
+		closeItemMenu(true);
 		return;
 	}
-	const menuRect = menu.getBoundingClientRect();
 
-	let left = rect.right - menuRect.width;
-	let top = rect.bottom + 6;
-	if (left < 8) { left = 8; }
-	if (left + menuRect.width > window.innerWidth - 8) {
-		left = window.innerWidth - menuRect.width - 8;
-	}
-	if (top + menuRect.height > window.innerHeight - 8) {
-		top = rect.top - menuRect.height - 6;
-	}
-	if (top < 8) { top = 8; }
-
-	menu.style.left = `${left}px`;
-	menu.style.top = `${top}px`;
+	const width = menu.offsetWidth;
+	const height = menu.offsetHeight;
+	const right = window.innerWidth - width - 8;
+	const bottom = window.innerHeight - height - 8;
+	let left = point?.x ?? rect.right - width;
+	let top = point?.y ?? rect.bottom + 6;
+	if (point && left > right) { left -= width; }
+	if (top > bottom) { top = (point?.y ?? rect.top - 6) - height; }
+	menu.style.left = `${Math.max(8, Math.min(left, right))}px`;
+	menu.style.top = `${Math.max(8, Math.min(top, bottom))}px`;
 }
 
 function closeItemMenu(restoreFocus = false) {
 	if (!menuSelection) { return; }
-	const { trigger } = menuSelection;
+	const { button, trigger } = menuSelection;
 	menuSelection = null;
 	const menu = document.getElementById("file-menu");
 	menu.inert = true;
 	menu.hidden = true;
 	menu.setAttribute("aria-hidden", "true");
-	trigger.setAttribute("aria-expanded", "false");
-	if (restoreFocus && trigger.isConnected) { trigger.focus({ preventScroll: true }); }
+	button.setAttribute("aria-expanded", "false");
+	if (restoreFocus) { focusCurrentView(trigger); }
+}
+
+const fileFormatNames = new Map([
+	["application/pdf", "PDF document"],
+	["image/jpeg", "JPEG image"], ["image/png", "PNG image"], ["image/gif", "GIF image"],
+	["image/webp", "WebP image"], ["image/avif", "AVIF image"], ["image/svg+xml", "SVG image"],
+	["image/bmp", "Bitmap image"], ["image/tiff", "TIFF image"], ["image/heic", "HEIC image"],
+	["text/plain", "Plain text"], ["text/markdown", "Markdown document"], ["text/html", "HTML document"],
+	["text/csv", "CSV spreadsheet"], ["application/json", "JSON document"],
+	["application/zip", "ZIP archive"], ["application/gzip", "Gzip archive"],
+	["application/x-7z-compressed", "7-Zip archive"], ["application/vnd.rar", "RAR archive"],
+	["application/msword", "Word document"], ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Word document"],
+	["application/vnd.ms-excel", "Excel spreadsheet"], ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Excel spreadsheet"],
+	["application/vnd.ms-powerpoint", "PowerPoint presentation"], ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "PowerPoint presentation"],
+	["audio/mpeg", "MP3 audio"], ["audio/wav", "WAV audio"], ["audio/flac", "FLAC audio"],
+	["video/mp4", "MP4 video"], ["video/webm", "WebM video"], ["video/quicktime", "QuickTime video"],
+]);
+
+function renderFileInformation(list, file, location) {
+	const mime = (file.mime || "").split(";", 1)[0].trim().toLowerCase();
+	if (!location) {
+		if (file.folder_id === null) { location = "My files"; }
+		else if (folderPath.at(-1)?.id === file.folder_id && folderPath.length) {
+			location = ["My files", ...folderPath.map(folder => folder.name)].join(" / ");
+		}
+	}
+	const facts = [
+		["Type", fileFormatNames.get(mime) ?? fileVisual(file).label],
+		["Size", fileSize(file).text],
+		["Location", location],
+		["Created", formatDate(file.created_at)],
+	];
+	const rows = document.createDocumentFragment();
+	for (const [label, value] of facts) {
+		if (!value) { continue; }
+		const row = document.createElement("div");
+		const term = document.createElement("dt");
+		const detail = document.createElement("dd");
+		term.textContent = label;
+		detail.textContent = value;
+		row.append(term, detail);
+		rows.append(row);
+	}
+	list.replaceChildren(rows);
+}
+
+function openFileDetails(file, trigger) {
+	const dialog = document.getElementById("file-details-dialog");
+	document.getElementById("file-details-name").textContent = file.name;
+	renderFileInformation(document.getElementById("file-details-facts"), file);
+	fileDetailsTrigger = trigger;
+	showDialog(dialog);
+}
+
+function closeFileDetails() {
+	const dialog = document.getElementById("file-details-dialog");
+	if (!dialog.open) { return; }
+	hideDialog(dialog, fileDetailsTrigger);
+	fileDetailsTrigger = null;
 }
 
 function openShareModal(file, url, expiresAt, trigger) {
@@ -1282,12 +1708,20 @@ function openShareModal(file, url, expiresAt, trigger) {
 	if (!modal) { return; }
 
 	shareTrigger = trigger;
-	document.getElementById("share-file-name").textContent = file.name;
+	const name = document.getElementById("share-file-name");
+	name.textContent = name.title = file.name;
 	const input = document.getElementById("share-link");
 	input.value = url;
-	const date = expiresAt ? new Date(expiresAt) : null;
-	document.getElementById("share-expires").textContent = date && !Number.isNaN(date.getTime())
-		? `Expires ${date.toLocaleString("en")}` : "";
+	document.getElementById("share-expires").replaceChildren(catalogTime("Expires", expiresAt));
+	const open = document.getElementById("share-open");
+	open.hidden = true;
+	try {
+		const publicURL = new URL(url);
+		if (publicURL.protocol === "https:" || publicURL.protocol === "http:") {
+			open.href = publicURL.href;
+			open.hidden = false;
+		}
+	} catch { /* The readonly field remains available. */ }
 	document.getElementById("share-copy").classList.remove("is-copied");
 	document.getElementById("share-feedback").textContent = "";
 	showDialog(modal);
@@ -1301,6 +1735,7 @@ function closeShareModal() {
 	hideDialog(modal, shareTrigger);
 	shareTrigger = null;
 	document.getElementById("share-link").value = "";
+	document.getElementById("share-open").removeAttribute("href");
 }
 
 async function copyShareLink() {
@@ -1342,8 +1777,13 @@ function bindItemMenu() {
 		const selection = menuSelection;
 		if (!action || !selection) { return; }
 		closeItemMenu(true);
-		if (action === "download") { void downloadFile(selection.item); }
-		else { openItemDialog(action, selection); }
+		if (action === "preview") { void navigateTo(`/files/${selection.item.id}`, { trigger: selection.trigger }); }
+		else if (action === "open-folder") { openFolder(selection.item); }
+		else if (action === "download") { void downloadFile(selection.item); }
+		else if (action === "details") { openFileDetails(selection.item, selection.trigger); }
+		else if (selection.batch && (action === "move" || action === "delete")) {
+			openDirectoryBatch(action, selection.trigger);
+		} else { openItemDialog(action, selection); }
 	});
 
 	menu.addEventListener("keydown", (e) => {
@@ -1364,15 +1804,22 @@ function bindItemMenu() {
 		}
 	});
 
-	document.addEventListener("click", (e) => {
-		if (!menuSelection) { return; }
+	const dismissOutside = (e) => {
+		if (!menuSelection || e.defaultPrevented) { return; }
 		const path = e.composedPath();
-		if (!path.includes(menu) && !path.includes(menuSelection.trigger)) {
-			closeItemMenu();
+		if (!path.includes(menu) && (e.type === "contextmenu" || !path.includes(menuSelection.button))) {
+			const active = document.activeElement;
+			closeItemMenu(menu.contains(active) || active === document.body);
 		}
-	});
+	};
+	document.addEventListener("click", dismissOutside);
+	document.addEventListener("contextmenu", dismissOutside);
 	window.addEventListener("resize", positionItemMenu);
-	window.addEventListener("scroll", positionItemMenu, true);
+	window.addEventListener("scroll", (event) => {
+		if (event.target !== menu) { positionItemMenu(); }
+	}, true);
+	bindDialog(document.getElementById("file-details-dialog"), closeFileDetails);
+	document.getElementById("file-details-close").addEventListener("click", closeFileDetails);
 
 	if (modal) {
 		bindDialog(modal, closeShareModal);
@@ -1393,6 +1840,7 @@ const itemActionLabel = { rename: "Rename", move: "Move", delete: "Delete", rest
 
 function openItemDialog(mode, selection) {
 	const dialog = document.getElementById("item-dialog");
+	dialog.dataset.action = mode;
 	const action = { ...selection, mode, source: currentFolderId, saving: false, destination: null };
 	itemAction = action;
 	const input = document.getElementById("rename-name");
@@ -1421,6 +1869,7 @@ function openItemDialog(mode, selection) {
 		: "Restore this file to the original location.";
 	document.getElementById("restore-location").hidden = mode !== "restore";
 	document.getElementById("share-duration-fields").hidden = mode !== "share";
+	document.getElementById("share-create-hint").hidden = mode !== "share";
 	document.getElementById("share-duration").value = "604800";
 	document.getElementById("item-cancel").textContent = "Cancel";
 	setItemError("");
@@ -1710,13 +2159,9 @@ async function downloadFile(f) {
 
 /* ---------------- helpers ---------------- */
 
-function formatSize(bytes) {
-	if (bytes == null) { return ""; }
-	if (bytes < 1024) { return `${bytes} B`; }
-	const units = ["KB", "MB", "GB", "TB"];
-	let v = bytes; let i = -1;
-	do { v /= 1024; i++; } while (v >= 1024 && i < units.length - 1);
-	return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+function fileSize(file) {
+	const { byteCount, formatBytes } = StorageMetrics;
+	return formatBytes(byteCount(file.size_exact ?? file.size));
 }
 
 const fileDateFormat = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric" });
@@ -1815,22 +2260,42 @@ function bindIndex() {
 		}
 	});
 	newFolderCancel.addEventListener("click", closeForm);
+	newFolderForm.addEventListener("keydown", (event) => {
+		if (event.key === "Escape") { event.preventDefault(); closeForm(); }
+	});
 
 	signOutBtn.addEventListener("click", async () => {
+		const originalSession = session.read();
+		if (!originalSession) { reloadSessionPage(); return; }
 		cancelTransfers();
 		closePreview();
 		document.getElementById("app").hidden = true;
-		await session.logout();
-		redirectToLogin(false);
+		await session.logout(originalSession);
+		if (!pageParked && !reloadingSessionPage) { redirectToLogin(false); }
 	});
 
 	desktopLayout = window.matchMedia("(min-width: 1024px)");
 	closeSidebar();
 	desktopLayout.addEventListener("change", closeSidebar);
-	sidebarToggle.addEventListener("click", () => { closeItemMenu(); setSidebarOpen(true); });
+	sidebarToggle.addEventListener("click", () => {
+		closeItemMenu();
+		setSidebarOpen(true);
+	});
 	sidebarClose.addEventListener("click", closeSidebar);
 	sidebarBackdrop.addEventListener("click", closeSidebar);
+	const accountLink = sidebar.querySelector(".account-link");
+	const accountRow = accountLink.closest(".sidebar-account");
+	const profileDetails = document.getElementById("profile-details");
+	const resetEmailDisclosure = () => accountRow.classList.remove("email-dismissed");
+	accountLink.addEventListener("focus", resetEmailDisclosure);
+	accountLink.addEventListener("pointerenter", resetEmailDisclosure);
 	sidebar.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && event.target === accountLink && !profileDetails.hidden &&
+			getComputedStyle(profileDetails).visibility === "visible") {
+			event.preventDefault();
+			accountRow.classList.add("email-dismissed");
+			return;
+		}
 		if (!sidebar.classList.contains("is-open")) { return; }
 		if (event.key === "Escape") { event.preventDefault(); closeSidebar(); }
 		else { containTab(event); }
@@ -1845,20 +2310,9 @@ function bindIndex() {
 
 /* ---------------- bootstrap ---------------- */
 
-async function handleDisableOTP() {
-	const errorEl = document.getElementById("setup-error");
-	const res = await api("/api/v1/auth/otp/disable", { method: "POST", body: JSON.stringify({
-		password: document.getElementById("password").value,
-		totp_code: document.getElementById("current-totp").value.trim(),
-	}) });
-	if (res.ok) { cancelTransfers(); closePreview(); await session.logout(); redirectToLogin(false); return; }
-	errorEl.textContent = errorMessage(res.data); errorEl.hidden = false;
-}
-
 document.addEventListener("DOMContentLoaded", async () => {
 	await session.load();
-	observedEpoch = session.read()?.epoch;
-	document.getElementById("disable-otp")?.addEventListener("click", handleDisableOTP);
+	observedEpoch = session.read()?.epoch ?? session.epoch();
 
 	const app = document.getElementById("app");
 	if (app) {
@@ -1873,6 +2327,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 	const loginForm = document.getElementById("login-form");
 	if (loginForm) {
+		if (await continueIfSignedIn()) { return; }
 		loginForm.addEventListener("submit", handleLogin);
 		window.addEventListener("pagehide", () => {
 			loginForm.reset();
@@ -1888,19 +2343,33 @@ document.addEventListener("DOMContentLoaded", async () => {
 			document.getElementById("new-password").value = "";
 			password.focus();
 		});
+		loginForm.inert = false;
 		return;
 	}
 
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
 		if (!getToken()) { redirectToLogin(); return; }
+		bindSettingsNavigation();
 		const target = new URLSearchParams(location.search).get("return");
 		if (adminRoutes.has(target)) {
 			document.getElementById("setup-sign-in").href = "/login?" + new URLSearchParams({ return: target });
 		}
+		const passwordForm = document.getElementById("password-change-form");
+		passwordForm.addEventListener("submit", handlePasswordChange);
+		window.addEventListener("pagehide", () => passwordForm.reset());
 		setupForm.addEventListener("submit", handleSetup);
-		const confirmForm = document.getElementById("setup-confirm");
-		if (confirmForm) { confirmForm.addEventListener("submit", handleSetupConfirm); }
+		document.getElementById("setup-enroll").addEventListener("click", openSetupDialog);
+		document.getElementById("disable-otp").addEventListener("click", openSetupDialog);
+		document.getElementById("setup-confirm").addEventListener("submit", handleSetupConfirm);
+		const dialog = document.getElementById("setup-dialog");
+		bindDialog(dialog, closeSetupDialog);
+		for (const button of dialog.querySelectorAll("[data-setup-cancel]")) {
+			button.addEventListener("click", () => closeSetupDialog());
+		}
+		for (const button of dialog.querySelectorAll("[data-copy-target]")) {
+			button.addEventListener("click", copySetupValue);
+		}
 		await loadSetupProfile();
 		return;
 	}

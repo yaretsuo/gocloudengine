@@ -100,17 +100,29 @@ func TestRC36StatisticsAuthorizationAndSecuritySummary(t *testing.T) {
 	require.Equal(t, "rc36-test", overview["version"])
 	require.GreaterOrEqual(t, overview["uptime_seconds"], 60.0)
 	require.Equal(t, true, overview["postgresql_ready"])
-	require.Equal(t, map[string]any{"total": 5.0, "admins": 3.0, "active_admins": 2.0, "blocked": 1.0}, overview["accounts"])
+	accountCounts := map[string]any{
+		"total": 5.0, "admins": 3.0, "active_admins": 2.0, "blocked": 1.0,
+		"total_exact": "5", "admins_exact": "3", "active_admins_exact": "2", "blocked_exact": "1",
+	}
+	require.Equal(t, accountCounts, overview["accounts"])
 	require.NotEmpty(t, overview["runtime"].(map[string]any)["heap_objects_bytes"])
 	require.NotEmpty(t, overview["db_pool"].(map[string]any)["open_connections"])
 	require.Contains(t, overview["app_cgroup"], "memory_current_bytes")
 
 	resp = rc36Read(t, f.h, "security", admin, 200)
 	security := decodeJSON[map[string]map[string]any](t, resp.Body)
+	accountCounts["password_change_required"] = 1.0
+	accountCounts["password_change_required_exact"] = "1"
 	require.Equal(t, map[string]map[string]any{
-		"accounts": {"total": 5.0, "admins": 3.0, "active_admins": 2.0, "blocked": 1.0, "password_change_required": 1.0},
-		"totp":     {"enabled": 2.0, "disabled": 3.0, "active_admins_disabled": 1.0},
-		"sessions": {"active_families": 3.0, "mfa_families": 1.0},
+		"accounts": accountCounts,
+		"totp": {
+			"enabled": 2.0, "disabled": 3.0, "active_admins_disabled": 1.0,
+			"enabled_exact": "2", "disabled_exact": "3", "active_admins_disabled_exact": "1",
+		},
+		"sessions": {
+			"active_families": 3.0, "mfa_families": 1.0,
+			"active_families_exact": "3", "mfa_families_exact": "1",
+		},
 	}, security)
 	for _, identity := range []string{adminID.String(), userID.String(), adminEmail, userEmail, userSession.FamilyID.String()} {
 		require.NotContains(t, string(resp.Body), identity)

@@ -3,11 +3,13 @@ const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
 const app=fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/app.js"),"utf8");
+const transfers=fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/transfers.js"),"utf8");
 const fileID="00000000-0000-0000-0000-000000000001";
 function deferred(){return Promise.withResolvers();}
 function ui(){
     let value={epoch:"one",access:"private-access",refresh:"private-refresh"};
-    const clicks=[],events=new Map(),status={textContent:"",hidden:true,classList:{toggle(){}}};
+    const clicks=[],events=new Map();
+    const status={textContent:"",hidden:true,classList:{toggle(){},add(){}}},announcement={textContent:""};
     const session={read:()=>value,refresh:async()=>{value={...value,access:"new-access"};return value;}};
     const location={origin:"http://b8.test",pathname:"/",replace(path){this.pathname=path;}};
     class BrowserRequest extends Request{
@@ -17,15 +19,55 @@ function ui(){
     const context=vm.createContext({
         CloudSession:{create:()=>session},
         window:{location,addEventListener:(type,fn)=>events.set(type,fn)},
-        document:{addEventListener(){},getElementById:id=>id==='status'?status:null,querySelector:()=>null,
+        document:{addEventListener(){},getElementById:id=>({status,"status-announcement":announcement})[id]??null,querySelector:()=>null,
             body:{appendChild(){}},createElement:()=>({click(){clicks.push(this.href)},remove(){}})},
         location,Request:BrowserRequest,Response,Headers,URL,URLSearchParams,FormData,Blob,File,AbortController,DOMException,Uint8Array,
         setTimeout:()=>1,clearTimeout(){},
     });
     vm.runInContext(app,context);
-    return {context,session,clicks,status,setSession(v){value=v},getSession:()=>value,
+    return {context,session,clicks,status,announcement,setSession(v){value=v},getSession:()=>value,
         storageChange(){events.get('storage')({key:'gce.session.epoch'})}};
 }
+
+test("upload speed accumulates across short confirmed parts and ignores response wait", async () => {
+    const {context} = ui();
+    const rates = [];
+    let clock = 0;
+    let responseStatus = 200;
+    context.performance = {now: () => clock};
+    context.XMLHttpRequest = class {
+        upload = {};
+        open() {}
+        setRequestHeader() {}
+        send(part) {
+            clock += 100;
+            this.upload.onprogress({loaded: part.size * 2 / 3});
+            clock += 50;
+            this.upload.onload();
+            clock += 1000;
+            this.status = responseStatus;
+            this.response = {};
+            this.onload();
+        }
+    };
+    vm.runInContext(transfers, context);
+    context.updateTransfer = transfer => rates.push(transfer.rate);
+
+    const send = measurement => context.putUploadPart("/parts/0", {size: 150000}, "access",
+        new AbortController().signal, {remote: {part_timeout_ms: 5000}}, measurement);
+    const measurement = {bytes: 0, duration: 0};
+    await send(measurement);
+    await send(measurement);
+    assert.deepEqual(rates.splice(0), [0, 0, 0, 1000000]);
+    responseStatus = 503;
+    await send(measurement);
+    assert.deepEqual(measurement, {bytes: 300000, duration: 300});
+    rates.length = 0;
+
+    responseStatus = 200;
+    await send({bytes: 0, duration: 0}); // A resumed run starts with no samples.
+    assert.deepEqual(rates, [0, 0]);
+});
 
 test("native download obtains one scoped URL without reading a file Blob",async()=>{
     const h=ui();let calls=0;
@@ -80,6 +122,7 @@ test("foreign/JWT download URLs are rejected without leaking their value",async(
         const h=ui();h.context.fetch=async()=>Response.json({url});
         await h.context.downloadFile({id:fileID,name:'file'});
         assert.equal(h.clicks.length,0);assert.ok(!h.status.textContent.includes('private-access'));
+        assert.equal(h.announcement.textContent,h.status.textContent);
     }
 });
 

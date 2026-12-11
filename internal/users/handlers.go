@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,17 +20,21 @@ type Handler struct {
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 type meResponse struct {
-	ID             uuid.UUID `json:"id"`
-	Email          string    `json:"email"`
-	Role           string    `json:"role"`
-	QuotaBytes     int64     `json:"quota_bytes"`
-	QuotaUnlimited bool      `json:"quota_unlimited"`
-	UsedBytes      int64     `json:"used_bytes"`
-	ReservedBytes  int64     `json:"reserved_bytes"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID              uuid.UUID `json:"id"`
+	Email           string    `json:"email"`
+	Role            string    `json:"role"`
+	TOTPEnabled     bool      `json:"totp_enabled"`
+	QuotaBytes      int64     `json:"quota_bytes"`
+	QuotaBytesExact string    `json:"quota_bytes_exact"`
+	QuotaUnlimited  bool      `json:"quota_unlimited"`
+	UsedBytes       int64     `json:"used_bytes"`
+	UsedBytesExact  string    `json:"used_bytes_exact"`
+	ReservedBytes   int64     `json:"reserved_bytes"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	userID, ok := httpx.UserID(r.Context())
 	if !ok {
 		httpx.WriteError(w, r, apperr.Unauthorized("authentication required"))
@@ -42,14 +47,18 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	quota := max(0, p.QuotaBytes)
 	httpx.JSON(w, http.StatusOK, meResponse{
-		ID:             p.ID,
-		Email:          p.Email,
-		Role:           httpx.UserRole(r.Context()),
-		QuotaBytes:     max(0, p.QuotaBytes),
-		QuotaUnlimited: p.QuotaBytes == resource.UnlimitedQuota,
-		UsedBytes:      p.UsedBytes,
-		ReservedBytes:  p.ReservedBytes,
-		CreatedAt:      p.CreatedAt,
+		ID:              p.ID,
+		Email:           p.Email,
+		Role:            httpx.UserRole(r.Context()),
+		TOTPEnabled:     p.TOTPEnabled,
+		QuotaBytes:      quota,
+		QuotaBytesExact: strconv.FormatInt(quota, 10),
+		QuotaUnlimited:  p.QuotaBytes == resource.UnlimitedQuota,
+		UsedBytes:       p.UsedBytes,
+		UsedBytesExact:  strconv.FormatInt(p.UsedBytes, 10),
+		ReservedBytes:   p.ReservedBytes,
+		CreatedAt:       p.CreatedAt,
 	})
 }

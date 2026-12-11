@@ -65,6 +65,14 @@ func NewRouter(d Deps) http.Handler {
 		httpx.Recoverer,
 		httpx.SecurityHeaders,
 	)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/admin/runtime-sample" || r.URL.Path == "/api/v1/auth/password/change" {
+				w.Header().Set("Cache-Control", "no-store")
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	if d.Metrics != nil {
 		r.Use(d.Metrics.Middleware)
 	}
@@ -130,6 +138,8 @@ func NewRouter(d Deps) http.Handler {
 		// bucket keeps the enrollment flow from starving login attempts.
 		loginLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
 		otpLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
+		passwordIPLimit := httpx.RateLimit(rate.Every(12*time.Second), 5)
+		passwordAccountLimit := httpx.NewRateLimiter(rate.Every(12*time.Second), 5)
 
 		r.With(loginLimit).Post("/auth/login", d.AuthHandler.Login)
 		r.With(loginLimit).Post("/auth/password/complete", d.AuthHandler.CompletePasswordChange)
@@ -139,6 +149,8 @@ func NewRouter(d Deps) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			r.Get("/me", d.UserHandler.Me)
+			r.With(passwordIPLimit, passwordAccountLimit.AccountMiddleware).
+				Post("/auth/password/change", d.AuthHandler.ChangePassword)
 			if d.Confirmations != nil {
 				r.Route("/admin", func(r chi.Router) {
 					r.Use(httpx.RequireAdmin)
