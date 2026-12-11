@@ -1,5 +1,12 @@
 # Changelog
 
+## RC4 candidate
+
+- Ship the Graphite Glass interface across setup, sign-in, the file workspace, Account Settings and public links.
+- Update Administration with CPU, memory, uptime and database pool metrics. When effective CPU capacity is unavailable, CPU usage is labeled relative to one logical CPU.
+- Let signed-in users change their password with their current password and a fresh TOTP code when enabled. Successful changes revoke existing sessions and record a `change_password` audit event.
+- Upgrade RC3 from schema 16 to 17. Verify a paired database and storage backup before updating and use RC3 tools on fresh volumes for rollback. [Upgrade and rollback](docs/UPGRADE.md)
+
 ## v1.0.0-rc.2
 
 - Install the same prebuilt Linux images from a standalone Compose file or an OCI artifact.

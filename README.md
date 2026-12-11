@@ -19,7 +19,9 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ---
 
-## 📸 Screenshots
+## 📸 Beta 7 screenshots
+
+See the approved Graphite Glass design for RC4. [RC4 design](docs/design/rc4/RC4_DESIGN.md)
 
 | Light theme | Dark theme |
 |:---:|:---:|
@@ -33,12 +35,15 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ## ✨ Features
 
-- 🖥️ **Web UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
+- 🖥️ **Graphite Glass UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
   context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
   background with Web Locks coordination across tabs. The browser keeps credentials in IndexedDB and requires sign-in after an ambiguous refresh.
 - 🛡️ **Two-factor authentication (TOTP)** — enroll from the UI, confirm a 6-digit code,
   and the login flow automatically asks for it when 2FA is enabled.
+- 🔑 **Self-service password change** — change your password in Account Settings with
+  your current password and a fresh TOTP code when enabled. Sign in again after
+  the change revokes your existing sessions.
 - 🔗 **Public share links** — create capability URLs for any file with an optional expiry
   (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
 - 📤 **Resumable uploads** — the browser sends 32 MiB parts and resumes from the confirmed byte offset after a connection loss. Transfers shows sent and confirmed bytes, pause, resume, cancel, and server verification.
@@ -60,11 +65,12 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ## Deployment
 
-GoCloudEngine v1.0.0-rc.3 is a release candidate awaiting final acceptance and
-publication. The Linux amd64 OCI stack runs GoCloudEngine and PostgreSQL. For RC3
-acceptance, use `dist/deployment/compose.yaml` and the two images from the same
-candidate build. For RC2, use the RC2 instructions and versioned artifacts.
-[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [RC2 release notes](docs/RELEASE_NOTES.md)
+GoCloudEngine RC4 uses schema 17. For local candidate installation, use
+`dist/deployment/compose.yaml` and both images from the same build. The Linux amd64
+OCI stack has two long-running containers, `app` and `db`. RC4 resource acceptance
+verified the minimum server profile of 1 GiB RAM and 1 vCPU with swap disabled
+under the acceptance workload. 2 GiB RAM is recommended.
+[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [Release notes](docs/RELEASE_NOTES.md)
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
@@ -77,7 +83,7 @@ global search and Escape closes the active menu, dialog or selection.
 
 ### Prerequisites
 
-- **Go 1.27.4**
+- **Go 1.27.5**
 - **Docker** with **Docker Compose** (used for PostgreSQL)
 - `make` (optional, but convenient)
 
@@ -97,7 +103,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. RC3 requires clean schema 16
+and maintenance binaries before migration and activation. RC4 requires clean schema 17
 on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -151,7 +157,7 @@ make build          # produces bin/app
 ```
 
 `make build` stamps the version from `git describe --tags`. The Docker image is
-multi-stage (exact Go 1.27.4 → distroless Debian 13 nonroot, both pinned by digest) and runs as UID/GID 65532.
+multi-stage (exact Go 1.27.5 → distroless Debian 13 nonroot, both pinned by digest) and runs as UID/GID 65532.
 </details>
 
 ### Reset a user's password
@@ -167,7 +173,7 @@ unset gce_new_password
 
 With a local binary, use `app user reset-password --email you@example.com --password-stdin` and the operator's database configuration.
 
-### Administration in RC3
+### Administration
 
 On a new OCI installation, run `docker compose run --rm --no-deps -T setup-token`
 and open <http://127.0.0.1:8080/setup>. The one-time token lets you create the first
@@ -177,8 +183,9 @@ for an active administrator and `app user promote-admin --email you@example.com`
 to appoint the first one from an existing unblocked account. Promotion revokes its
 sessions. On an RC2 upgrade, use the same commands to appoint the first administrator.
 
-The **Administration** menu gives `admin` accounts access to users, storage,
-security and audit. File access is scoped to the owner. Enroll TOTP in Settings
+The updated Graphite Glass **Administration** panel gives `admin` accounts access to
+Overview, Users, Storage, Security and Audit log. Overview includes runtime metrics
+for the application and its database pool. File access is scoped to the owner. Enroll TOTP in Settings
 before making changes. Each administrative write requires your current password
 and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
 password and must choose a permanent password before a session is issued.
@@ -187,7 +194,7 @@ If the sole active administrator loses TOTP, run
 `app user recover-admin-totp --email you@example.com` from a local Linux TTY.
 Supply the current password, add the displayed key to the new authenticator and
 confirm with a code. Successful recovery replaces TOTP and revokes existing sessions.
-[Operator commands and audit retention](docs/INSTALL.md#администрирование-rc3)
+[Operator commands, runtime metrics and audit retention](docs/INSTALL.md#администрирование)
 
 ### Manage storage quotas
 
@@ -332,8 +339,10 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
-CI runs the RC3 Administration suite in Chromium and Firefox against the pinned
-PostgreSQL 16.16 image. The browser job selects the signed official Ubuntu archive before Playwright first
+CI runs the administration suite in Chromium and Firefox against the pinned
+PostgreSQL 16.16 image. Both browsers also cover password change and Account
+Settings Back/Forward, with required back-forward cache restores in selected Chromium
+scenarios. The browser job selects the signed official Ubuntu archive before Playwright first
 invokes APT, then installs OS dependencies and both browsers. APT has bounded retries and
 timeouts. Browser fixtures and real backend
 E2E remain required. See [CI runner recovery](docs/CI_RUNNER_RECOVERY.md) for the current
@@ -345,7 +354,7 @@ runner incident and Docker restart diagnostics.
 make build                   # backend build never regenerates frontend assets
 make assets-check            # checksums + byte-identical pinned Tailwind rebuild
 make docker-build            # production binary/templates/static assets/migrations, nonroot
-make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.4, linux/amd64 candidate
+make release VERSION=vX.Y.Z   # clean fixed HEAD, official Go 1.27.5, linux/amd64 candidate
 (cd dist && sha256sum -c SHA256SUMS)
 python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 ```
@@ -361,8 +370,7 @@ Both modes require the exact official Go toolchain; `--allow-dirty` does not byp
 that check. A successful PR CI is separate from execution of the security and release
 workflows. See [B7.10 acceptance](docs/B7_IMPLEMENTATION.md#b710--release-acceptance-a20)
 for the verified revision, remaining release validation and safe dispatch prerequisites.
-The current Go 1.27.4 security update, verification results and remaining remote gates are
-recorded in [Go 1.27.4 security update](docs/GO_1_27_4_SECURITY.md).
+RC4 pins Go 1.27.5 for the standard-library security fixes. [Go release history](https://go.dev/doc/devel/release#go1.27.5)
 
 `security.yml` runs weekly/on demand. Go reachability, all Go modules, final image and
 browser SBOMs/raw findings are retained. Exit 2 means scanner/tool/network failure;
@@ -389,11 +397,11 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-RC2 → RC3 upgrades schema 15 to 16. Stop writers and maintenance, verify a paired
-backup, apply migrations and reapply runtime grants before starting RC3. Existing
-accounts become `user` and keep their passwords, quotas, TOTP and session records.
-Rollback restores the paired RC2 database and storage backup on fresh volumes with
-the RC2 images. [Upgrade, backup and rollback](docs/UPGRADE.md)
+RC3 → RC4 upgrades schema 16 to 17. Stop writers and maintenance and verify a
+paired database and storage backup before updating. Restore RC3 archives with
+RC3 tools before upgrading. For rollback, restore the paired RC3 backup to
+fresh volumes using the RC3 images. Data created after the backup requires
+a separate transfer. [Upgrade, backup and rollback](docs/UPGRADE.md)
 
 Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
 

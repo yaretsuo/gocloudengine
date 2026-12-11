@@ -90,7 +90,8 @@ func (s *Service) changePassword(ctx context.Context, session httpx.SessionIdent
 		store := s.users.WithAuthTx(q)
 		fresh, err := lockPasswordAccount(ctx, store, account)
 		if err != nil {
-			if appErr, ok := err.(*apperr.Error); ok && appErr.Status == http.StatusUnauthorized {
+			var appErr *apperr.Error
+			if errors.As(err, &appErr) && appErr.Status == http.StatusUnauthorized {
 				return invalidSession()
 			}
 			return err

@@ -1,4 +1,23 @@
-# GoCloudEngine v1.0.0-rc.2
+# GoCloudEngine release notes
+
+## RC4 candidate
+
+RC4 ships Graphite Glass in the file workspace, setup, sign-in, public sharing
+and Account Settings. The redesigned Administration panel reports application and
+database-pool metrics. CPU usage is shown relative to one logical CPU when
+effective capacity is unavailable. Account Settings supports password changes
+with the current password and a fresh TOTP code when enabled. Success revokes
+existing sessions and records a `change_password` audit event.
+
+The Linux amd64 OCI stack runs two long-lived containers, the app and PostgreSQL.
+The minimum profile of **1 GiB RAM and 1 vCPU without swap** was verified under
+the RC4 acceptance workload. **2 GiB RAM is recommended.** [OCI deployment](DOCKER_DEPLOYMENT.md)
+
+RC3 can upgrade in place from clean schema 16 to 17 after a verified paired
+backup. Use RC3 tools for RC3 archives. For rollback, restore the RC3 backup to
+fresh volumes and transfer any later data separately. [Upgrade, backup and rollback](UPGRADE.md)
+
+## GoCloudEngine v1.0.0-rc.2
 
 RC2 packages the Linux amd64 stack as a standalone Compose file and an OCI Compose
 artifact. It provisions PostgreSQL 16.16 and volume-backed credentials, then uses

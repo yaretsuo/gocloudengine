@@ -17,6 +17,7 @@ type CPUCapacity struct {
 	Denominator uint64 `json:"denominator,string"`
 }
 
+// RuntimeCgroup contains the CPU and memory values available for the application.
 type RuntimeCgroup struct {
 	CPUUsageMicroseconds *uint64      `json:"cpu_usage_usec,string"`
 	CPUCapacity          *CPUCapacity `json:"cpu_capacity"`

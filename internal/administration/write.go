@@ -26,17 +26,22 @@ func New(db *sql.DB) *Service {
 }
 
 type (
-	Source     = audit.Source
-	Action     = audit.Action
+	// Source identifies where the audited operation was initiated.
+	Source = audit.Source
+	// Action identifies the audited operation.
+	Action = audit.Action
+	// AuditEvent records the account or session affected by an operation.
 	AuditEvent = audit.Event
 )
 
+// Sources supported by administrative audit events.
 const (
 	SourceCLI   = audit.SourceCLI
 	SourceSetup = audit.SourceSetup
 	SourceWeb   = audit.SourceWeb
 )
 
+// Actions recorded in the administrative audit log.
 const (
 	ActionCreateUser       = audit.ActionCreateUser
 	ActionUpdateUser       = audit.ActionUpdateUser

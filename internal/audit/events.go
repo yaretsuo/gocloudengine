@@ -1,3 +1,4 @@
+// Package audit records account and session operations in the caller's transaction.
 package audit
 
 import (
