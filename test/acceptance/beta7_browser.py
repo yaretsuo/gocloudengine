@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
-from b7_e2e import BackendFixture, totp
+from b7_e2e import BackendFixture, fill_login_email, totp
 
 ENGINE = os.environ.get("GCE_BETA7_BROWSER", "chromium")
 THUMBNAIL = base64.b64decode(
@@ -156,7 +156,7 @@ class Beta7(BackendFixture):
             page.reload()
             expect(page.locator("html")).to_have_class("dark")
             self.capture("login-mobile-dark", page)
-            page.locator("#email").fill(self.email)
+            fill_login_email(page, self.email)
             page.locator("#password").fill("invalid-fixture-password")
             page.locator("#login-submit").click()
             expect(page.get_by_role("alert")).to_be_visible()
@@ -252,7 +252,9 @@ class Beta7(BackendFixture):
         expect(row.locator(".upload-result")).to_have_text("Paused")
         self.capture("transfers-paused-desktop-light")
         expect(page.locator("#storage-quota")).to_have_text("No storage limit")
-        expect(page.locator(".storage-bar")).to_be_hidden()
+        usage = page.locator("#sidebar .storage-bar")
+        expect(usage).to_have_count(1)
+        expect(usage).to_be_hidden()
         self.assertFalse(page.evaluate("Object.keys(localStorage).some(k => k === 'gce.session.v2' || k.includes('token'))"))
         self.assertEqual(self.sql("SELECT count(*) FROM files WHERE owner_id='"+self.owner+"'"), "0")
         for route in pending:
@@ -476,7 +478,9 @@ class Beta7(BackendFixture):
         self.page.get_by_role("button", name="List view").click()
         expect(image).to_have_count(0)
         self.assertTrue(self.page.evaluate("url => fetch(url).then(()=>false,()=>true)", url))
-        self.page.get_by_role("button", name="List view").click()
+        grid = self.page.get_by_role("button", name="Grid view")
+        grid.click()
+        expect(grid).to_have_attribute("aria-pressed", "true")
         expect(image).to_be_visible()
         self.assertEqual(requests, ["bytes=0-65535"])
 

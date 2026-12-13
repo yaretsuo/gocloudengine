@@ -472,6 +472,8 @@ class DirectoryUX(BackendFixture):
         page.reload()
         expect(page.locator("#storage-detail")).to_have_text("8 EiB used of 8 EiB")
         expect(page.locator("#storage-exact")).to_have_count(0)
+        usage = page.locator("#sidebar .storage-bar")
+        expect(usage).to_be_visible()
         expect(page.get_by_role("progressbar", name="Storage usage")).to_have_attribute("aria-valuenow", "100")
         expect(page.locator("#folder-list > .file-card")).to_have_count(200)
         expect(page.locator("#file-list > .file-card")).to_have_count(100)
@@ -513,11 +515,13 @@ class DirectoryUX(BackendFixture):
         self.sql(f"UPDATE users SET quota_bytes=-1 WHERE id='{self.owner}'")
         page.reload()
         expect(page.locator("#storage-quota")).to_have_text("No storage limit")
-        expect(page.locator(".storage-bar")).to_be_hidden()
+        expect(usage).to_have_count(1)
+        expect(usage).to_be_hidden()
         self.sql(f"UPDATE users SET quota_bytes=0 WHERE id='{self.owner}'")
         page.reload()
         expect(page.locator("#storage-quota")).to_have_text("0 B quota")
-        expect(page.locator(".storage-bar")).to_be_hidden()
+        expect(usage).to_have_count(1)
+        expect(usage).to_be_hidden()
 
     def test_drawer_keyboard_themes_and_full_profile_email(self):
         page = self.page

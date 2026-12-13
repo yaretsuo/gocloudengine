@@ -9,7 +9,7 @@ import uuid
 
 from playwright.sync_api import expect
 
-from b7_e2e import BackendFixture, totp
+from b7_e2e import BackendFixture, fill_login_email, totp
 
 ENGINE = os.environ.get("GCE_RC37_BROWSER", "chromium")
 SECRET = "JBSWY3DPEHPK3PXP"
@@ -32,7 +32,7 @@ class Administration(BackendFixture):
         self.dialog = self.page.locator("#admin-dialog")
 
     def sign_in(self, page, email, password, code=None, new_password=None):
-        page.locator("#email").fill(email)
+        fill_login_email(page, email)
         page.locator("#password").fill(password)
         page.locator("#login-submit").click()
         if new_password:

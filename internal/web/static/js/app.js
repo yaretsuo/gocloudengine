@@ -1815,17 +1815,18 @@ async function copyShareLink() {
 	document.getElementById("share-feedback").textContent = copied ? "Link copied." : "Could not copy the link. Copy it from the field above.";
 }
 
-function runItemAction(action, selection) {
+// Keep the menu flag separate from the dialog's batch of item snapshots.
+function runItemAction(action, { batch, ...selection }) {
 	if (action === "star" || action === "unstar") {
-		const entries = selection.batch ? selectedStarTargets() : [loadedEntry(selection.key)];
+		const entries = batch ? selectedStarTargets() : [loadedEntry(selection.key)];
 		if (entries.every(Boolean)) { void changeStars(action, entries); }
 	} else if (action === "preview") { void navigateTo(`/files/${selection.item.id}`, { trigger: selection.trigger }); }
 	else if (action === "open-folder") { openFolder(selection.item); }
-	else if (action === "download") { void downloadEntries(selection.batch ? [...selectedEntries.values()] : [selection]); }
+	else if (action === "download") { void downloadEntries(batch ? [...selectedEntries.values()] : [selection]); }
 	else if (action === "details") { openFileDetails(selection.item, selection.trigger); }
 	else if (action === "copy") {
-		openDirectoryBatch(action, selection.trigger, selection.batch ? undefined : [selection]);
-	} else if (selection.batch && (action === "move" || action === "delete")) {
+		openDirectoryBatch(action, selection.trigger, batch ? undefined : [selection]);
+	} else if (batch && (action === "move" || action === "delete")) {
 		openDirectoryBatch(action, selection.trigger);
 	} else { openItemDialog(action, selection); }
 }

@@ -194,6 +194,7 @@ class Beta4(BackendFixture):
         expect(self.page.get_by_role("button", name="Actions for renamed.txt")).to_be_focused()
 
         self.actions("Nested", "Move")
+        expect(self.page.locator("#move-list .move-folder")).to_have_count(200)
         self.page.locator("#move-more").click()
         self.page.locator("#move-list").get_by_role("button", name="Conflict", exact=True).click()
         expect(self.page.locator("#move-path")).to_have_text("My Drive / Conflict")
@@ -207,6 +208,7 @@ class Beta4(BackendFixture):
         expect(self.page.locator("#folder-count")).to_have_text("0")
 
         self.actions("renamed.txt", "Move")
+        expect(self.page.locator("#move-list .move-folder")).to_have_count(200)
         self.page.locator("#item-submit").click()  # My Drive is the root.
         expect(self.page.locator("#file-count")).to_have_text("0")
         self.root()
@@ -316,7 +318,7 @@ class Beta4(BackendFixture):
         trigger = page.get_by_role("button", name="Actions for preview.pdf")
         trigger.press("Enter")
         expect(page.get_by_role("menuitem", name="Preview", exact=True)).to_be_focused()
-        for label in ("Download", "Rename", "Move", "Share"):
+        for label in ("Download", "Rename", "Move", "Copy", "Star", "Share"):
             page.keyboard.press("ArrowDown")
             expect(page.get_by_role("menuitem", name=label, exact=True)).to_be_focused()
         page.keyboard.press("Enter")

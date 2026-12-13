@@ -5,7 +5,7 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from b7_e2e import totp
+from b7_e2e import fill_login_email, totp
 
 OLD = "RC46d1-Fixture!"
 NEW = "RC46d1-Changed!"
@@ -193,7 +193,7 @@ def verify_account(browser, url, enabled, screenshot):
         page.wait_for_url(url + "/login")
         if enabled:
             # The used step is inside the skew window and is explicitly rejected.
-            page.locator("#email").fill(email)
+            fill_login_email(page, email)
             page.locator("#password").fill(NEW)
             page.locator("#login-submit").press("Enter")
             page.locator("#totp").fill(totp(SECRET, change_step))

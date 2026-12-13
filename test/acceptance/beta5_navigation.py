@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect
 
-from b7_e2e import BackendFixture, small_pdf
+from b7_e2e import BackendFixture, fill_login_email, small_pdf
 from beta4_browser import small_file
 
 
@@ -92,7 +92,7 @@ class Navigation(BackendFixture):
         bookmark.goto(self.url + leaf_path)
         expect(bookmark.get_by_role("button", name="Sign in")).to_be_visible()
         self.assertEqual(parse_qs(urlsplit(bookmark.url).query), {"return": [leaf_path]})
-        bookmark.locator("#email").fill(self.email)
+        fill_login_email(bookmark, self.email)
         bookmark.locator("#password").fill(self.password)
         bookmark.locator("#login-submit").press("Enter")
         self.verify_route(leaf_path, "Leaf", bookmark)
@@ -110,7 +110,7 @@ class Navigation(BackendFixture):
         self.addCleanup(fresh.close)
         login = fresh.new_page()
         login.goto(unsafe_return)
-        login.locator("#email").fill(self.email)
+        fill_login_email(login, self.email)
         login.locator("#password").fill(self.password)
         login.locator("#login-submit").press("Enter")
         self.verify_route("/files", "My Drive", login)

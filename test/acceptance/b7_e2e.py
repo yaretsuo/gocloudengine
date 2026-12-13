@@ -49,6 +49,14 @@ def small_pdf():
     return (ROOT/"test/acceptance/fixtures/preview.pdf").read_bytes()
 
 
+def fill_login_email(page, email):
+    # A visible but inert form cannot accept text while session.load() waits for the lock.
+    expect(page.locator("#login-form:not([inert])")).to_be_visible()
+    field = page.locator("#email")
+    field.fill(email)
+    expect(field).to_have_value(email)
+
+
 class BackendFixture(unittest.TestCase):
     access_token_ttl = "2s"
     max_upload_bytes = "1048576"
@@ -210,7 +218,7 @@ class BackendFixture(unittest.TestCase):
 
     def login(self, page=None, code=None, origin=None):
         page = page or self.page
-        page.locator("#email").fill(self.email)
+        fill_login_email(page, self.email)
         page.locator("#password").fill(self.password)
         if code:
             page.locator("#login-submit").click()
@@ -336,7 +344,7 @@ class RealBackend(BackendFixture):
     def test_files_pagination_preview_download_and_api_error(self):
         self.paginated = True
         self.sql("INSERT INTO folders(owner_id,name) SELECT '"+self.owner+"','folder-'||lpad(i::text,5,'0') FROM generate_series(1,1001) i;")
-        self.page.locator("#email").fill(self.email)
+        fill_login_email(self.page, self.email)
         self.page.locator("#password").fill("wrong-password")
         self.page.locator("#login-submit").click()
         expect(self.page.locator("#login-error")).to_be_visible()
