@@ -6,6 +6,17 @@ let baseView = "files";
 let directFileParent;
 const searches = new Map();
 
+function currentViewHeading() {
+	return document.getElementById(catalog && catalog.view !== "starred" ? "catalog-heading" : baseView === "home" ? "home-heading" : "directory-heading");
+}
+
+function followWorkspaceLink(event) {
+	if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) { return; }
+	event.preventDefault();
+	closeSidebar();
+	void navigateTo(event.currentTarget.pathname, { trigger: event.currentTarget });
+}
+
 function newRouteEntry(path, from) {
 	const key = crypto.getRandomValues(new Uint32Array(2)).join(".");
 	return { key, path, from };
@@ -19,7 +30,7 @@ function navigateTo(path, { trigger, replace = false } = {}) {
 		if (renderedEntry === entry.key) {
 			clearDirectorySelection();
 			showRouteSearch("");
-			document.getElementById(catalog ? "catalog-heading" : "directory-heading").focus();
+			currentViewHeading().focus();
 		}
 		else if (route.view !== "file") { return renderRoute(); }
 		else if (!document.getElementById("preview-modal").open) { return renderRoute(trigger); }
@@ -41,10 +52,10 @@ function showRouteSearch(term, debounce = false) {
 		if (searches.size > 32) { searches.delete(searches.keys().next().value); }
 	}
 	const view = term ? "search" : baseView;
-	const changed = view !== (catalog?.view ?? "files");
+	const changed = view !== (catalog?.view ?? baseView);
 	showCatalog(view, term, debounce);
 	if (changed) {
-		animateRouteHeading(document.getElementById(catalog ? "catalog-heading" : "directory-heading"));
+		animateRouteHeading(currentViewHeading());
 	}
 }
 
@@ -77,8 +88,8 @@ function setRoutePanel(message, { failed = false, retry = false } = {}) {
 function resetRouteView() {
 	renderedEntry = null;
 	directFileParent = null;
-	clearDirectorySelection();
 	thumbnailObserver?.clear();
+	stopHomeFiles();
 	showCatalog(null);
 	for (const kind of ["file", "folder"]) {
 		listings[kind]?.controller.abort();
@@ -112,6 +123,7 @@ function routeIsCurrent(read) {
 }
 
 async function renderRoute(trigger, focus = true) {
+	cancelMarquee();
 	routeRead?.controller.abort();
 	cancelRouteMotion();
 	cancelDirectoryDrag();
@@ -143,21 +155,24 @@ async function renderRoute(trigger, focus = true) {
 			const crumbs = folder ? await routeMetadata(`/api/v1/folders/${folder}/path`, read) : [];
 			if (!routeIsCurrent(read)) { return; }
 
-			baseView = route.view === "trash" || route.view === "shares" ? route.view : "files";
+			baseView = file || route.view === "folder" ? "files" : route.view;
 			directFileParent = file ? folder : null;
 			renderedEntry = file ? null : entry?.key;
 			const query = searches.get(renderedEntry) ?? "";
 			setRoutePanel("");
 			setRouteControls(true);
+			currentFolderId = folder;
 			showCatalog(query ? "search" : baseView, query);
 			document.getElementById("global-search").value = query;
 
 			if (baseView === "files") {
 				folderPath = crumbs;
 				void loadFolder(folder);
+			} else if (baseView === "home") {
+				void loadHomeFiles();
 			}
 			if (focus && !file) {
-				const heading = document.getElementById(catalog ? "catalog-heading" : "directory-heading");
+				const heading = currentViewHeading();
 				heading.focus();
 				animateRouteHeading(heading);
 			}
@@ -188,6 +203,7 @@ function initNavigation() {
 	});
 	window.addEventListener("pageshow", (event) => {
 		if (!event.persisted) { return; }
+		resetSelectionWorkspace(null);
 		const current = session.read();
 		if (!current?.access) { redirectToLogin(); return; }
 		if (current.epoch !== observedEpoch) {
@@ -205,11 +221,6 @@ function initNavigation() {
 	});
 	document.getElementById("route-home").addEventListener("click", () => navigateTo("/files", { replace: true }));
 	document.getElementById("route-retry").addEventListener("click", () => renderRoute());
-	document.getElementById("files-home").addEventListener("click", (event) => {
-		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) { return; }
-		event.preventDefault();
-		closeSidebar();
-		void navigateTo("/files");
-	});
+	document.getElementById("files-home").addEventListener("click", followWorkspaceLink);
 	return renderRoute(null, false);
 }

@@ -163,7 +163,8 @@ function applyUploadOutcome(transfer, remote) {
 		updateTransfer(transfer, "complete", remote.published_name && remote.published_name !== transfer.name
 			? `Uploaded as ${remote.published_name}` : "Uploaded");
 		transfer.file = null;
-		void reloadListing("file", transfer.folderId, true);
+		if (baseView === "home" && transfer.folderId === null) { void loadHomeFiles(); }
+		else { void reloadListing("file", transfer.folderId, true); }
 		void loadProfile();
 		return true;
 	case "aborted":
@@ -300,6 +301,28 @@ async function sendNextPart(transfer, signal, measurement) {
 	});
 }
 
+// New file never automatically replays an uncertain POST. Resolve by the
+// existing request/session identity, including on an explicit Resume.
+async function confirmNewFile(transfer, path, signal, options) {
+	if (options) {
+		try { return await uploadJSON(path, signal, options); }
+		catch (error) {
+			checkAbort(signal);
+			const rejected = error.status && error.status < 500 && error.status !== 408;
+			if (rejected || error.code?.startsWith("resource_") || ["upload_capacity", "upload_unavailable"].includes(error.code)) {
+				if (!transfer.remote) { transfer.createAttempted = false; }
+				throw error;
+			}
+		}
+	}
+	const lookup = transfer.remote ? currentUploadPath(transfer) : `${transferPath}/requests/${transfer.requestID}`;
+	try {
+		const state = await uploadJSON(lookup, signal);
+		if (!transfer.remote || state.finalize_error || ["verifying", "committed", "aborted", "expired"].includes(state.state)) { return state; }
+	} catch { checkAbort(signal); }
+	throw transferError("unconfirmed", "Creation unconfirmed. Resume to check the same upload.");
+}
+
 async function finalizeTransfer(transfer, remote, signal) {
 	const base = currentUploadPath(transfer);
 	let submissions = 0;
@@ -312,7 +335,13 @@ async function finalizeTransfer(transfer, remote, signal) {
 			if (submissions === 6) {
 				throw transferError("verify_retry_limit", "Verification is still unconfirmed. Resume to check the same upload.");
 			}
-			remote = acceptSession(transfer, await retryTransfer(transfer, signal, () => uploadJSON(`${base}/finalize`, signal, { method: "POST" })));
+			if (transfer.newFile && submissions) {
+				throw transferError("unconfirmed", "Creation unconfirmed. Resume to check the same upload.");
+			}
+			const path = `${base}/finalize`;
+			remote = acceptSession(transfer, transfer.newFile
+				? await confirmNewFile(transfer, path, signal, { method: "POST" })
+				: await retryTransfer(transfer, signal, () => uploadJSON(path, signal, { method: "POST" })));
 			submissions++;
 			if (applyUploadOutcome(transfer, remote)) { return; }
 		}
@@ -326,10 +355,13 @@ async function runTransfer(transfer, signal) {
 	const remote = acceptSession(transfer, await retryTransfer(transfer, signal, async () => {
 		if (transfer.remote) { return uploadJSON(currentUploadPath(transfer), signal); }
 		updateTransfer(transfer, "working", "Creating upload session…");
+		const lookup = transfer.newFile && transfer.createAttempted;
 		transfer.createAttempted = true;
-		return uploadJSON(transferPath, signal, {
+		const options = {
 			method: "POST", body: JSON.stringify({ request_id: transfer.requestID, name: transfer.name, size: transfer.size, folder_id: transfer.folderId }),
-		});
+		};
+		if (transfer.newFile) { return confirmNewFile(transfer, transferPath, signal, lookup ? null : options); }
+		return uploadJSON(transferPath, signal, options);
 	}));
 	if (applyUploadOutcome(transfer, remote)) { return; }
 	if (transfer.file || remote.confirmed_bytes < remote.size) {
@@ -470,6 +502,7 @@ function updateTransfer(transfer, phase, message, progress = false) {
 	const target = destination && transfers.every(t => t.destination === destination) ? ` to ${destination}` : "";
 	const text = `${uploaded} of ${transfers.length} uploaded${target}`;
 	if (summary.textContent !== text) { summary.textContent = summary.title = text; }
+	renderHomeTransfers();
 	renderTransfer(transfer);
 	if (phase === "complete" && uploaded === transfers.length) { setTransfersExpanded(false); }
 }
@@ -542,7 +575,7 @@ function showTransfers() {
 	setTransfersExpanded(true);
 }
 
-function startUpload(files, destination) {
+function startUpload(files, destination, newFile = false) {
 	if (!files.length || !destination?.epoch || session.read()?.epoch !== destination.epoch) { return; }
 	for (let i = transfers.length - 1; i >= 0; i--) {
 		if (!finishedTransfer(transfers[i])) { continue; }
@@ -552,6 +585,7 @@ function startUpload(files, destination) {
 	showTransfers();
 	for (const file of files) {
 		const transfer = createTransfer({ file, folderId: destination.folderId, destination: destination.name, epoch: destination.epoch });
+		transfer.newFile = newFile;
 		if (!Number.isSafeInteger(file.size)) { updateTransfer(transfer, "failed", "This browser cannot address all bytes of the file."); }
 		else { updateTransfer(transfer, "queued", "Waiting"); }
 	}
@@ -559,12 +593,15 @@ function startUpload(files, destination) {
 }
 
 async function restoreTransfers(owner, epoch) {
-	if (!transferID.test(owner) || !epoch) { return; }
+	if (!transferID.test(owner) || !epoch) { return false; }
 	transferOwner = owner;
 	const signal = AbortSignal.timeout(30000);
 	const show = (remote) => {
 		if (!validSession(remote) || session.read()?.epoch !== epoch || transfers.some(t => t.remote?.id === remote.id)) { return; }
-		if (document.getElementById("upload-panel").hidden) { showTransfers(); }
+		if (document.getElementById("upload-panel").hidden) {
+			showTransfers();
+			if (baseView === "home") { setTransfersExpanded(false); }
+		}
 		const transfer = createTransfer({ remote, folderId: remote.folder_id, epoch });
 		if (!applyUploadOutcome(transfer, remote)) {
 			const ready = remote.confirmed_bytes === remote.size;
@@ -575,14 +612,17 @@ async function restoreTransfers(owner, epoch) {
 	try {
 		const active = await uploadJSON(transferPath, signal);
 		for (const remote of active) { show(remote); }
+		let restored = true;
 		for (const id of savedTransfers(owner)) {
 			if (transfers.some(t => t.remote?.id === id)) { continue; }
 			try { show(await uploadJSON(`${transferPath}/${id}`, signal)); }
 			catch (error) {
 				if (error.status === 404) { rememberTransfer({ epoch, remote: { id } }, false); }
+				else { restored = false; }
 			}
 		}
-	} catch { /* The account can still open the file manager during an outage. */ }
+		return restored;
+	} catch { return false; }
 }
 
 function setTransfersExpanded(expanded) {

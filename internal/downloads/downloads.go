@@ -24,7 +24,7 @@ const maxTickets = 1024
 const maxOwnerTickets = 8
 const ticketTTL = time.Minute
 
-type files interface {
+type singleFiles interface {
 	CheckDownload(context.Context, uuid.UUID, uuid.UUID) error
 	Download(http.ResponseWriter, *http.Request)
 }
@@ -36,6 +36,7 @@ type authorization struct {
 }
 
 type ticket struct {
+	archive *archiveSpec
 	hash    [32]byte
 	file    uuid.UUID
 	auth    authorization
@@ -66,11 +67,12 @@ type Handler struct {
 	queue  expiryQueue
 	now    func() time.Time
 	grant  func(context.Context, string) (authorization, error)
-	files  files
+	files  singleFiles
+	archiveState
 }
 
 // NewHandler creates an independent bounded ticket store for this router.
-func NewHandler(issuer *auth.TokenIssuer, files files) *Handler {
+func NewHandler(issuer *auth.TokenIssuer, files singleFiles) *Handler {
 	h := &Handler{items: make(map[[32]byte]*ticket), owners: make(map[uuid.UUID]int), now: time.Now, files: files}
 	h.grant = func(ctx context.Context, raw string) (authorization, error) {
 		if issuer == nil {
@@ -90,6 +92,13 @@ func NewHandler(issuer *auth.TokenIssuer, files files) *Handler {
 func (h *Handler) remove(t *ticket) {
 	heap.Remove(&h.queue, t.index)
 	delete(h.items, t.hash)
+	if t.archive != nil {
+		h.archiveCount--
+		h.archiveOwners[t.auth.owner]--
+		if h.archiveOwners[t.auth.owner] == 0 {
+			delete(h.archiveOwners, t.auth.owner)
+		}
+	}
 	h.owners[t.auth.owner]--
 	if h.owners[t.auth.owner] == 0 {
 		delete(h.owners, t.auth.owner)
@@ -97,6 +106,10 @@ func (h *Handler) remove(t *ticket) {
 }
 
 func (h *Handler) mint(ctx context.Context, file uuid.UUID, a authorization) (string, error) {
+	return h.mintTicket(ctx, file, a, nil)
+}
+
+func (h *Handler) mintTicket(ctx context.Context, file uuid.UUID, a authorization, spec *archiveSpec) (string, error) {
 	var bytes [32]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
 		return "", err
@@ -111,7 +124,10 @@ func (h *Handler) mint(ctx context.Context, file uuid.UUID, a authorization) (st
 	for len(h.queue) > 0 && !now.Before(h.queue[0].expires) {
 		h.remove(h.queue[0])
 	}
-	if len(h.items) >= maxTickets || h.owners[a.owner] >= maxOwnerTickets {
+	if spec != nil {
+		delete(h.preparing, a.owner)
+	}
+	if h.full(a.owner) || (spec != nil && h.archivesFull(a.owner)) {
 		return "", apperr.New(http.StatusTooManyRequests, "download_busy", "download ticket limit reached; retry later")
 	}
 	expires := minTime(now.Add(ticketTTL), a.expires)
@@ -122,7 +138,11 @@ func (h *Handler) mint(ctx context.Context, file uuid.UUID, a authorization) (st
 	if _, exists := h.items[hash]; exists {
 		return "", apperr.Internal(nil)
 	}
-	t := &ticket{hash: hash, file: file, auth: a, expires: expires}
+	if spec != nil {
+		h.archiveCount++
+		h.archiveOwners[a.owner]++
+	}
+	t := &ticket{archive: spec, hash: hash, file: file, auth: a, expires: expires}
 	h.items[hash] = t
 	h.owners[a.owner]++
 	heap.Push(&h.queue, t)
@@ -137,6 +157,10 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (h *Handler) lookup(raw string, file uuid.UUID, consume bool) *ticket {
+	return h.findTicket(raw, file, consume, false)
+}
+
+func (h *Handler) findTicket(raw string, file uuid.UUID, consume, archive bool) *ticket {
 	if len(raw) != 43 {
 		return nil
 	}
@@ -148,7 +172,7 @@ func (h *Handler) lookup(raw string, file uuid.UUID, consume bool) *ticket {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t := h.items[hash]
-	if t == nil || t.file != file {
+	if t == nil || t.file != file || (t.archive != nil) != archive {
 		return nil
 	}
 	if !h.now().Before(t.expires) {

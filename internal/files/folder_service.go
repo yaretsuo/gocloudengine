@@ -85,6 +85,7 @@ func (s *Service) GetFolder(ctx context.Context, ownerID, id uuid.UUID) (Folder,
 }
 
 type FolderUpdate struct {
+	expected   nullableUUID
 	Name       *string
 	MoveParent bool // when true, ParentID is applied (nil means the root)
 	ParentID   *uuid.UUID
@@ -107,6 +108,9 @@ func (s *Service) UpdateFolder(ctx context.Context, ownerID, id uuid.UUID, upd F
 	var updated Folder
 	err := s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
 
+		if err := upd.expected.checkFolder(ctx, repo, ownerID, id); err != nil {
+			return err
+		}
 		if upd.MoveParent && upd.ParentID != nil {
 			owned, err := repo.FolderOwned(ctx, ownerID, *upd.ParentID)
 			if err != nil {
@@ -148,7 +152,14 @@ func (s *Service) UpdateFolder(ctx context.Context, ownerID, id uuid.UUID, upd F
 // DeleteFolder soft-deletes a folder, its whole subtree and every active file
 // inside it. Objects are removed later by the retention janitor.
 func (s *Service) DeleteFolder(ctx context.Context, ownerID, id uuid.UUID) error {
+	return s.deleteFolder(ctx, ownerID, id, nullableUUID{})
+}
+
+func (s *Service) deleteFolder(ctx context.Context, ownerID, id uuid.UUID, expected nullableUUID) error {
 	return s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
+		if err := expected.checkFolder(ctx, repo, ownerID, id); err != nil {
+			return err
+		}
 		folders, _, err := repo.SoftDeleteFolderTree(ctx, ownerID, id, s.now())
 		if err != nil {
 			return err

@@ -60,7 +60,7 @@ class DirectoryUX(BackendFixture):
         return self.page.locator(f'.file-card[data-id="{key}"]')
 
     def open_folder(self, name):
-        self.page.locator("#folder-list").get_by_role("button", name=name, exact=True).click()
+        self.page.locator("#folder-list").get_by_role("button", name=name, exact=True).dblclick()
         expect(self.page.locator("#directory-heading")).to_have_text(name)
 
     def upload(self, files, group=None):
@@ -105,7 +105,7 @@ class DirectoryUX(BackendFixture):
         self.card(file).drag_to(self.breadcrumb("Parent"))
         expect(self.card(file)).to_have_count(0)
         self.assertEqual(self.call(f"/api/v1/files/{file}")["folder_id"], parent)
-        self.card(source).drag_to(self.breadcrumb("My files"))
+        self.card(source).drag_to(self.breadcrumb("My Drive"))
         expect(self.card(source)).to_have_count(0)
         self.assertIsNone(self.call(f"/api/v1/folders/{source}")["parent_id"])
         self.assertEqual([method for method, *_ in self.mutations], ["POST", "PATCH", "PATCH", "PATCH", "PATCH"])
@@ -219,7 +219,7 @@ class DirectoryUX(BackendFixture):
             (card, target, "Destination", [("two.txt", "two"), ("three.txt", "three")]),
             (zone, current, "Current", [("current.txt", "current bytes")]),
             (self.breadcrumb("Parent"), parent, "Parent", [("parent.txt", "parent bytes")]),
-            (self.breadcrumb("My files"), "", "My files", [("root.txt", "root bytes")]),
+            (self.breadcrumb("My Drive"), "", "My Drive", [("root.txt", "root bytes")]),
         ]
         for element, destination, name, files in cases:
             self.start_external_drag(files)
@@ -279,17 +279,20 @@ class DirectoryUX(BackendFixture):
         empty = p.locator("#directory-empty")
         actions = self.directory
         expect(empty).to_be_visible()
-        expect(p.get_by_role("button", name="New folder", exact=True)).to_have_count(1)
+        create = actions.locator("#directory-create summary")
+        expect(create).to_be_visible()
+        expect(p.get_by_role("button", name="New folder", exact=True)).to_have_count(0)
         expect(p.get_by_role("button", name="Upload files", exact=True)).to_have_count(1)
         self.assertTrue(p.locator("#sidebar").evaluate("el => el.inert"))
         self.assertTrue(p.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        create.press("Enter")
         actions.get_by_role("button", name="New folder", exact=True).press("Enter")
         expect(p.locator("#new-folder-name")).to_be_focused()
         p.locator("#new-folder-name").fill("Content")
-        p.get_by_role("button", name="Create", exact=True).press("Enter")
+        p.locator("#new-folder-form").get_by_role("button", name="Create", exact=True).press("Enter")
         expect(p.locator("#folder-count")).to_have_text("1")
         expect(empty).to_be_hidden()
-        expect(self.directory.get_by_role("button", name="New folder", exact=True)).to_be_focused()
+        expect(create).to_be_focused()
         expect(p.locator("#file-section")).to_be_hidden()
         content = self.call("/api/v1/folders")["items"][0]["id"]
         self.open_folder("Content")
@@ -300,7 +303,7 @@ class DirectoryUX(BackendFixture):
         expect(p.locator("#folder-section")).to_be_hidden()
 
         p.go_back()
-        expect(p.locator("#directory-heading")).to_have_text("My files")
+        expect(p.locator("#directory-heading")).to_have_text("My Drive")
         p.go_forward()
         expect(p.locator("#directory-heading")).to_have_text("Content")
         self.upload(small_file("same.txt"))
@@ -313,10 +316,10 @@ class DirectoryUX(BackendFixture):
         # page switches routes before the selection is delivered.
         with p.expect_file_chooser() as picker:
             self.directory.get_by_role("button", name="Upload files", exact=True).press("Enter")
-        self.breadcrumb("My files").press("Enter")
-        expect(p.locator("#directory-heading")).to_have_text("My files")
+        self.breadcrumb("My Drive").press("Enter")
+        expect(p.locator("#directory-heading")).to_have_text("My Drive")
         picker.value.set_files(small_file("selected.txt"))
-        expect(p.locator("#upload-summary")).to_contain_text("1 of 1 uploaded to My files / Content")
+        expect(p.locator("#upload-summary")).to_contain_text("1 of 1 uploaded to My Drive / Content")
         expect(p.locator("#file-count")).to_have_text("0")
         self.assertEqual(len(self.mutations), 5)
         self.assertTrue(all(method == "POST" and query.get("folder_id") == [content]
@@ -341,8 +344,8 @@ class DirectoryUX(BackendFixture):
 
         def delete():
             p.get_by_role("button", name="Actions for quota.txt").click()
-            p.get_by_role("menuitem", name="Move to trash", exact=True).click()
-            p.get_by_role("button", name="Delete", exact=True).click()
+            p.get_by_role("menuitem", name="Move to Trash", exact=True).click()
+            p.get_by_role("button", name="Move to Trash", exact=True).click()
             expect(self.card(file)).to_have_count(0)
             expect(storage).to_have_text("6 B used of 6 B")
             self.assertEqual(self.call("/api/v1/me")["used_bytes"], 6)
@@ -360,7 +363,7 @@ class DirectoryUX(BackendFixture):
         expect(p.locator("#catalog-feedback")).to_have_text("Trash is empty.")
         expect(storage).to_have_text("6 B used of 6 B")
         self.assertEqual(self.call("/api/v1/me")["used_bytes"], 6)
-        p.get_by_role("button", name="My files", exact=True).click()
+        p.get_by_role("button", name="My Drive", exact=True).click()
         expect(self.card(file)).to_be_visible()
         delete()
 
@@ -414,6 +417,7 @@ class DirectoryUX(BackendFixture):
                 p.set_viewport_size({"width": width, "height": height})
                 fits()
                 expect(actions.get_by_role("button", name="Upload files", exact=True)).to_be_visible()
+                actions.locator("#directory-create summary").tap()
                 actions.get_by_role("button", name="New folder", exact=True).tap()
                 expect(p.locator("#new-folder-name")).to_be_focused()
                 fits()
@@ -428,13 +432,13 @@ class DirectoryUX(BackendFixture):
                 section("Trash")
                 expect(p.locator("#catalog-feedback")).to_have_text("Trash is empty.")
                 fits()
-                section("Public links")
+                section("Link")
                 expect(p.locator("#catalog-results")).to_contain_text("touch.txt")
                 p.get_by_role("button", name="Revoke link for touch.txt").tap()
                 expect(p.get_by_role("dialog", name="Revoke public link")).to_be_visible()
                 fits()
                 p.locator("#item-cancel").tap()
-                section("My files")
+                section("My Drive")
 
         p.get_by_role("button", name="Actions for touch.txt").tap()
         p.get_by_role("menuitem", name="Move", exact=True).tap()

@@ -3,16 +3,13 @@
 Fresh Chromium contexts, controlled localhost HTTP only. Requires playwright and
 system Chromium as described in b4_browser.py; no real data/services are used.
 """
-import importlib.util
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import json
 import uuid
 import unittest
 
-spec = importlib.util.spec_from_file_location("b4", Path(__file__).with_name("b4_browser.py"))
-b4 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(b4)
+import b4_browser as b4
+from workspace_browser import WorkspaceBrowser
 
 
 class Handler(b4.Handler):

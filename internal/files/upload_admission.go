@@ -76,8 +76,9 @@ func (r *UploadOperations) admitUpload(tx *UploadOperationTx, in UploadIntent) e
 	if in.ReserveBytes < 0 {
 		return apperr.Validation("invalid upload reservation")
 	}
-	if in.ReserveBytes > 0 || in.Session != nil {
-		charge, err := uploadQuotaCharge(tx.quota, used, reserved, pending, in.ReserveBytes, in.Session != nil)
+	exact := in.ExactReservation || in.Session != nil
+	if in.ReserveBytes > 0 || exact {
+		charge, err := uploadQuotaCharge(tx.quota, used, reserved, pending, in.ReserveBytes, exact)
 		if err != nil {
 			return err
 		}

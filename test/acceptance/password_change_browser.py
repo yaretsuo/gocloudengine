@@ -74,6 +74,7 @@ def verify_account(browser, url, enabled, screenshot):
             expect(toggle).to_have_attribute("aria-pressed", dark)
             expect(page.locator("html.theme-changing")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert nav.evaluate("(element) => element.scrollWidth === element.clientWidth")
             if screenshot and (width, dark) in ((1440, "false"), (320, "true")):
                 page.screenshot(path=f"{screenshot}-{enabled}-{width}.png")
 

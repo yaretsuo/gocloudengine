@@ -3,8 +3,10 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -288,6 +290,98 @@ func passwordAuditBarrier(t *testing.T, f *rc34Fixture) func() {
 	return func() { require.NoError(t, lock.Commit()) }
 }
 
+// A client error alone cannot distinguish a committed password change from
+// rollback. Observe the primary independently of the request's connection.
+func TestPasswordChangeCommitBoundary(t *testing.T) {
+	for _, scenario := range []string{"commit_reply_lost", "cancel_before_commit"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newRC34Fixture(t)
+			ctx := t.Context()
+			id, email := f.account(t, users.RoleUser, "")
+			first, err := f.auth.Login(ctx, email, testPassword, "", "")
+			require.NoError(t, err)
+			second, err := f.auth.Login(ctx, email, testPassword, "", "")
+			require.NoError(t, err)
+			var before int64
+			require.NoError(t, f.admin.QueryRowContext(ctx, "SELECT security_version FROM users WHERE id=$1", id).Scan(&before))
+
+			committed := scenario == "commit_reply_lost"
+			var response string
+			if committed {
+				// Only the change request uses this pool. The first COMMIT is
+				// its own, after the password, session trigger and audit writes.
+				wire, dropped := dropCommitReply(t, f.taggedDSN(t, f.tag), 1)
+				h := newConfiguredDBHarness(t, wire, nil, nil, false, func(d *httpapi.Deps, _ *auth.Service) {
+					d.Log = slog.New(slog.NewTextHandler(&f.log, nil))
+				})
+				result := rc35Send(h, changeRequest(t, h, first.AccessToken, testPassword, changedPassword, ""))
+				require.True(t, dropped.Load(), "expected PostgreSQL COMMIT and ReadyForQuery before EOF")
+				require.NoError(t, result.err)
+				require.Equal(t, http.StatusServiceUnavailable, result.Status)
+				require.Equal(t, "no-store", result.Header.Get("Cache-Control"))
+				var problem apiError
+				require.NoError(t, json.Unmarshal(result.Body, &problem))
+				require.Equal(t, "password_change_outcome_unknown", problem.Error.Code)
+				response = string(result.Body)
+			} else {
+				// Stop after the trigger ran but before the audit insert completes.
+				release := passwordAuditBarrier(t, f)
+				requestCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				req := changeRequest(t, f.h, first.AccessToken, testPassword, changedPassword, "")
+				result := rc35Async(t, f.h, req.WithContext(requestCtx))
+				rc33WaitBlocked(t, f.admin, f.tag, "INSERT INTO admin_audit%")
+				cancel()
+				require.ErrorIs(t, (<-result).err, context.Canceled)
+				// Client cancellation can precede the server noticing the disconnect.
+				require.Eventually(t, func() bool { return f.h.db.Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond)
+				release()
+			}
+
+			var hash string
+			var version int64
+			var live, events int
+			// Wait out any remaining backend rollback before observing its effects.
+			require.NoError(t, f.admin.QueryRowContext(ctx,
+				"SELECT password_hash,security_version FROM users WHERE id=$1 FOR UPDATE", id).Scan(&hash, &version))
+			require.NoError(t, f.admin.QueryRowContext(ctx, `SELECT
+				(SELECT count(*) FROM refresh_tokens WHERE user_id=$1 AND revoked_at IS NULL),
+				(SELECT count(*) FROM admin_audit WHERE action='change_password' AND source='web' AND actor_id=$1 AND target_id=$1)`,
+				id).Scan(&live, &events))
+			for _, secret := range []string{testPassword, changedPassword, f.hash, hash, first.AccessToken, first.RefreshToken, second.AccessToken, second.RefreshToken} {
+				require.False(t, strings.Contains(response+f.log.String(), secret), "sensitive password change diagnostic")
+			}
+			valid, invalid := testPassword, changedPassword
+			if committed {
+				require.True(t, hash != f.hash)
+				require.Equal(t, before+1, version)
+				require.Equal(t, 1, events)
+				require.Zero(t, live)
+				assertPasswordSessionsRevoked(t, f, id, first, second)
+				valid, invalid = changedPassword, testPassword
+			} else {
+				require.True(t, hash == f.hash)
+				require.Equal(t, before, version)
+				require.Zero(t, events)
+				require.Equal(t, 2, live)
+				for _, pair := range []auth.TokenPair{first, second} {
+					_, err = f.verifier.VerifyAccess(ctx, pair.AccessToken)
+					require.NoError(t, err)
+					_, err = f.auth.Refresh(ctx, pair.RefreshToken, "")
+					require.NoError(t, err)
+				}
+			}
+			matches, err := users.VerifyPassword(hash, valid)
+			require.NoError(t, err)
+			require.True(t, matches)
+			_, err = f.auth.Login(ctx, email, invalid, "", "")
+			b4Unauthorized(t, err)
+			_, err = f.auth.Login(ctx, email, valid, "", "")
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestRC46dPasswordChangeWinsRaces(t *testing.T) {
 	f := newRC34Fixture(t)
 	id, email := f.account(t, users.RoleUser, "")
@@ -435,7 +529,8 @@ func TestRC46dPasswordAuditMigrationPreservesHistory(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO admin_audit(id,source,actor_id,target_id,action)
 		VALUES(gen_random_uuid(),'web',$1,$1,'change_password')`, owner)
 	require.NoError(t, err)
-	require.NoError(t, database.Down(t.Context(), db))
+	require.NoError(t, database.Down(t.Context(), db)) // schema 17
+	require.NoError(t, database.Down(t.Context(), db)) // schema 16
 	_, err = db.Exec(`INSERT INTO admin_audit(id,source,actor_id,target_id,action)
 		VALUES(gen_random_uuid(),'web',$1,$1,'change_password')`, owner)
 	requireSQLState(t, err, "23514")

@@ -143,6 +143,61 @@ func (s *recoveryFixture) state(t testing.TB, op files.UploadOperation, want fil
 	require.Equal(t, []byte("payload"), data)
 }
 
+func TestUploadJournalStatsAndDueCursor(t *testing.T) {
+	f := newRecoveryFixture(t)
+	var cutoff time.Time
+	require.NoError(t, f.db.QueryRow("SELECT clock_timestamp()-interval '2 hours'").Scan(&cutoff))
+	// Each queue has three tied candidates at the inclusive cutoff. A fourth
+	// pending intent has expired but is in backoff. Its expiry still counts
+	// towards backlog and lag, unlike its effective scheduling time.
+	for i := 10; i >= 1; i-- {
+		_, err := f.db.Exec(`INSERT INTO upload_operations
+			(id,owner_id,file_id,storage_key,name,state,created_at,updated_at,expires_at,
+			 completed_at,failure_code,cleanup_next_at,reconcile_next_at,reserved_bytes,disk_reserved_bytes)
+			VALUES ($1,$2,$3,$4,'queue',CASE WHEN $5<=5 THEN 'pending' ELSE 'aborted' END,
+			 $6::timestamptz-interval '1 day',$6,
+			 CASE WHEN $5=5 THEN $6::timestamptz+interval '1 day' ELSE $6 END,
+			 CASE WHEN $5>5 THEN $6::timestamptz END,CASE WHEN $5>5 THEN 'test' END,
+			 CASE WHEN $5>8 THEN $6::timestamptz+interval '1 day' WHEN $5>5 THEN $6 END,
+			 CASE WHEN $5=4 THEN $6::timestamptz+interval '1 day' END,
+			 CASE WHEN $5<=5 THEN 10 ELSE 0 END,10)`,
+			uuid.UUID{15: byte(i)}, f.owner, uuid.New(), storage.NewKey(), i, cutoff)
+		require.NoError(t, err)
+	}
+	stats, err := f.repo.UploadJournalStats(t.Context(), time.Hour)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, stats.Rows)
+	require.EqualValues(t, 5, stats.Pending)
+	require.EqualValues(t, 5, stats.Aborted)
+	require.Zero(t, stats.Committed)
+	require.EqualValues(t, 4, stats.PendingDue)
+	require.EqualValues(t, 3, stats.CleanupDue)
+	require.EqualValues(t, 7, stats.Overdue)
+	require.EqualValues(t, 50, stats.ReservedBytes)
+	require.EqualValues(t, 100, stats.DiskReservedBytes)
+	require.GreaterOrEqual(t, stats.PendingLag, 2*time.Hour)
+	require.Equal(t, stats.PendingLag, stats.CleanupLag)
+	for _, state := range []files.UploadState{files.UploadPending, files.UploadAborted} {
+		first := byte(1)
+		if state == files.UploadAborted {
+			first = 6
+		}
+		var after files.UploadCandidate
+		for _, count := range []int{2, 1, 0} {
+			page, err := f.repo.DueUploads(t.Context(), state, after, cutoff, 2)
+			require.NoError(t, err)
+			require.Len(t, page, count)
+			for _, row := range page {
+				require.Equal(t, uuid.UUID{15: first}, row.ID)
+				require.Equal(t, f.owner, row.OwnerID)
+				require.True(t, row.Due.Equal(cutoff))
+				after = row
+				first++
+			}
+		}
+	}
+}
+
 func TestUploadReconcilerMissingRechecksAndLateWriter(t *testing.T) {
 	s := newRecoveryFixture(t)
 	op := s.aborted(t)

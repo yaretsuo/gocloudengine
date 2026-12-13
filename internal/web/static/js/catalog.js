@@ -1,7 +1,7 @@
 "use strict";
 
-const catalogTitles = { search: "Search results", trash: "Trash", shares: "Public links" };
-const catalogEmpty = { search: "No matching files or folders.", trash: "Trash is empty.", shares: "No active public links." };
+const catalogTitles = { starred: "Starred", search: "Search results", trash: "Trash", shares: "Public links" };
+const catalogEmpty = { starred: "Star files or folders in My Drive to find them here.", search: "No matching files or folders.", trash: "Trash is empty.", shares: "No active public links." };
 let catalog = null;
 let searchTimer;
 let trashAction = null;
@@ -21,27 +21,31 @@ function catalogTime(label, value) {
 function showCatalog(view, query = "", debounce = false) {
 	clearTimeout(searchTimer);
 	if (view !== "files") {
+		document.getElementById("directory-create").open = false;
 		closeItemMenu();
 		cancelDirectoryDrag();
-		clearDirectorySelection();
 	}
-	thumbnailObserver?.setVisible(view === "files");
+	const starred = view === "starred";
+	thumbnailObserver?.setVisible(view === "files" || starred);
 	catalog?.controller.abort();
-	catalog = view === "files" || !view ? null : {
+	catalog = Object.hasOwn(catalogTitles, view) ? {
 		view, query, controller: new AbortController(), epoch: session.read()?.epoch,
 		seen: new Set(), cursor: null, loading: false, loaded: false, ready: !debounce,
-	};
+	} : null;
 	if (view === "trash") {
 		catalog.trash = new Map();
 		catalog.selected = new Set();
 	}
+	if (view === "search") { catalog.entries = []; }
+	prepareStarred(view);
+	resetSelectionWorkspace(view, query);
 	const panel = document.getElementById("catalog-panel");
-	panel.hidden = !catalog;
+	panel.hidden = !catalog || starred;
 	panel.classList.toggle("search-results", view === "search");
 	panel.classList.toggle("trash-catalog", view === "trash");
 	panel.classList.toggle("shares-catalog", view === "shares");
-	document.getElementById("sidebar-actions").hidden = !catalog;
-	document.getElementById("file-browser").hidden = view !== "files";
+	document.getElementById("file-browser").hidden = view !== "files" && !starred;
+	document.getElementById("home-panel").hidden = view !== "home";
 	document.getElementById("trash-quota").hidden = view !== "trash";
 	document.getElementById("trash-actions").hidden = true;
 	document.getElementById("search-count").hidden = true;
@@ -77,17 +81,18 @@ function currentCatalog(request) {
 }
 
 function setCatalogFeedback(message, error = false, busy = false) {
-	const feedback = document.getElementById("catalog-feedback");
+	const feedback = document.getElementById(catalog?.view === "starred" ? "starred-feedback" : "catalog-feedback");
 	feedback.textContent = message;
 	feedback.hidden = !message;
 	feedback.classList.toggle("error", error);
 	feedback.classList.toggle("is-empty", Boolean(message) && !error && !busy);
-	document.getElementById("catalog-results").setAttribute("aria-busy", String(busy));
+	document.getElementById(catalog?.view === "starred" ? "file-browser" : "catalog-results").setAttribute("aria-busy", String(busy));
 }
 
 async function loadCatalogResults(request) {
 	if (!request || !request.ready || request.loading || (request.loaded && !request.cursor)) { return; }
-	const more = document.getElementById("catalog-more");
+	const starred = request.view === "starred";
+	const more = document.getElementById(starred ? "starred-more" : "catalog-more");
 	const list = document.getElementById("catalog-results");
 	const moveFocus = document.activeElement === more;
 	const params = new URLSearchParams();
@@ -102,11 +107,13 @@ async function loadCatalogResults(request) {
 		if (!response.ok) { throw new Error(errorMessage(response.data)); }
 		if (!Array.isArray(response.data?.items)) { throw new Error("Invalid list response"); }
 		let firstNew;
+		const page = [];
 		const rows = document.createDocumentFragment();
 		for (const item of response.data.items) {
 			const key = `${item.kind || "share"}:${item.id}`;
 			if (request.seen.has(key)) { continue; }
 			request.seen.add(key);
+			if (starred) { page.push(item); continue; }
 			const row = catalogRow(request, item);
 			rows.appendChild(row);
 			firstNew ||= row;
@@ -116,8 +123,10 @@ async function loadCatalogResults(request) {
 		request.cursor = response.data.next_cursor || null;
 		more.textContent = "Show more";
 		more.hidden = !request.cursor;
-		setCatalogFeedback(list.childElementCount ? "" : catalogEmpty[request.view]);
+		if (starred) { firstNew = appendStarred(request, page); }
+		setCatalogFeedback(request.seen.size ? "" : catalogEmpty[request.view]);
 		if (request.view === "search") {
+			rebuildOrder();
 			const count = document.getElementById("search-count");
 			const shown = request.seen.size;
 			count.textContent = request.cursor ? `${shown} loaded · More results available`
@@ -128,7 +137,7 @@ async function loadCatalogResults(request) {
 			if (response.data.items.some((item) => item.purging)) { watchTrash(); }
 		}
 		if (moveFocus && (document.activeElement === more || document.activeElement === document.body)) {
-			(firstNew?.querySelector("button, input") || document.getElementById("catalog-heading")).focus();
+			(firstNew?.querySelector("button, input") || currentViewHeading()).focus();
 		}
 	} catch (error) {
 		if (!currentCatalog(request)) { return; }
@@ -173,13 +182,21 @@ function catalogRow(request, item) {
 
 	if (view === "search") {
 		const path = `/${item.kind}s/${item.id}`;
-		const open = catalogButton(item.name, "catalog-row-name", (trigger) => navigateTo(path, { trigger }));
+		const open = document.createElement("button");
+		open.type = "button";
+		open.className = "catalog-row-name";
+		open.textContent = item.name;
+		open.setAttribute("aria-pressed", "false");
+		const entry = { item, kind: item.kind, key: moveKey(item.kind, item.id), card: row, control: open };
+		request.entries.push(entry);
+		cardEntries.set(row, entry);
 		open.dataset.objectPath = path;
 		if (item.kind === "file" && item.path?.endsWith(`/${item.name}`)) {
-			open.dataset.fileLocation = `My files${item.path.slice(0, -(item.name.length + 1))}`;
+			open.dataset.fileLocation = `${driveTitle}${item.path.slice(0, -(item.name.length + 1))}`;
 		}
 		open.title = item.name;
 		name.replaceWith(open);
+		showStarIndicator(entry);
 		const size = item.kind === "file" ? fileSize(item) : null;
 		meta.textContent = [visual.label, size?.text, item.path].filter(Boolean).join(" · ");
 		if (size?.exact) {
@@ -297,6 +314,14 @@ function markTrashCleaning(request, entry) {
 	appendCatalogActions(row, status);
 }
 
+function canRestoreGroup(request) {
+	return request?.selected.size > 1 && request.selected.size <= trashSelectionLimit &&
+		[...request.selected].every(key => {
+			const item = request.trash.get(key)?.item;
+			return item?.kind === "file" && item.independent && item.deleted_at && item.restorable && !item.purging;
+		});
+}
+
 function updateTrashControls(request) {
 	let selectable = 0;
 	for (const { check } of request.trash.values()) {
@@ -315,8 +340,11 @@ function updateTrashControls(request) {
 	const allSelected = selected > 0 && selected === Math.min(selectable, trashSelectionLimit);
 	all.textContent = allSelected ? "Clear selection" : "Select loaded";
 	all.setAttribute("aria-pressed", String(allSelected));
+	const restore = document.getElementById("trash-restore-selected");
+	restore.hidden = !canRestoreGroup(request);
+	restore.textContent = `Restore (${selected})`;
 	batch.hidden = selected === 0;
-	batch.textContent = `Delete selected (${selected})`;
+	batch.textContent = `Delete permanently (${selected})`;
 	document.getElementById("trash-empty").disabled = !selectable && !request.cursor;
 }
 
@@ -324,7 +352,7 @@ function openTrashDialog(items, trigger) {
 	trashAction = { items, trigger, epoch: session.read()?.epoch, saving: false };
 	const single = items?.length === 1;
 	const title = document.getElementById("trash-dialog-title");
-	title.textContent = !items ? "Empty trash?" : single ? `Delete ${items[0].kind} permanently?` : `Delete ${items.length} items permanently?`;
+	title.textContent = !items ? "Empty Trash?" : single ? `Delete ${items[0].kind} permanently?` : `Delete ${items.length} items permanently?`;
 	const name = document.getElementById("trash-dialog-item");
 	name.textContent = name.title = single ? items[0].name : "";
 	name.hidden = !single;
@@ -333,7 +361,9 @@ function openTrashDialog(items, trigger) {
 		: items.some((item) => item.kind === "folder")
 		? "This permanently deletes the selected items and all their deleted contents. They can no longer be restored."
 		: "These items can no longer be restored.";
-	document.getElementById("trash-confirm").disabled = false;
+	const confirm = document.getElementById("trash-confirm");
+	confirm.textContent = items ? "Delete permanently" : "Empty Trash";
+	confirm.disabled = false;
 	document.getElementById("trash-error").hidden = true;
 	document.getElementById("trash-form").setAttribute("aria-busy", "false");
 	showDialog(document.getElementById("trash-dialog"));
@@ -349,9 +379,10 @@ function closeTrashDialog() {
 async function submitTrashPurge(event) {
 	event.preventDefault();
 	const action = trashAction;
-	if (!action || action.saving) { return; }
+	if (!action || action.saving || batchBusy() || session.read()?.epoch !== action.epoch) { return; }
 	const submit = document.getElementById("trash-confirm");
 	const error = document.getElementById("trash-error");
+	activeBatch = action;
 	action.saving = true;
 	event.currentTarget.setAttribute("aria-busy", "true");
 	submit.disabled = true;
@@ -391,7 +422,7 @@ async function submitTrashPurge(event) {
 		} else {
 			showStatus(message, true);
 		}
-	}
+	} finally { activeBatch = null; }
 	watchTrash();
 }
 
@@ -480,7 +511,9 @@ function bindBeta5Catalog() {
 		event.preventDefault();
 		search(false);
 	});
-	document.getElementById("catalog-more").addEventListener("click", () => loadCatalogResults(catalog));
+	for (const id of ["catalog-more", "starred-more"]) {
+		document.getElementById(id).addEventListener("click", () => loadCatalogResults(catalog));
+	}
 	document.getElementById("trash-select-all").addEventListener("click", (event) => {
 		const clear = event.currentTarget.getAttribute("aria-pressed") === "true";
 		for (const [key, entry] of catalog.trash) {
@@ -490,6 +523,11 @@ function bindBeta5Catalog() {
 			else { catalog.selected.delete(key); }
 		}
 		updateTrashControls(catalog);
+	});
+	document.getElementById("trash-restore-selected").addEventListener("click", event => {
+		if (!canRestoreGroup(catalog) || batchBusy()) { return; }
+		const batch = [...catalog.selected].map(key => ({ key, kind: "file", item: { ...catalog.trash.get(key).item } }));
+		openItemDialog("restore", { batch, kind: "items", item: { name: "Trash" }, trigger: event.currentTarget });
 	});
 	document.getElementById("trash-delete-selected").addEventListener("click", (event) => {
 		openTrashDialog([...catalog.selected].map((key) => catalog.trash.get(key).item), event.currentTarget);
@@ -502,7 +540,7 @@ function bindBeta5Catalog() {
 		button.addEventListener("click", () => {
 			closeSidebar();
 			const view = button.dataset.catalogView;
-			void navigateTo(`/${view}`);
+			void navigateTo(view === "home" ? "/" : `/${view}`);
 		});
 	}
 }

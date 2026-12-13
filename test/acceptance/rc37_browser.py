@@ -360,6 +360,21 @@ class Administration(BackendFixture):
         expect(self.page.locator("#admin-link")).to_be_hidden()
         self.assertEqual(self.page.evaluate("session.read().epoch"), epoch)
 
+    def test_ordinary_account_cannot_open_administration(self):
+        self.login()
+        expect(self.page.locator("#profile-email")).to_have_text(self.email)
+        expect(self.page.locator("#admin-link")).to_be_hidden()
+        admin_requests = []
+        self.page.on("request", lambda request: admin_requests.append(request.method)
+                     if "/api/v1/admin/" in request.url else None)
+        self.page.goto(self.url + "/admin")
+        expect(self.page.get_by_role("heading", name="Access denied")).to_be_visible()
+        expect(self.page.locator("#admin-nav")).to_be_hidden()
+        expect(self.page.locator("#admin-content")).to_be_empty()
+        self.assertEqual(admin_requests, [])
+        status = self.page.evaluate("fetchWithAuth('/api/v1/admin/overview').then(response => response.status)")
+        self.assertEqual(status, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,13 +33,14 @@ var (
 )
 
 type UploadIntent struct {
-	FileID       uuid.UUID
-	StorageKey   string
-	Name         string
-	FolderID     *uuid.UUID
-	TTL          time.Duration
-	ReserveBytes int64 // Requested upper bound, never Content-Length.
-	Session      *UploadSessionIntent
+	FileID           uuid.UUID
+	StorageKey       string
+	Name             string
+	FolderID         *uuid.UUID
+	TTL              time.Duration
+	ExactReservation bool  // Trusted, known-length input, including zero bytes.
+	ReserveBytes     int64 // Requested upper bound, never Content-Length.
+	Session          *UploadSessionIntent
 }
 
 type UploadOperation struct {

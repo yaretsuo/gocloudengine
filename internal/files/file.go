@@ -10,6 +10,7 @@ import (
 // File is persisted metadata. The bytes live in storage under StorageKey; Name
 // is display-only and never used as a filesystem path.
 type File struct {
+	Starred    bool
 	ID         uuid.UUID
 	OwnerID    uuid.UUID
 	FolderID   *uuid.UUID
@@ -32,6 +33,7 @@ type Download struct {
 
 // Folder is a node of the owner's folder tree.
 type Folder struct {
+	Starred   bool
 	sortName  string // PostgreSQL lower(name), never recomputed using Go case folding.
 	ID        uuid.UUID
 	OwnerID   uuid.UUID

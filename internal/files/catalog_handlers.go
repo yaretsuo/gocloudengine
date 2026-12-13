@@ -3,6 +3,7 @@ package files
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -58,7 +59,8 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Destination nullableUUID `json:"destination_id"`
+		ExpectedDeletion *time.Time   `json:"expected_deleted_at"`
+		Destination      nullableUUID `json:"destination_id"`
 	}
 	if r.ContentLength != 0 {
 		if err := httpx.DecodeJSON(w, r, &req, 4096); err != nil {
@@ -67,8 +69,8 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err := h.svc.Restore(r.Context(), owner, id, chi.URLParam(r, "kind"), TrashRestore{
-		UseDestination: req.Destination.Set,
-		DestinationID:  req.Destination.Value,
+		ExpectedDeletion: req.ExpectedDeletion, UseDestination: req.Destination.Set,
+		DestinationID: req.Destination.Value,
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)

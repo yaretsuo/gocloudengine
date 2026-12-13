@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -22,17 +23,24 @@ type deadlineWriter struct {
 }
 
 func (w *deadlineWriter) Write(p []byte) (int, error) {
+	if err := w.arm(); err != nil {
+		return 0, err
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *deadlineWriter) arm() error {
 	deadline := time.Now().Add(w.idle)
 	if deadline.After(w.hard) {
 		deadline = w.hard
 	}
 	if !time.Now().Before(deadline) {
-		return 0, http.ErrHandlerTimeout
+		return http.ErrHandlerTimeout
 	}
 	if err := w.controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return 0, err
+		return err
 	}
-	return w.ResponseWriter.Write(p)
+	return nil
 }
 
 func (w *deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -65,4 +73,27 @@ func serveDownloadWithBudgets(w http.ResponseWriter, r *http.Request, name strin
 	// net/http still sends final framing after the handler returns (for
 	// example, the last chunk of a Range error). Let it clear the deadline
 	// after finalizing the response instead of clearing it here.
+}
+
+// StreamDownload applies the native download deadlines to a non-seekable
+// response. Flush the last buffered bytes before the caller releases capacity.
+func StreamDownload(w http.ResponseWriter, r *http.Request, send func(context.Context, io.Writer) error) error {
+	return streamWithBudgets(w, r, send, downloadHardTimeout, downloadWriteIdleTimeout)
+}
+
+func streamWithBudgets(w http.ResponseWriter, r *http.Request, send func(context.Context, io.Writer) error, hard, idle time.Duration) error {
+	ctx, cancel := context.WithTimeout(r.Context(), hard)
+	defer cancel()
+	end, _ := ctx.Deadline()
+	writer := &deadlineWriter{ResponseWriter: w, controller: http.NewResponseController(w), hard: end, idle: idle}
+	if err := send(ctx, writer); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := writer.arm(); err != nil {
+		return err
+	}
+	return writer.controller.Flush()
 }

@@ -145,7 +145,8 @@ func RequireTLSIngress(next http.Handler) http.Handler {
 			return
 		}
 		verified, _ := r.Context().Value(verifiedProxyKey{}).(bool)
-		if !verified || r.Header.Get("X-Forwarded-Proto") != "https" {
+		proto := r.Header.Values("X-Forwarded-Proto")
+		if !verified || len(proto) != 1 || proto[0] != "https" {
 			http.Error(w, "TLS ingress required", http.StatusForbidden)
 			return
 		}

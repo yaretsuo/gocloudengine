@@ -60,6 +60,9 @@ type UploadInput struct {
 	FolderID *uuid.UUID
 	Name     string
 	Reader   io.Reader
+	// OpenCopySource runs only after runtime admission. The pipeline owns
+	// any returned reader, even if the snapshot transaction failed.
+	OpenCopySource func(context.Context) (File, io.ReadCloser, error)
 }
 
 // UploadWriter is injected by the composition root. Without it, both entry
@@ -168,6 +171,7 @@ func (s *Service) Download(ctx context.Context, ownerID, id uuid.UUID) (Download
 }
 
 type Update struct {
+	expected   nullableUUID
 	Name       *string
 	MoveFolder bool // when true, FolderID is applied (nil means the root)
 	FolderID   *uuid.UUID
@@ -191,6 +195,9 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 	err := s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
 		current, err := repo.FileByID(ctx, ownerID, id)
 		if err != nil {
+			return err
+		}
+		if err := upd.expected.checkParent(current.FolderID); err != nil {
 			return err
 		}
 		dest, finalName := current.FolderID, current.Name
@@ -240,7 +247,20 @@ func (s *Service) Update(ctx context.Context, ownerID, id uuid.UUID, upd Update)
 }
 
 func (s *Service) Delete(ctx context.Context, ownerID, id uuid.UUID) error {
+	return s.deleteFile(ctx, ownerID, id, nullableUUID{})
+}
+
+func (s *Service) deleteFile(ctx context.Context, ownerID, id uuid.UUID, expected nullableUUID) error {
 	return s.withOwnerTx(ctx, ownerID, func(ctx context.Context, repo Repository) error {
+		if expected.Set {
+			current, err := repo.FileByID(ctx, ownerID, id)
+			if err != nil {
+				return err
+			}
+			if err := expected.checkParent(current.FolderID); err != nil {
+				return err
+			}
+		}
 		_, err := repo.SoftDeleteFile(ctx, ownerID, id, s.now())
 		return err
 	})

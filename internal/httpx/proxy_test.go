@@ -62,6 +62,29 @@ func TestTrustedProxyAllowlistRequired(t *testing.T) {
 	}
 }
 
+func TestTLSIngressRejectsAmbiguousProto(t *testing.T) {
+	proxies, err := ParseTrustedProxies("10.0.0.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := RealIP(true, proxies...)(RequireTLSIngress(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	for _, values := range [][]string{nil, {"https", "http"}, {"http", "https"}, {"https", "https"}, {"https, http"}} {
+		req := httptest.NewRequest("GET", "/login", nil)
+		req.RemoteAddr = "10.0.0.2:1234"
+		req.Header.Set("X-Forwarded-For", "192.0.2.1")
+		for _, value := range values {
+			req.Header.Add("X-Forwarded-Proto", value)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("proto %q: got %d, want 403", values, rec.Code)
+		}
+	}
+}
+
 func TestProductionRequiresTLSIngress(t *testing.T) {
 	proxies, err := ParseTrustedProxies("10.0.0.2")
 	if err != nil {

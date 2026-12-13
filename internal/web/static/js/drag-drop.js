@@ -40,10 +40,11 @@ function internalDrag(transfer) {
 function moveTargetFor(element) {
 	const drag = draggedItem;
 	if (!directoryIsOpen() || !drag?.card.isConnected || drag.epoch !== session.read()?.epoch
-		|| pendingMoves.has(moveKey(drag.kind, drag.id))) { return null; }
+		|| drag.generation !== explorer.generation || drag.source !== currentFolderId || pendingMoves.has(moveKey(drag.kind, drag.id))) { return null; }
 	const target = element.closest("[data-drop-folder]");
 	if (!target) { return null; }
 	const destination = target.dataset.dropFolder || null;
+	if (drag.batch?.some(entry => entry.kind === "folder" && entry.item.id === destination)) { return null; }
 	if (destination === drag.source || (drag.kind === "folder" && destination === drag.id)) { return null; }
 	// Cards are direct children and breadcrumbs are ancestors of this catalog.
 	// PostgreSQL checks the full tree again, including concurrent moves.
@@ -66,7 +67,7 @@ function externalDropSelection(event) {
 async function moveDroppedItem(drag, destination) {
 	const label = drag.kind === "folder" ? "Folder" : "File";
 	try {
-		const response = await moveItem(drag.kind, drag.id, destination);
+		const response = await moveItem(drag.kind, drag.id, destination, drag.source);
 		if (session.read()?.epoch !== drag.epoch) { return; }
 		if (!response.ok) {
 			showStatus(`Could not move ${label.toLowerCase()}. ${errorMessage(response.data)}`, true);
@@ -87,9 +88,15 @@ function bindDirectoryDrop() {
 		const card = event.target.closest("[data-move-kind]");
 		if (!card || !event.dataTransfer || !directoryIsOpen()) { return; }
 		const { id, moveKind: kind } = card.dataset;
-		if (pendingMoves.has(moveKey(kind, id))) { event.preventDefault(); return; }
+		const group = selectedEntries.size > 1 && selectedEntries.has(moveKey(kind, id));
+		const entries = group ? [...selectedEntries.values()] : [cardEntries.get(card)];
+		if (batchBusy() || !entries[0] || !batchPolicy(entries).move || entries.some(entry => pendingMoves.has(entry.key))) {
+			event.preventDefault();
+			cancelDirectoryDrag();
+			return;
+		}
 		cancelDirectoryDrag();
-		draggedItem = { card, kind, id, source: currentFolderId, epoch: session.read()?.epoch };
+		draggedItem = { card, kind, id, batch: group ? snapshotBatch(entries) : null, generation: explorer.generation, source: currentFolderId, epoch: session.read()?.epoch };
 		card.classList.add("is-dragging");
 		event.dataTransfer.effectAllowed = "move";
 		event.dataTransfer.setData(moveDataType, "move");
@@ -113,7 +120,7 @@ function bindDirectoryDrop() {
 			externalHover = selection;
 			highlightDropTarget(selection.target);
 			zone.classList.toggle("upload-current", !selection.target);
-			showUploadHint(selection.target?.dataset.dropName ?? folderPath.at(-1)?.name ?? "My files");
+			showUploadHint(selection.target?.dataset.dropName ?? folderPath.at(-1)?.name ?? driveTitle);
 		}
 	};
 	zone.addEventListener("dragenter", hover);
@@ -138,7 +145,13 @@ function bindDirectoryDrop() {
 			const target = moveTargetFor(event.target);
 			const drag = draggedItem;
 			cancelDirectoryDrag();
-			if (target) { void moveDroppedItem(drag, target.dataset.dropFolder || null); }
+			if (!target) { return; }
+			const id = target.dataset.dropFolder || null;
+			if (drag.batch) {
+				const path = target.matches("[data-move-kind]") ? [...folderPath, { id, name: target.dataset.dropName }]
+					: folderPath.slice(0, folderPath.findIndex(folder => folder.id === id) + 1);
+				if ((path.at(-1)?.id ?? null) === id) { openDirectoryBatch("move", drag.card, drag.batch, path); }
+			} else { void moveDroppedItem(drag, id); }
 			return;
 		}
 		const files = Array.from(transfer.files);

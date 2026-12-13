@@ -454,7 +454,7 @@
 		}, { signal: lifetime });
 
 		const refresh = summary("/overview", ({ version, uptime_seconds, postgresql_ready, accounts, runtime, app_cgroup: cg, db_pool: db }) => {
-			const strip = node("div", "admin-summary glass-panel");
+			const strip = node("div", "admin-summary");
 			const memoryLimit = node("span", "admin-memory-limit muted");
 			const gauge = node("progress", "admin-memory-progress");
 			gauge.max = 10000;
@@ -591,7 +591,7 @@
 	}
 
 	function storagePage(lifetime) {
-		const filesystem = node("section", "admin-summary admin-filesystem glass-panel");
+		const filesystem = node("section", "admin-panel admin-filesystem");
 		const reconciler = node("section", "admin-panel admin-reconciler");
 		filesystem.hidden = reconciler.hidden = true;
 		const form = accountFilters();
@@ -892,12 +892,12 @@
 				const trigger = withIcon(node("summary", "icon-btn"), "ellipsis");
 				trigger.setAttribute("aria-label", "Actions for " + item.email);
 				links.append(
-					button("Edit", event => {
+					withIcon(button("Edit", event => {
 						const opener = compact.matches ? trigger : event.currentTarget;
 						closeDisclosure();
 						editAccount(opener, item);
-					}, "btn btn-ghost"),
-					link("Security", "/admin/security?" + new URLSearchParams({ account_id: item.id }), "btn btn-ghost"),
+					}, "btn btn-ghost"), "pencil"),
+					withIcon(link("Security", "/admin/security?" + new URLSearchParams({ account_id: item.id }), "btn btn-ghost"), "shield-check"),
 				);
 				const status = node("span");
 				status.append(accountState(item.blocked_at ? "Blocked" : "Active", Boolean(item.blocked_at)));
@@ -1002,15 +1002,15 @@
 		manage.append(heading, actionRow, picker);
 		content.append(head, manage, status, selected);
 		const refreshSummary = summary("/security", data => {
-			const strip = node("div", "admin-summary admin-summary-two glass-panel");
+			const strip = node("div", "admin-summary admin-summary-two");
 			strip.append(summaryGroup("Two-factor authentication", [
 				["Enabled accounts", counter(data.totp, "enabled")], ["Disabled accounts", counter(data.totp, "disabled")],
 				["Active admins without TOTP", counter(data.totp, "active_admins_disabled")],
-			]),
+			], { icon: "shield-check" }),
 			summaryGroup("Session health", [
 				["Active sessions", counter(data.sessions, "active_families")], ["Sessions with MFA", counter(data.sessions, "mfa_families")],
 				["Pending password changes", counter(data.accounts, "password_change_required")],
-			]));
+			], { icon: "key-round" }));
 			return [strip];
 		}, lifetime, head);
 
@@ -1031,9 +1031,9 @@
 				accountTitle.tabIndex = -1;
 				const detail = node("p", "muted", account.totp_enabled ? "TOTP enabled" : "TOTP disabled");
 				const controls = node("div", "admin-account-actions");
-				const revokeAll = button("Revoke all sessions", event => revoke(event.currentTarget, account));
+				const revokeAll = button("Revoke all sessions", event => revoke(event.currentTarget, account), "btn btn-secondary admin-danger-action");
 				controls.append(
-					button("Reset password", event => resetPassword(event.currentTarget, account)),
+					button("Reset password", event => resetPassword(event.currentTarget, account), "btn btn-secondary admin-danger-action"),
 					revokeAll,
 				);
 				alertAt(status, "");
@@ -1043,7 +1043,7 @@
 					if (cursorTrail.length === 1) { revokeAll.disabled = !(data.items.length || data.next_cursor); }
 					results.replaceChildren(dataTable("Active sessions", ["Session", "Last issued", "Refresh expires", "Session expires", "Actions"], data.items.map(item => [
 						node("code", "admin-id", item.family_id), date(item.last_issued_at), date(item.refresh_expires_at),
-						date(item.family_expires_at), button("Revoke", event => revoke(event.currentTarget, account, item.family_id)),
+						date(item.family_expires_at), button("Revoke", event => revoke(event.currentTarget, account, item.family_id), "btn btn-secondary admin-danger-action"),
 					]), "No active sessions."));
 				}, signal);
 				if (focus) { accountTitle.focus(); }
@@ -1163,6 +1163,9 @@
 			else { closeEditor(); }
 		});
 		const submit = submitButton("Confirm " + actions[action].toLowerCase());
+		if (action === "reset_password" || action === "revoke_session" || action === "revoke_sessions" || values.blocked) {
+			submit.classList.add("btn-danger");
+		}
 		form.append(field("Current password", password), field("Six-digit authenticator code", otp),
 			error, setup, pending, formActions(back, submit));
 

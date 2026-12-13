@@ -3,6 +3,7 @@ package httpx
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -214,6 +215,41 @@ func TestDownloadProgressRenewsWriteDeadline(t *testing.T) {
 			}
 			if elapsed := time.Since(start); elapsed <= idle {
 				t.Fatalf("download duration %v did not exceed the idle budget %v", elapsed, idle)
+			}
+		})
+	}
+}
+
+func TestArchiveStreamDeadlines(t *testing.T) {
+	for _, mode := range []string{"idle", "hard"} {
+		t.Run(mode, func(t *testing.T) {
+			serverConn, client := net.Pipe()
+			defer func() { _ = client.Close() }()
+			result := make(chan error, 1)
+			hard, idle := time.Second, 80*time.Millisecond
+			if mode == "hard" {
+				hard, idle = idle, hard
+			}
+			s := &httptest.Server{Listener: &downloadPipeListener{conn: serverConn, closed: make(chan struct{})},
+				Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					result <- streamWithBudgets(w, r, func(_ context.Context, dst io.Writer) error {
+						_, err := dst.Write(make([]byte, 1<<16))
+						return err
+					}, hard, idle)
+				})}}
+			s.Start()
+			defer s.Close()
+			if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-result:
+				if err == nil {
+					t.Fatal("blocked write succeeded")
+				}
+			case <-time.After(700 * time.Millisecond):
+				_ = client.Close()
+				t.Fatal("stream deadline ignored")
 			}
 		})
 	}

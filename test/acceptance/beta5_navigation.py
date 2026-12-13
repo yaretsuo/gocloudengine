@@ -103,7 +103,7 @@ class Navigation(BackendFixture):
         unsafe_return = self.url + "/login?" + urlencode({"return": "//example.invalid"})
         epoch = p.evaluate("session.read().epoch")
         p.goto(unsafe_return)
-        self.verify_route("/files", "My files")
+        self.verify_route("/files", "My Drive")
         self.assertEqual(p.evaluate("session.read().epoch"), epoch)
 
         fresh = self.browser.new_context()
@@ -113,7 +113,7 @@ class Navigation(BackendFixture):
         login.locator("#email").fill(self.email)
         login.locator("#password").fill(self.password)
         login.locator("#login-submit").press("Enter")
-        self.verify_route("/files", "My files", login)
+        self.verify_route("/files", "My Drive", login)
 
     def test_search_and_preview_follow_history(self):
         p = self.page
@@ -157,8 +157,8 @@ class Navigation(BackendFixture):
         p.keyboard.press("Escape")
         self.verify_route(parent_path, "Private Match")
 
-        p.get_by_role("navigation", name="Breadcrumb").get_by_role("button", name="My files").press("Enter")
-        self.verify_route("/files", "My files")
+        p.get_by_role("navigation", name="Breadcrumb").get_by_role("button", name="My Drive").press("Enter")
+        self.verify_route("/files", "My Drive")
         count = p.evaluate("history.length")
         box = p.get_by_role("searchbox")
         for text in ("Pr", "Priv", "Private Match"):
@@ -209,7 +209,7 @@ class Navigation(BackendFixture):
         self.assertTrue(p.evaluate("window.delayedSignal.aborted"))
         p.evaluate("window.replyToRoute()")
         expect(p.get_by_text("Stale response", exact=True)).to_have_count(0)
-        p.get_by_role("button", name="Public links", exact=True).press("Enter")
+        p.get_by_role("button", name="Link", exact=True).press("Enter")
         self.verify_route("/shares", "Public links")
         p.go_back()
         self.verify_route("/trash", "Trash")
@@ -233,7 +233,7 @@ class Navigation(BackendFixture):
             expect(p.get_by_text("Foreign Folder", exact=True)).to_have_count(0)
             expect(p.get_by_text("Foreign File", exact=True)).to_have_count(0)
         p.get_by_role("button", name="Back to files", exact=True).press("Enter")
-        self.verify_route("/files", "My files")
+        self.verify_route("/files", "My Drive")
         response = p.request.get(self.url + f"/api/v1/folders/{foreign}/path",
                                  headers={"Authorization": "Bearer " + token, "Accept": "text/html"})
         self.assertEqual(response.status, 404)
