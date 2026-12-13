@@ -49,7 +49,7 @@
 		<main class="admin-workspace">
 			<header class="admin-bar">
 				<span class="admin-bar-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg> Administration</span>
-				<button id="theme-toggle" type="button" class="icon-btn btn-secondary" aria-label="Dark theme">
+				<button id="theme-toggle" type="button" class="icon-btn" aria-label="Dark theme" title="Switch to dark theme">
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
 				</button>
@@ -79,9 +79,10 @@
 			<div class="admin-drawer-links"></div>
 		</div>
 	</dialog>
-	<dialog id="admin-dialog" class="app-dialog" aria-labelledby="admin-dialog-title" aria-describedby="admin-dialog-description" aria-hidden="true" inert hidden>
+	<dialog id="admin-dialog" class="app-dialog workspace-dialog" aria-labelledby="admin-dialog-title" aria-describedby="admin-dialog-description" aria-hidden="true" inert hidden>
 		<div class="modal-card">
 			<header class="modal-head admin-modal-head">
+				<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg></span>
 				<div>
 					<h2 id="admin-dialog-title" class="modal-title" tabindex="-1"></h2>
 					<p id="admin-dialog-description" class="muted"></p>

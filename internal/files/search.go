@@ -71,6 +71,7 @@ type SearchResult struct {
 	Size          *int64          `json:"size,omitempty"`
 	SizeExact     string          `json:"size_exact,omitempty"`
 	MIME          string          `json:"mime,omitempty"`
+	Starred       bool            `json:"starred"`
 	DuplicateName bool            `json:"duplicate_name,omitempty"`
 }
 
@@ -115,20 +116,20 @@ func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limi
 const searchSQL = `
 WITH page AS MATERIALIZED (
     SELECT * FROM (
-        (SELECT id,folder_id AS parent_id,name,created_at,size,mime,'file'::text AS kind FROM files
+        (SELECT id,folder_id AS parent_id,name,created_at,size,mime,'file'::text AS kind,starred_at IS NOT NULL AS starred FROM files
          WHERE owner_id=$1 AND deleted_at IS NULL AND lower(name) LIKE lower($2)
            AND (created_at,id)<=(COALESCE($3::timestamptz,'infinity'),$4)
            AND ((created_at,id,'file'::text)<(COALESCE($3::timestamptz,'infinity'),$4,$5))
          ORDER BY created_at DESC,id DESC LIMIT $6)
         UNION ALL
-        (SELECT id,parent_id,name,created_at,NULL::bigint,''::text,'folder'::text FROM folders
+        (SELECT id,parent_id,name,created_at,NULL::bigint,''::text,'folder'::text,starred_at IS NOT NULL FROM folders
          WHERE owner_id=$1 AND deleted_at IS NULL AND lower(name) LIKE lower($2)
            AND (created_at,id)<=(COALESCE($3::timestamptz,'infinity'),$4)
            AND ((created_at,id,'folder'::text)<(COALESCE($3::timestamptz,'infinity'),$4,$5))
          ORDER BY created_at DESC,id DESC LIMIT $6)
     ) results ORDER BY created_at DESC,id DESC,kind DESC LIMIT $6
 )
-SELECT p.id,p.kind,p.name,anc.path || '/' || p.name,anc.items,p.parent_id,p.created_at,p.size,p.mime,
+SELECT p.id,p.kind,p.name,anc.path || '/' || p.name,anc.items,p.parent_id,p.created_at,p.size,p.mime,p.starred,
        CASE
            WHEN p.kind<>'file' THEN false
            WHEN p.parent_id IS NULL THEN EXISTS (
@@ -167,7 +168,7 @@ func (r *PostgresRepository) Search(ctx context.Context, owner uuid.UUID, patter
 	for rows.Next() {
 		var item SearchResult
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.Ancestors, &item.ParentID,
-			&item.CreatedAt, &item.Size, &item.MIME, &item.DuplicateName); err != nil {
+			&item.CreatedAt, &item.Size, &item.MIME, &item.Starred, &item.DuplicateName); err != nil {
 			return nil, err
 		}
 		if item.Size != nil {

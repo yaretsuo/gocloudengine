@@ -98,23 +98,40 @@ class Handler(BaseHTTPRequestHandler):
         self.send(json.dumps({"access_token": f"{identity}:a{backend.serial}", "refresh_token": f"{identity}:r{backend.serial}"}).encode())
 
 
-class B4Browser(unittest.TestCase):
+class ControlledBrowser(unittest.TestCase):
+    handler = Handler
+    context_options = {}
+
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
         # unittest runs class cleanups even when browser startup fails.
         cls.addClassCleanup(cls.playwright.stop)
-        cls.browser = cls.playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"), headless=True, args=["--host-resolver-rules=MAP b4.test 127.0.0.1", "--no-proxy-server"])
+        cls.browser = cls.launch_browser()
         cls.addClassCleanup(cls.browser.close)
+
+    @classmethod
+    def launch_browser(cls):
+        return cls.playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"), headless=True, args=["--host-resolver-rules=MAP b4.test 127.0.0.1", "--no-proxy-server"])
 
     def setUp(self):
         self.backend = Backend()
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        self.addCleanup(self.server.server_close)
         self.server.daemon_threads = True
         self.server.backend = self.backend
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.context = self.browser.new_context()
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.context = self.browser.new_context(**self.context_options)
+        self.addCleanup(self.context.close)
+        self.addCleanup(self.backend.release.set)
+
+
+class B4Browser(ControlledBrowser):
+    def setUp(self):
+        super().setUp()
         self.context.add_init_script(path=str(Path(__file__).with_name("browser_fixture.js")))
         self.a, self.b = self.context.new_page(), self.context.new_page()
         self.page_events = {self.a: [], self.b: []}
@@ -125,16 +142,10 @@ class B4Browser(unittest.TestCase):
                 "kind": "result_reference" if error.message in {"result is not defined", "ReferenceError: result is not defined"} else "redacted",
             }))
             page.on("close", lambda p=page: self.note(p, "closed", {}))
-            page.goto(f"http://127.0.0.1:{self.server.server_port}/")
+            page.goto(self.base + "/")
         self.a.evaluate("s.login({email:'alice',password:'test'})")
         for page in (self.a, self.b):
             page.evaluate("async () => { await s.load(); window.old=s.read(); }")
-
-    def tearDown(self):
-        self.backend.release.set()
-        self.context.close()
-        self.server.shutdown()
-        self.server.server_close()
 
     def start(self, page):
         state = page.evaluate("__gceBrowserFixture.start(() => s.refresh(old).then(v=>({ok:true,access:v.access})).catch(e=>({error:e.code})))")

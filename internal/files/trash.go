@@ -24,16 +24,17 @@ func (s *Service) WithTrashRetention(retention time.Duration) *Service {
 
 // TrashItem describes one retained object and its restore deadline.
 type TrashItem struct {
-	ID         uuid.UUID `json:"id"`
-	Kind       string    `json:"kind"`
-	Name       string    `json:"name"`
-	Path       string    `json:"original_path"`
-	DeletedAt  time.Time `json:"deleted_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	Restorable bool      `json:"restorable"`
-	Purging    bool      `json:"purging"`
-	SizeExact  string    `json:"size_exact,omitempty"`
-	MIME       string    `json:"mime,omitempty"`
+	ID          uuid.UUID `json:"id"`
+	Kind        string    `json:"kind"`
+	Name        string    `json:"name"`
+	Path        string    `json:"original_path"`
+	DeletedAt   time.Time `json:"deleted_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Independent bool      `json:"independent"`
+	Restorable  bool      `json:"restorable"`
+	Purging     bool      `json:"purging"`
+	SizeExact   string    `json:"size_exact,omitempty"`
+	MIME        string    `json:"mime,omitempty"`
 }
 
 // Trash returns one page of deleted objects with their retention status.
@@ -68,8 +69,9 @@ func (s *Service) Trash(ctx context.Context, owner uuid.UUID, limit int, cursor 
 
 // TrashRestore can override the original parent, including moving to root.
 type TrashRestore struct {
-	UseDestination bool
-	DestinationID  *uuid.UUID
+	ExpectedDeletion *time.Time
+	UseDestination   bool
+	DestinationID    *uuid.UUID
 }
 
 type trashRecord struct {
@@ -90,6 +92,9 @@ func (s *Service) Restore(ctx context.Context, owner, id uuid.UUID, kind string,
 		item, err := repo.TrashRecord(ctx, owner, id, kind)
 		if err != nil {
 			return err
+		}
+		if request.ExpectedDeletion != nil && (kind != "file" || item.root != nil || !item.deletedAt.Equal(*request.ExpectedDeletion)) {
+			return apperr.New(http.StatusConflict, "trash_changed", "file is no longer an independent matching trash item")
 		}
 		if !s.now().Before(item.deletedAt.Add(s.trashRetention)) {
 			return apperr.New(http.StatusGone, "trash_expired", "the retention period has ended")
@@ -164,7 +169,7 @@ WITH page AS MATERIALIZED (
 )
 SELECT p.id,p.kind,p.name, anc.path,p.deleted_at,COALESCE(p.size::text,''),p.mime,
        NOT p.purge_started AND (p.trash_root_id IS NULL OR (root.id IS NOT NULL AND NOT root.purge_started)),
-       p.purge_started OR COALESCE(root.purge_started,false)
+       p.purge_started OR COALESCE(root.purge_started,false), p.kind='file' AND p.trash_root_id IS NULL
 FROM page p
 LEFT JOIN folders root ON root.id=p.trash_root_id AND root.owner_id=$1 AND root.deleted_at IS NOT NULL
 CROSS JOIN LATERAL (
@@ -193,7 +198,7 @@ func (r *PostgresRepository) ListTrash(ctx context.Context, owner uuid.UUID, aft
 	for rows.Next() {
 		var item TrashItem
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.DeletedAt,
-			&item.SizeExact, &item.MIME, &item.Restorable, &item.Purging); err != nil {
+			&item.SizeExact, &item.MIME, &item.Restorable, &item.Purging, &item.Independent); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

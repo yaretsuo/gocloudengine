@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -243,6 +244,25 @@ func TestUploadSessionDiskAdmissionAndCleanup(t *testing.T) {
 	require.Equal(t, "aborted", readSessionView(t, h, http.MethodGet, expiredPath, token, nil, http.StatusOK).State)
 }
 
+func dropCommitReply(t *testing.T, dsn string, at int32) (*sql.DB, *atomic.Bool) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	var commits atomic.Int32
+	var dropped atomic.Bool
+	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &commitReplyDropConn{Conn: conn, commits: &commits, dropped: &dropped, dropAt: at}, nil
+	}
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	return db, &dropped
+}
+
 func TestUploadSessionFinalizeWireCommitEOF(t *testing.T) {
 	f := newRecoveryFixture(t)
 	limits := resource.Defaults()
@@ -261,20 +281,7 @@ func TestUploadSessionFinalizeWireCommitEOF(t *testing.T) {
 	_, err = os.Stat(filepath.Join(f.root, "objects", pending.StorageKey))
 	require.NoError(t, err)
 
-	cfg, err := pgx.ParseConfig(f.dsn)
-	require.NoError(t, err)
-	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
-	var commits atomic.Int32
-	var dropped atomic.Bool
-	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		return &commitReplyDropConn{Conn: conn, commits: &commits, dropped: &dropped, dropAt: 3}, nil
-	}
-	db := stdlib.OpenDB(*cfg)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	db, dropped := dropCommitReply(t, f.dsn, 3)
 	wire := sessionFixture(t, files.NewUploadOperations(db), f.blobs, limits, f.blobs.Capacity)
 	h = newDBHarness(t, f.db, f.blobs, nil, false, wire)
 	readSessionView(t, h, http.MethodPost, path+"/finalize", token, nil, http.StatusAccepted)

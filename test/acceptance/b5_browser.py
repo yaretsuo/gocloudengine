@@ -3,16 +3,13 @@
 Fresh Chromium contexts, controlled localhost HTTP only. Requires playwright and
 system Chromium as described in b4_browser.py; no real data/services are used.
 """
-import importlib.util
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import json
 import uuid
 import unittest
 
-spec = importlib.util.spec_from_file_location("b4", Path(__file__).with_name("b4_browser.py"))
-b4 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(b4)
+import b4_browser as b4
+from workspace_browser import WorkspaceBrowser
 
 
 class Handler(b4.Handler):
@@ -59,6 +56,9 @@ class B5Browser(b4.B4Browser):
             <button id="folder-more" hidden>Show more folders</button>
             <div id="file-count"></div><div id="file-list"></div><div id="status" hidden></div>`;""")
         self.a.add_script_tag(url=f"http://127.0.0.1:{self.server.server_port}/app.js")
+        # Use the shipped card renderer's star indicator and navigation state.
+        for script in ("starred.js", "navigation.js"):
+            self.a.add_script_tag(path=b4.ROOT / "internal/web/static/js" / script)
         self.a.evaluate("document.getElementById('folder-more').addEventListener('click', () => loadCatalogPage('folder'))")
 
     def test_all_5001_folders_accessible_on_demand(self):

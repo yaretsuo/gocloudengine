@@ -56,12 +56,12 @@ class Beta4(BackendFixture):
         """)
 
     def open_folder(self, name):
-        self.page.locator("#folder-list").get_by_role("button", name=name, exact=True).click()
+        self.page.locator("#folder-list").get_by_role("button", name=name, exact=True).dblclick()
         expect(self.page.locator(".crumb-current")).to_have_text(name)
 
     def root(self):
-        self.page.get_by_role("navigation", name="Breadcrumb").get_by_role("button", name="My files").click()
-        expect(self.page.locator(".crumb-current")).to_have_text("My files")
+        self.page.get_by_role("navigation", name="Breadcrumb").get_by_role("button", name="My Drive").click()
+        expect(self.page.locator(".crumb-current")).to_have_text("My Drive")
 
     def actions(self, name, action):
         trigger = self.page.get_by_role("button", name=f"Actions for {name}", exact=True)
@@ -194,9 +194,10 @@ class Beta4(BackendFixture):
         expect(self.page.get_by_role("button", name="Actions for renamed.txt")).to_be_focused()
 
         self.actions("Nested", "Move")
+        expect(self.page.locator("#move-list .move-folder")).to_have_count(200)
         self.page.locator("#move-more").click()
         self.page.locator("#move-list").get_by_role("button", name="Conflict", exact=True).click()
-        expect(self.page.locator("#move-path")).to_have_text("My files / Conflict")
+        expect(self.page.locator("#move-path")).to_have_text("My Drive / Conflict")
         expect(self.page.locator("#move-list").get_by_role("button", name="Nested", exact=True)).to_be_visible()
         self.page.locator("#item-submit").click()
         expect(self.page.locator("#item-error")).to_contain_text("already exists")
@@ -207,16 +208,17 @@ class Beta4(BackendFixture):
         expect(self.page.locator("#folder-count")).to_have_text("0")
 
         self.actions("renamed.txt", "Move")
-        self.page.locator("#item-submit").click()  # My files is the root.
+        expect(self.page.locator("#move-list .move-folder")).to_have_count(200)
+        self.page.locator("#item-submit").click()  # My Drive is the root.
         expect(self.page.locator("#file-count")).to_have_text("0")
         self.root()
         expect(self.page.locator("#file-list .file-name")).to_have_text("renamed.txt")
-        trigger = self.actions("renamed.txt", "Move to trash")
+        trigger = self.actions("renamed.txt", "Move to Trash")
         expect(self.page.locator("#item-cancel")).to_be_focused()
         self.page.keyboard.press("Escape")
         expect(trigger).to_be_focused()
         expect(self.page.locator("#file-count")).to_have_text("1")
-        self.actions("renamed.txt", "Move to trash")
+        self.actions("renamed.txt", "Move to Trash")
         self.page.locator("#item-submit").click()
         expect(self.page.locator("#file-count")).to_have_text("0")
         self.page.locator("#folder-more").click()
@@ -316,7 +318,7 @@ class Beta4(BackendFixture):
         trigger = page.get_by_role("button", name="Actions for preview.pdf")
         trigger.press("Enter")
         expect(page.get_by_role("menuitem", name="Preview", exact=True)).to_be_focused()
-        for label in ("Download", "Rename", "Move", "Share"):
+        for label in ("Download", "Rename", "Move", "Copy", "Star", "Share"):
             page.keyboard.press("ArrowDown")
             expect(page.get_by_role("menuitem", name=label, exact=True)).to_be_focused()
         page.keyboard.press("Enter")

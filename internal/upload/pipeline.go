@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -204,6 +205,10 @@ func uploadError(err error) error {
 // Upload supports trusted in-process readers, using the same immutable journal
 // and finalizer. HTTP must use UploadHTTP so blocked network Read is interruptible.
 func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file files.File, err error) {
+	start := time.Now()
+	if in.OpenCopySource != nil && p.resources == nil {
+		return file, files.UploadUnavailable()
+	}
 	if err = parent.Err(); err != nil {
 		return file, err
 	}
@@ -222,12 +227,47 @@ func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file fi
 	attempted := false
 	notAdmitted := false
 	defer func() { p.finish(parent, op, out, err, notAdmitted) }()
+	operation := p.receiver.budgets.Operation
+	var expected *files.UploadedContent
+	if in.OpenCopySource != nil {
+		// Acquisition and COMMIT are bounded even before we know the size.
+		// Charge their elapsed time against the same absolute copy deadline.
+		acquire, stop := context.WithDeadline(parent, start.Add(operation))
+		source, reader, openErr := in.OpenCopySource(acquire)
+		stop()
+		if reader != nil {
+			// Close synchronously after resolution and before releasing the slot.
+			defer func() { _ = reader.Close() }()
+		}
+		if openErr != nil {
+			return file, openErr
+		}
+		if source.OwnerID != in.OwnerID || source.Size < 0 || source.Size > p.policy.MaxUploadBytes || len(source.SHA256) != sha256.Size {
+			return file, apperr.Validation("invalid copy metadata")
+		}
+		in.Name, in.Reader = source.Name, reader
+		expected = &files.UploadedContent{Size: source.Size, SHA256: source.SHA256}
+		operation = p.copyBudget(source.Size)
+	}
 	name, e := files.SanitizeName(in.Name)
 	if e != nil {
 		return file, e
 	}
 	if in.Reader == nil {
 		return file, apperr.Validation("file part is required")
+	}
+	reserve := p.policy.MaxUploadBytes
+	deadline := time.Now().Add(operation)
+	if expected != nil {
+		reserve = expected.Size
+		deadline = start.Add(operation)
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	defer cancel()
+	// A slow snapshot can outlive the request. No T1 was attempted yet,
+	// so there is no journal outcome to resolve in this case.
+	if err = ctx.Err(); err != nil {
+		return file, err
 	}
 	op = files.UploadOperation{ID: uuid.New(), OwnerID: in.OwnerID, FileID: uuid.New(), StorageKey: storage.NewKey(), Name: name, FolderID: in.FolderID}
 	defer func() {
@@ -239,12 +279,18 @@ func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file fi
 				err = errors.Join(err, e)
 			}
 		}
+		// A confirmed abort is a definite failure, even for an I/O error.
+		// Preserve specific validation, quota and admission errors.
+		var app *apperr.Error
+		if expected != nil && err != nil && out.State == files.UploadAborted && !errors.As(err, &app) {
+			err = apperr.New(http.StatusInternalServerError, "copy_failed", "copy failed before metadata publication")
+		}
 	}()
-	b := p.receiver.budgets
-	ctx, cancel := context.WithTimeout(parent, b.Operation)
-	defer cancel()
 	admission, stop := context.WithTimeout(ctx, p.policy.AdmissionTimeout)
-	e = p.receiver.journal.CreatePendingUpload(admission, in.OwnerID, op.ID, files.UploadIntent{FileID: op.FileID, StorageKey: op.StorageKey, Name: name, FolderID: in.FolderID, TTL: b.Operation, ReserveBytes: p.policy.MaxUploadBytes})
+	e = p.receiver.journal.CreatePendingUpload(admission, in.OwnerID, op.ID, files.UploadIntent{
+		FileID: op.FileID, StorageKey: op.StorageKey, Name: name, FolderID: in.FolderID,
+		TTL: operation, ReserveBytes: reserve, ExactReservation: expected != nil,
+	})
 	if e != nil {
 		stop()
 		admission, stop = context.WithTimeout(context.WithoutCancel(ctx), p.policy.ResolutionTimeout)
@@ -259,22 +305,36 @@ func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file fi
 		return file, files.ErrUploadTerminal
 	}
 	op = confirmed.Operation
-	left := confirmed.Remaining - time.Since(started) - p.policy.FinalizeMargin - p.policy.SafetyMargin
+	remaining := confirmed.Remaining - time.Since(started)
+	if expected != nil {
+		remaining = min(remaining, time.Until(deadline))
+	}
+	left := remaining - p.policy.FinalizeMargin - p.policy.SafetyMargin
 	if left <= 0 {
 		return file, files.ErrUploadExpired
 	}
 	putCtx, stopPut := context.WithTimeout(ctx, left)
 	defer stopPut()
 	limit := min(p.policy.MaxUploadBytes, confirmed.AvailableBytes)
+	if expected != nil && (limit != reserve || op.ReservedBytes == nil || *op.ReservedBytes != reserve) {
+		return file, apperr.QuotaExceeded("copy reservation unavailable")
+	}
 	if limit < 0 {
 		return file, files.ErrUploadTerminal
 	}
 	sniff := &sniffReader{r: &boundedReader{ctx: putCtx, r: in.Reader, left: limit}}
 	hash := sha256.New()
-	size, e := p.receiver.blobs.PutUpload(putCtx, storage.UploadIdentity{OperationID: op.ID, Key: op.StorageKey}, io.TeeReader(sniff, hash))
+	body := io.TeeReader(sniff, hash)
+	identity := storage.UploadIdentity{OperationID: op.ID, Key: op.StorageKey}
+	var size int64
+	if expected != nil {
+		size, e = p.putCopy(putCtx, identity, body)
+	} else {
+		size, e = p.receiver.blobs.PutUpload(putCtx, identity, body)
+	}
 	if e != nil {
 		var app *apperr.Error
-		if limit < p.policy.MaxUploadBytes && errors.As(e, &app) && app.Code == "payload_too_large" {
+		if expected == nil && limit < p.policy.MaxUploadBytes && errors.As(e, &app) && app.Code == "payload_too_large" {
 			e = apperr.QuotaExceeded("storage quota exceeded")
 		}
 		return file, e
@@ -282,10 +342,16 @@ func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file fi
 	if e = putCtx.Err(); e != nil {
 		return file, e
 	}
+	if expected != nil && (size != reserve || !bytes.Equal(expected.SHA256, hash.Sum(nil))) {
+		return file, apperr.Conflict("source content failed integrity verification")
+	}
 	attempted = true
 	started = time.Now()
 	out, err = p.finalizer.Finalize(ctx, in.OwnerID, op.ID, files.UploadedContent{Size: size, MIME: files.DetectMIME(sniff.head, name), SHA256: hash.Sum(nil)})
 	p.metrics.finalize.Add(uint64(time.Since(started)))
+	if expected != nil && err != nil && out.State == "" {
+		return file, apperr.New(http.StatusServiceUnavailable, "copy_outcome_unknown", "copy outcome unknown; check destination before copying again")
+	}
 	if err != nil {
 		return file, err
 	}

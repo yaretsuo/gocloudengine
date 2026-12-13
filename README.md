@@ -19,9 +19,9 @@ TOTP two-factor authentication, streaming transfers and public share links.
 
 ---
 
-## 📸 Beta 7 screenshots
+## 📸 Design and screenshots
 
-See the approved Graphite Glass design for RC4. [RC4 design](docs/design/rc4/RC4_DESIGN.md)
+See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screenshots below show Beta 7.
 
 | Light theme | Dark theme |
 |:---:|:---:|
@@ -48,10 +48,10 @@ See the approved Graphite Glass design for RC4. [RC4 design](docs/design/rc4/RC4
   (7 days by default, 90 days max). Review and revoke active links in Public links. Save the URL when creating it.
 - 📤 **Resumable uploads** — the browser sends 32 MiB parts and resumes from the confirmed byte offset after a connection loss. Transfers shows sent and confirmed bytes, pause, resume, cancel, and server verification.
   New installations have no fixed per-file size limit by default. Local disk, staging, quota and the A02 journal govern admission. [Large-file settings and acceptance](docs/BETA7_LARGE_FILES.md)
-- 📥 **Streaming downloads with Range support** — resumable downloads and media seeking work.
+- 📥 **Native downloads** — single files support Range. Folder and group downloads stream a Store ZIP with ZIP64 support. An interrupted ZIP needs a new ticket.
 - 🖼️ **Image and PDF preview** — inspect a file in the browser with bounded preview transfers.
-- 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
   JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
+- 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before recording a reservation. New accounts default to Unlimited.
 - 🔎 **Global search** — find active files and folders by name. Results show the type, size and path
@@ -65,19 +65,42 @@ See the approved Graphite Glass design for RC4. [RC4 design](docs/design/rc4/RC4
 
 ## Deployment
 
-GoCloudEngine RC4 uses schema 17. For local candidate installation, use
+The RC5 candidate uses PostgreSQL 16.16 and clean schema 18. For local candidate installation, use
 `dist/deployment/compose.yaml` and both images from the same build. The Linux amd64
-OCI stack has two long-running containers, `app` and `db`. RC4 resource acceptance
-verified the minimum server profile of 1 GiB RAM and 1 vCPU with swap disabled
-under the acceptance workload. 2 GiB RAM is recommended.
+OCI stack has two long-running containers, `app` and `db`. RC5 passed a short
+concurrent container test. The complete 1 GiB RAM / 1 vCPU host profile including
+the OS and Docker remains unverified. 2 GiB RAM is recommended.
 [Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [Release notes](docs/RELEASE_NOTES.md)
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
 
-In the file catalog, use Ctrl/Cmd or Shift to select items. Ctrl/Cmd+A selects loaded
-items, Delete opens the Trash confirmation and F2 renames one item. The `/` key focuses
-global search and Escape closes the active menu, dialog or selection.
+### Working with files in RC5
+
+Home provides shortcuts. In My Drive, use Create → New file for a zero-byte
+upload session finalized without parts. Link manages public shares. Starred
+keeps per-account file and folder marks across moves and renames. Trash hides
+marks until restore. Restoring a file does not reactivate its old public links.
+
+Click to select, double-click to open. Use Ctrl/Cmd to toggle, Shift for a range
+and Ctrl/Cmd+Shift to add a range. Drag from empty space in My Drive for a
+marquee. Grid and List share selection. Ctrl/Cmd+A selects only loaded items.
+Show more does not extend an existing selection. F2 renames one item, Delete
+requests Trash confirmation and Escape dismisses the active UI or selection.
+On touch screens, tap to open unless selection mode is active.
+
+| Action | Selection and limits |
+|---|---|
+| Star or Unstar | Up to 100 active files and folders in one transaction |
+| Group Move or Move to Trash | Up to 100 siblings in My Drive. Each source parent is checked again. No group move or trash from Search or Starred |
+| Copy | Up to 25 files in My Drive, Starred or Search. Each copy uses a file slot, quota and independent storage. The trusted-reader size cap follows the effective multipart limit (1 GiB by default with unlimited uploads) |
+| Group Restore | Up to 100 independent restorable files in Trash. Restore folder trees individually |
+| Download | One file or up to 100 ZIP roots in My Drive, Starred or Search. No downloads in Trash |
+
+Move, Trash, Copy and Restore batches run sequentially and can partially succeed.
+Stopping prevents further requests after the current item resolves. If a result
+is unknown, check the source and destination before issuing another command.
+Absence from a live page cannot establish rollback. Never blindly replay a mutation.
 
 ## 🚀 Development Quick Start
 
@@ -103,7 +126,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. RC4 requires clean schema 17
+and maintenance binaries before migration and activation. RC5 requires clean schema 18
 on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -364,15 +387,25 @@ builds and verifies equality with the container binary. Production, restore and 
 smoke tests run on the versioned candidate. The Linux amd64 image receives a local
 GHCR tag. The workflow retains candidates, installation kits, SBOMs and checksums
 as Actions artifacts with read-only permissions.
-For a local uncommitted dry-run use `release.py --allow-dirty --version local-test`; its
+For a local uncommitted dry-run use `python3 scripts/ci/release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
+The Linux amd64 executable uses CGO off, trimmed paths, an empty build ID
+and an explicit version stamp. The release script records the Git revision
+and dirty flag in a separate build-info.json. The application tarball contains
+app and LICENSE in that order with the commit timestamp and a zero gzip mtime.
+Compare like toolchains, inputs and platforms. Scanner reports, SBOM generation
+metadata and OCI layers have separate inputs. In particular, the deployment-db
+stage installs Alpine packages with minimum versions from mutable repositories.
+The pinned base digest alone cannot reproduce those package choices.
+
 Both modes require the exact official Go toolchain; `--allow-dirty` does not bypass
 that check. A successful PR CI is separate from execution of the security and release
 workflows. See [B7.10 acceptance](docs/B7_IMPLEMENTATION.md#b710--release-acceptance-a20)
 for the verified revision, remaining release validation and safe dispatch prerequisites.
-RC4 pins Go 1.27.5 for the standard-library security fixes. [Go release history](https://go.dev/doc/devel/release#go1.27.5)
+RC5 pins Go 1.27.5 for the standard-library security fixes. [Go release history](https://go.dev/doc/devel/release#go1.27.5)
 
-`security.yml` runs weekly/on demand. Go reachability, all Go modules, final image and
+`security.yml` runs weekly, on demand and when the `security-audit` label is added
+to a pull request from the same repository. Go reachability, all Go modules, final image and
 browser SBOMs/raw findings are retained. Exit 2 means scanner/tool/network failure;
 exit 10 means blocking findings; neither is PASS. See [B7](docs/B7_IMPLEMENTATION.md) for
 historical acceptance evidence, the removal of legacy test dependencies, PDF.js 6.5.438 remediation,
@@ -397,13 +430,34 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-RC3 → RC4 upgrades schema 16 to 17. Stop writers and maintenance and verify a
-paired database and storage backup before updating. Restore RC3 archives with
-RC3 tools before upgrading. For rollback, restore the paired RC3 backup to
-fresh volumes using the RC3 images. Data created after the backup requires
+RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
+paired database and storage backup before updating. Restore RC4 archives with
+RC4 tools before upgrading. For rollback, restore the paired RC4 backup to
+fresh volumes using the RC4 images. Data created after the backup requires
 a separate transfer. [Upgrade, backup and rollback](docs/UPGRADE.md)
 
 Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
+
+### Authentication and transfers
+
+Passwords use Argon2id. Private API requests use bearer access tokens with
+rotating refresh tokens. Rate limits and runtime admission are process-local.
+After an uncertain password change, sign in again to check the outcome.
+The password update and session revocation commit together. A lost response
+does not establish which password applies. Do not retry the change automatically.
+Protect public links like passwords. Revocation and expiry prevent new access
+but cannot recover bytes already delivered.
+
+After reload, reselect the same local file to resume a known upload session.
+Only confirmed bytes count toward the saved offset. If interruption precedes
+saving the session ID, the browser may be unable to resume it. Check the listing
+and pending reservations before starting over. Native download tickets are
+single-use and expire within 60 seconds or earlier with the access grant.
+Request a fresh ticket after interruption. Check archive integrity before use.
+
+RC5 T07 tested a 64 MiB + 17 byte HTTP upload separately from a real ZIP64
+download with a directly seeded sparse file of 4 GiB + 123 bytes. This leaves
+HTTP uploads above 4 GiB and real network throughput unverified by T07.
 
 The browser uses `/api/v1/upload-sessions`. Old clients can continue to use `POST /api/v1/files` with its finite multipart budget. A positive `MAX_UPLOAD_BYTES` limits both paths. Beta 7 Final completed a 10 GiB upload and download. The RC1 acceptance report records the transfers repeated on the release candidate. [Beta 7 limits](docs/BETA7_LARGE_FILES.md) · [RC1 acceptance](docs/RC1_ACCEPTANCE.md)
 

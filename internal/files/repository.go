@@ -20,6 +20,8 @@ import (
 type Repository interface {
 	WithTx(q database.Querier) Repository
 	Search(context.Context, uuid.UUID, string, objectCursor, int) ([]SearchResult, error)
+	ListStarred(context.Context, uuid.UUID, objectCursor, int) ([]StarredItem, error)
+	SetStarred(context.Context, uuid.UUID, []StarTarget, bool) error
 	ListTrash(context.Context, uuid.UUID, objectCursor, int) ([]TrashItem, error)
 	TrashRecord(context.Context, uuid.UUID, uuid.UUID, string) (trashRecord, error)
 	RestoreTrash(ctx context.Context, owner, id uuid.UUID, kind string, dest, root *uuid.UUID) error
@@ -53,8 +55,8 @@ type Repository interface {
 }
 
 const (
-	fileColumns   = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at`
-	folderColumns = `id, owner_id, parent_id, name, created_at, deleted_at, lower(name)`
+	fileColumns   = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at, starred_at IS NOT NULL`
+	folderColumns = `id, owner_id, parent_id, name, created_at, deleted_at, lower(name), starred_at IS NOT NULL`
 )
 
 type PostgresRepository struct {
@@ -407,7 +409,7 @@ func scanFile(row rowScanner) (File, error) {
 	)
 	err := row.Scan(
 		&f.ID, &f.OwnerID, &folderID, &f.Name, &f.Size, &f.MIME,
-		&f.SHA256, &f.StorageKey, &f.CreatedAt, &deletedAt,
+		&f.SHA256, &f.StorageKey, &f.CreatedAt, &deletedAt, &f.Starred,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, apperr.NotFound("file not found")
@@ -432,7 +434,7 @@ func scanFolder(row rowScanner) (Folder, error) {
 		parentID  uuid.NullUUID
 		deletedAt sql.NullTime
 	)
-	err := row.Scan(&f.ID, &f.OwnerID, &parentID, &f.Name, &f.CreatedAt, &deletedAt, &f.sortName)
+	err := row.Scan(&f.ID, &f.OwnerID, &parentID, &f.Name, &f.CreatedAt, &deletedAt, &f.sortName, &f.Starred)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Folder{}, apperr.NotFound("folder not found")
 	}

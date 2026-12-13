@@ -9,7 +9,7 @@ import uuid
 
 from playwright.sync_api import expect
 
-from b7_e2e import BackendFixture, totp
+from b7_e2e import BackendFixture, fill_login_email, totp
 
 ENGINE = os.environ.get("GCE_RC37_BROWSER", "chromium")
 SECRET = "JBSWY3DPEHPK3PXP"
@@ -32,7 +32,7 @@ class Administration(BackendFixture):
         self.dialog = self.page.locator("#admin-dialog")
 
     def sign_in(self, page, email, password, code=None, new_password=None):
-        page.locator("#email").fill(email)
+        fill_login_email(page, email)
         page.locator("#password").fill(password)
         page.locator("#login-submit").click()
         if new_password:
@@ -359,6 +359,21 @@ class Administration(BackendFixture):
         self.page.wait_for_url(self.url + "/files")
         expect(self.page.locator("#admin-link")).to_be_hidden()
         self.assertEqual(self.page.evaluate("session.read().epoch"), epoch)
+
+    def test_ordinary_account_cannot_open_administration(self):
+        self.login()
+        expect(self.page.locator("#profile-email")).to_have_text(self.email)
+        expect(self.page.locator("#admin-link")).to_be_hidden()
+        admin_requests = []
+        self.page.on("request", lambda request: admin_requests.append(request.method)
+                     if "/api/v1/admin/" in request.url else None)
+        self.page.goto(self.url + "/admin")
+        expect(self.page.get_by_role("heading", name="Access denied")).to_be_visible()
+        expect(self.page.locator("#admin-nav")).to_be_hidden()
+        expect(self.page.locator("#admin-content")).to_be_empty()
+        self.assertEqual(admin_requests, [])
+        status = self.page.evaluate("fetchWithAuth('/api/v1/admin/overview').then(response => response.status)")
+        self.assertEqual(status, 403)
 
 
 if __name__ == "__main__":

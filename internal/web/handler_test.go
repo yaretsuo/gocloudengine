@@ -197,6 +197,7 @@ func TestSharedDownloadPageRendersFileDetails(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "application/pdf")
 	require.Contains(t, rec.Body.String(), `data-bytes="2048">2048 B`)
 	require.Contains(t, rec.Body.String(), `/static/js/storage-metrics.js`)
+	require.Contains(t, rec.Body.String(), `id="theme-toggle"`)
 	require.Contains(t, rec.Body.String(), `href="?download=1"`)
 	require.NotContains(t, rec.Body.String(), "sample-token")
 }

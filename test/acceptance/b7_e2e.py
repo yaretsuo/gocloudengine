@@ -49,6 +49,14 @@ def small_pdf():
     return (ROOT/"test/acceptance/fixtures/preview.pdf").read_bytes()
 
 
+def fill_login_email(page, email):
+    # A visible but inert form cannot accept text while session.load() waits for the lock.
+    expect(page.locator("#login-form:not([inert])")).to_be_visible()
+    field = page.locator("#email")
+    field.fill(email)
+    expect(field).to_have_value(email)
+
+
 class BackendFixture(unittest.TestCase):
     access_token_ttl = "2s"
     max_upload_bytes = "1048576"
@@ -128,9 +136,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "17:false":
-                raise RuntimeError("E2E backend schema is not clean version 17")
-            print(f"Real backend schema=17, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "18:false":
+                raise RuntimeError("E2E backend schema is not clean version 18")
+            print(f"Real backend schema=18, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -210,7 +218,7 @@ class BackendFixture(unittest.TestCase):
 
     def login(self, page=None, code=None, origin=None):
         page = page or self.page
-        page.locator("#email").fill(self.email)
+        fill_login_email(page, self.email)
         page.locator("#password").fill(self.password)
         if code:
             page.locator("#login-submit").click()
@@ -336,7 +344,7 @@ class RealBackend(BackendFixture):
     def test_files_pagination_preview_download_and_api_error(self):
         self.paginated = True
         self.sql("INSERT INTO folders(owner_id,name) SELECT '"+self.owner+"','folder-'||lpad(i::text,5,'0') FROM generate_series(1,1001) i;")
-        self.page.locator("#email").fill(self.email)
+        fill_login_email(self.page, self.email)
         self.page.locator("#password").fill("wrong-password")
         self.page.locator("#login-submit").click()
         expect(self.page.locator("#login-error")).to_be_visible()
@@ -350,10 +358,10 @@ class RealBackend(BackendFixture):
         self.page.locator("#file-input").set_input_files({"name":"image.png","mimeType":"image/png","buffer":png})
         # Upload verification is asynchronous. The preview appears after the
         # client observes the commit and reloads the file listing.
-        expect(self.page.locator("#upload-summary")).to_have_text("1 of 1 uploaded to My files", timeout=20000)
+        expect(self.page.locator("#upload-summary")).to_have_text("1 of 1 uploaded to My Drive", timeout=20000)
         card = self.page.locator("#file-list").get_by_role("button", name="Preview image.png", exact=True)
         expect(card).to_be_visible()
-        card.click()
+        card.dblclick()
         self.page.wait_for_url("**/files/*")
         self.page.wait_for_function("() => document.getElementById('preview-image').naturalWidth===1")
         expect(self.page.locator("#preview-image")).to_be_visible()
@@ -385,7 +393,7 @@ class RealBackend(BackendFixture):
                 }};
             };""")
         self.page.locator("#file-input").set_input_files({"name":"preview.pdf","mimeType":"application/pdf","buffer":small_pdf()})
-        self.page.get_by_role("button",name="Preview preview.pdf",exact=True).click()
+        self.page.get_by_role("button",name="Preview preview.pdf",exact=True).dblclick()
         expect(self.page.locator("#pdf-page-info")).to_have_text("Page 1 of 2")
         self.assertTrue(self.page.evaluate("window.gcePDFEvalDisabled"))
         self.assertEqual(self.page.evaluate("async () => (await getPDFJS()).version"),"6.5.438")
@@ -413,7 +421,7 @@ class RealBackend(BackendFixture):
         evidence.checkpoint("preview_close_requested")
         self.page.locator("#preview-close").click()
         self.assertTrue(self.page.evaluate("pdfDoc===null && pdfLoadingTask===null"))
-        self.page.get_by_role("button",name="Preview preview.pdf",exact=True).click()
+        self.page.get_by_role("button",name="Preview preview.pdf",exact=True).dblclick()
         expect(self.page.locator("#pdf-page-info")).to_have_text("Page 1 of 2")
         color([255,0,0])
         csp = self.page.request.get(self.url+"/").headers.get("content-security-policy","")
@@ -426,7 +434,7 @@ class RealBackend(BackendFixture):
         self.login()
         other = self.context.new_page()
         other.goto(self.url+"/")
-        expect(other.locator("#folder-count")).to_have_text("0")
+        expect(other.locator("#home-heading")).to_be_visible()
         old = self.page.evaluate("session.read()")
         claims = json.loads(base64.urlsafe_b64decode(old["access"].split('.')[1]+"=="))
         exp, family = claims["exp"], uuid.UUID(claims["sid"])
@@ -460,7 +468,10 @@ class RealBackend(BackendFixture):
         self.assertEqual(self.sql(f"SELECT count(*) FROM refresh_tokens WHERE user_id='{self.owner}' "
                                   f"AND family_id='{family}' AND revoked_at IS NULL;"), "1")
         self.page.evaluate("session.logout()")
-        other.wait_for_url(self.url+"/login")
+        # Home preserves its return path across cross-tab sign-out.
+        other.wait_for_url(self.url+"/login?return=%2F")
+        expect(other.locator("#login-submit")).to_be_visible()
+        expect(other.locator("#home-heading")).not_to_be_visible()
         self.assertTrue(other.evaluate("async () => { await session.load(); return session.read() === null; }"), "logout must clear the other tab")
         # Retrying the already-used parent still triggers real server detection.
         status, _ = self.request("/api/v1/auth/refresh",method="POST",data={"refresh_token":old["refresh"]})

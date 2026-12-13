@@ -2,7 +2,9 @@
 
 GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с cgroup v2, Docker Compose, локальную файловую систему с hard links и работающим fsync и выделенную базу PostgreSQL. Для установки и резервного копирования нужен Python 3. Сохраняйте приложения и БД на одном хосте. Выделите дисковое место под пользовательские данные, активные резервы, PostgreSQL и WAL. Для восстановления на том же диске нужен объём для исходных данных, копии и восстановленной пары. [Lightweight с HAProxy на хосте](LIGHTWEIGHT.md)
 
-В приёмке RC4 для OCI проверен минимальный профиль **1 ГиБ RAM и 1 vCPU без swap**. Рекомендуется **2 ГиБ RAM**. Требования production Compose с контейнерным HAProxy приведены ниже. [Развёртывание OCI](DOCKER_DEPLOYMENT.md)
+Комплект RC5 использует PostgreSQL 16.16 и требует чистую схему 18. [Переход с RC4](UPGRADE.md)
+
+Контейнеры OCI RC5 прошли краткую проверку под конкурентной нагрузкой. Весь хост с **1 ГиБ RAM и 1 vCPU без swap** для RC5 пока не проверен. Рекомендуется **2 ГиБ RAM**. Требования production Compose с контейнерным HAProxy приведены ниже. [Развёртывание OCI](DOCKER_DEPLOYMENT.md)
 
 ## Установочный комплект
 
@@ -10,14 +12,14 @@ GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с c
 
 ```sh
 sha256sum -c SHA256SUMS
-gce_version=v1.0.0-rc.4
+gce_version=v1.0.0-rc.5
 docker image load -i "gocloudengine-$gce_version-linux-amd64-image.tar.gz"
 docker image inspect --format '{{.Id}}' "gocloudengine:$gce_version"
 tar -xzf "gocloudengine-$gce_version-linux-amd64-install.tar.gz"
 cd gocloudengine
 ```
 
-В env-файле задайте `VERSION` по версии выбранной сборки и `APP_IMAGE` по тегу загруженного архива. Для опубликованной сборки можно указать в `APP_IMAGE` ссылку на манифест Linux amd64 с digest и загрузить его через `docker pull --platform linux/amd64`. Для RC4 до публикации используйте локальный комплект.
+В env-файле задайте `VERSION` по версии выбранной сборки и `APP_IMAGE` по тегу загруженного архива. Для опубликованной сборки можно указать в `APP_IMAGE` ссылку на манифест Linux amd64 с digest и загрузить его через `docker pull --platform linux/amd64`. Для RC5 до публикации используйте локальный комплект.
 
 ## Production с HAProxy в контейнере
 

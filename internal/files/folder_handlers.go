@@ -16,6 +16,7 @@ type folderResponse struct {
 	ID        uuid.UUID  `json:"id"`
 	ParentID  *uuid.UUID `json:"parent_id"`
 	Name      string     `json:"name"`
+	Starred   bool       `json:"starred"`
 	CreatedAt time.Time  `json:"created_at"`
 }
 
@@ -112,6 +113,11 @@ func (h *Handler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	expected, err := sourceCondition(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	var req updateFolderRequest
 	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
 		httpx.WriteError(w, r, err)
@@ -125,6 +131,7 @@ func (h *Handler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 	defer cancel()
 	folder, err := h.svc.UpdateFolder(ctx, ownerID, id, FolderUpdate{
+		expected:   expected,
 		Name:       req.Name,
 		MoveParent: req.ParentID.Set,
 		ParentID:   req.ParentID.Value,
@@ -143,7 +150,12 @@ func (h *Handler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 	defer cancel()
-	if err := h.svc.DeleteFolder(ctx, ownerID, id); err != nil {
+	expected, err := sourceCondition(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if err := h.svc.deleteFolder(ctx, ownerID, id, expected); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -155,6 +167,7 @@ func newFolderResponse(f Folder) folderResponse {
 		ID:        f.ID,
 		ParentID:  f.ParentID,
 		Name:      f.Name,
+		Starred:   f.Starred,
 		CreatedAt: f.CreatedAt,
 	}
 }

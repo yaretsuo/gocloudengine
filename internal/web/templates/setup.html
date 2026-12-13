@@ -3,6 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="color-scheme" content="light dark">
 	<title>Account settings — GoCloudEngine</title>
 	<script src="/static/js/theme-init.js"></script>
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
@@ -29,13 +30,16 @@
 
 			<div class="settings-layout">
 				<nav id="settings-nav" class="settings-nav" aria-label="Account settings">
-					<a class="sidebar-link" href="#general">General</a>
-					<a class="sidebar-link" href="#two-factor" aria-current="page">Two-factor authentication</a>
-					<a class="sidebar-link" href="#password-settings">Password</a>
+					<a class="sidebar-link" href="#general"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#user-round"></use></svg> General</a>
+					<a class="sidebar-link" href="#two-factor" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg> Two-factor authentication</a>
+					<a class="sidebar-link" href="#password-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#key-round"></use></svg> Password</a>
 				</nav>
 
 				<section id="general" class="settings-section" aria-labelledby="settings-account-title" hidden>
-					<h2 id="settings-account-title" class="modal-title" tabindex="-1">General</h2>
+					<header class="settings-section-head">
+						<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#user-round"></use></svg></span>
+						<h2 id="settings-account-title" class="modal-title" tabindex="-1">General</h2>
+					</header>
 					<dl class="settings-facts">
 						<div>
 							<dt>Email</dt>
@@ -57,11 +61,14 @@
 				</section>
 
 				<section id="two-factor" class="settings-section" aria-labelledby="settings-security-title">
-					<h2 id="settings-security-title" class="modal-title" tabindex="-1">Two-factor authentication</h2>
+					<header class="settings-section-head">
+						<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg></span>
+						<h2 id="settings-security-title" class="modal-title" tabindex="-1">Two-factor authentication</h2>
+					</header>
 					<div class="settings-factor">
 						<p id="setup-state" role="status" class="muted">Checking status…</p>
 						<div id="setup-actions" class="settings-actions" hidden>
-							<button class="btn btn-secondary" id="setup-enroll" type="button" aria-haspopup="dialog" aria-controls="setup-dialog">Enable 2FA</button>
+							<button class="btn btn-primary" id="setup-enroll" type="button" aria-haspopup="dialog" aria-controls="setup-dialog">Enable 2FA</button>
 							<button class="btn btn-ghost" id="disable-otp" type="button" aria-haspopup="dialog" aria-controls="setup-dialog" hidden>Disable 2FA</button>
 						</div>
 					</div>
@@ -76,7 +83,10 @@
 				</section>
 
 				<section id="password-settings" class="settings-section" aria-labelledby="settings-password-title" hidden>
-					<h2 id="settings-password-title" class="modal-title" tabindex="-1">Password</h2>
+					<header class="settings-section-head">
+						<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#key-round"></use></svg></span>
+						<h2 id="settings-password-title" class="modal-title" tabindex="-1">Password</h2>
+					</header>
 					<p id="password-change-status" class="muted" role="status">Checking two-factor status…</p>
 					<form id="password-change-form" class="access-form" method="post" aria-describedby="password-change-hint" hidden>
 						<p id="password-change-hint" class="muted">Changing your password will sign out all active sessions.</p>
@@ -111,9 +121,12 @@
 		</div>
 	</main>
 
-	<dialog id="setup-dialog" class="app-dialog" aria-labelledby="setup-dialog-title" inert aria-hidden="true" hidden>
+	<dialog id="setup-dialog" class="app-dialog workspace-dialog" aria-labelledby="setup-dialog-title" inert aria-hidden="true" hidden>
 		<div class="modal-card">
-			<h2 id="setup-dialog-title" class="modal-title"></h2>
+			<header class="settings-section-head">
+				<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg></span>
+				<h2 id="setup-dialog-title" class="modal-title"></h2>
+			</header>
 			<form id="setup-form" class="access-form" method="post" action="/settings/2fa">
 				<p class="muted">Confirm your identity to continue. Changing two-factor authentication signs out all sessions.</p>
 				<label class="field">

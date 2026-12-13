@@ -185,6 +185,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	expected, err := sourceCondition(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	var req updateRequest
 	if err := httpx.DecodeJSON(w, r, &req, 1<<20); err != nil {
 		httpx.WriteError(w, r, err)
@@ -198,6 +203,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 	defer cancel()
 	f, err := h.svc.Update(ctx, ownerID, id, Update{
+		expected:   expected,
 		Name:       req.Name,
 		MoveFolder: req.FolderID.Set,
 		FolderID:   req.FolderID.Value,
@@ -216,7 +222,12 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 	defer cancel()
-	if err := h.svc.Delete(ctx, ownerID, id); err != nil {
+	expected, err := sourceCondition(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if err := h.svc.deleteFile(ctx, ownerID, id, expected); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -245,6 +256,7 @@ type fileResponse struct {
 	SizeExact string     `json:"size_exact,omitempty"`
 	MIME      string     `json:"mime"`
 	SHA256    string     `json:"sha256"`
+	Starred   bool       `json:"starred"`
 	CreatedAt time.Time  `json:"created_at"`
 }
 
@@ -257,6 +269,7 @@ func newFileResponse(f File) fileResponse {
 		SizeExact: exactFileSize(f.Size),
 		MIME:      f.MIME,
 		SHA256:    hex.EncodeToString(f.SHA256),
+		Starred:   f.Starred,
 		CreatedAt: f.CreatedAt,
 	}
 }

@@ -1,6 +1,44 @@
 # GoCloudEngine release notes
 
-## RC4 candidate
+## v1.0.0-rc.5 (candidate)
+
+RC5 refines Graphite Glass and adds Home, Starred and empty file creation.
+Select loaded items with the keyboard or drag a selection rectangle. Move or
+trash up to 100 items from one source folder, restore up to 100 independent
+files or copy up to 25 files. Copies have their own content and do not inherit
+stars or public links. These operations run item by item. Check the result
+before repeating an operation whose outcome is unknown.
+
+Download a folder or a mixed selection as a streaming ZIP. Each archive can
+include up to 100 selected roots, 512 entries, 128 files and 64 GiB of source
+data. One archive can stream at a time. The descriptor check leaves headroom
+at admission without reserving it atomically. Start a new download after an
+interruption. Local testing covered a ZIP64 stream over 4 GiB from a sparse
+source and a separate resumable HTTP upload of 64 MiB plus 17 bytes.
+
+### Upgrade from RC4
+
+Keep PostgreSQL at 16.16. Stop writers and verify a paired database and storage
+backup before migrating clean schema 17 to 18. Existing items start unstarred.
+Acceptance covered resuming an upload across the upgrade and restoring both
+versions separately. To roll back, restore the RC4 pair with RC4 tools on fresh
+volumes. Migration 18 down discards stars. A PostgreSQL major upgrade is
+deferred. [Upgrade and recovery](UPGRADE.md)
+
+### Deployment and verification limits
+
+- Run one app instance on one Linux host with local storage. The app and
+  PostgreSQL passed a short concurrent container test. PostgreSQL reached its
+  memory limit without an observed OOM. The complete 1 GiB / 1 vCPU VPS profile
+  including the OS and Docker remains unverified. We recommend 2 GiB RAM.
+- Optional external Caddy 2.11.9 was tested with a private CA. Public ACME
+  issuance was not tested. GoCloudEngine has no built-in ACME client.
+  [OCI deployment and proxy settings](DOCKER_DEPLOYMENT.md)
+- The pinned official Go 1.27.5 builder passed binary reproducibility checks
+  on the tested snapshot. Host compiler incident T08-01 remains open.
+  Byte-for-byte reproducibility of OCI images has not been established.
+
+## v1.0.0-rc.4
 
 RC4 ships Graphite Glass in the file workspace, setup, sign-in, public sharing
 and Account Settings. The redesigned Administration panel reports application and
@@ -52,7 +90,7 @@ at `e12b94f` remains **NO-GO** because of restart failures and database image
 security findings. The corrected image scans found zero HIGH or CRITICAL
 findings. Hosted CI and publication are pending.
 
-# GoCloudEngine v1.0.0-rc.1
+## GoCloudEngine v1.0.0-rc.1
 
 GoCloudEngine is a single-host file cloud with isolated user accounts, TOTP, public file links, and resumable uploads. RC1 uses PostgreSQL schema 15 and includes the Beta 7 interface with light and dark themes, keyboard controls, multi-selection, and Transfers.
 
@@ -61,7 +99,7 @@ GoCloudEngine is a single-host file cloud with isolated user accounts, TOTP, pub
 - Firefox renews expired access credentials across tabs when sending requests with no body.
 - The Linux amd64 installation kit contains production Compose with containerized TLS and lightweight Compose with two persistent containers and HAProxy on the host. A paired backup includes PostgreSQL, file blobs, staging and the upload journal.
 
-## Acceptance status
+### Acceptance status
 
 The lightweight profile passed resource acceptance on Debian 13 with **1 GiB RAM and 1 vCPU** and swap disabled. Available memory stayed above 401.9 MiB during normal load and 311.0 MiB at peak. **2 GiB RAM is recommended.** The 768 MiB profile is experimental and unsupported.
 

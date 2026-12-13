@@ -5,7 +5,7 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from b7_e2e import totp
+from b7_e2e import fill_login_email, totp
 
 OLD = "RC46d1-Fixture!"
 NEW = "RC46d1-Changed!"
@@ -74,6 +74,7 @@ def verify_account(browser, url, enabled, screenshot):
             expect(toggle).to_have_attribute("aria-pressed", dark)
             expect(page.locator("html.theme-changing")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert nav.evaluate("(element) => element.scrollWidth === element.clientWidth")
             if screenshot and (width, dark) in ((1440, "false"), (320, "true")):
                 page.screenshot(path=f"{screenshot}-{enabled}-{width}.png")
 
@@ -192,7 +193,7 @@ def verify_account(browser, url, enabled, screenshot):
         page.wait_for_url(url + "/login")
         if enabled:
             # The used step is inside the skew window and is explicitly rejected.
-            page.locator("#email").fill(email)
+            fill_login_email(page, email)
             page.locator("#password").fill(NEW)
             page.locator("#login-submit").press("Enter")
             page.locator("#totp").fill(totp(SECRET, change_step))

@@ -57,7 +57,7 @@ func TestRC3CleanSchema(t *testing.T) {
 	}
 	_, err = db.Exec(`UPDATE schema_migrations SET dirty=true`)
 	require.NoError(t, err)
-	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 17")
+	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 18")
 }
 
 // Create a B4 family and rotate it through the real service so both bearer and
@@ -110,7 +110,7 @@ func rc3LegacySession(t *testing.T, db *sql.DB, owner uuid.UUID) auth.TokenPair 
 
 func TestRC3UpgradePreservesUsersAndSessions(t *testing.T) {
 	db, owner := legacyMigrationFixture(t, 15)
-	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 17")
+	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 18")
 	_, err := db.Exec(`UPDATE users SET quota_bytes=-1,otp_last_step=123,
 		otp_secret_pending='PENDING',otp_pending_until=now()+interval '10 minutes' WHERE id=$1`, owner)
 	require.NoError(t, err)

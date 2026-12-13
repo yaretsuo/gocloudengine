@@ -78,12 +78,13 @@ func TestClientRoutesRenderOnlyShell(t *testing.T) {
 		WebHandler: web.NewHandler(),
 	})
 	const id = "550e8400-e29b-41d4-a716-446655440000"
-	for _, path := range []string{"/files", "/folders/" + id, "/files/" + id, "/trash", "/shares"} {
+	for _, path := range []string{"/", "/files", "/folders/" + id, "/files/" + id, "/trash", "/shares", "/starred"} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		require.Equal(t, http.StatusOK, rec.Code, path)
 		require.Contains(t, rec.Header().Get("Content-Type"), "text/html")
 		require.Contains(t, rec.Body.String(), "src=\"/static/js/navigation.js\"")
+		require.Contains(t, rec.Body.String(), "id=\"home-panel\"")
 		require.NotContains(t, rec.Body.String(), id)
 	}
 	for path, status := range map[string]int{

@@ -118,7 +118,7 @@ func Load() (Config, error) {
 	}
 	appEnv := env("APP_ENV", "development")
 	cfg.OCI = appEnv == "oci"
-	cfg.Production = appEnv == "production" || (cfg.OCI && strings.HasPrefix(cfg.PublicURL, "https://"))
+	cfg.Production = appEnv == "production"
 	if cfg.OCI {
 		cfg.SetupTokenHash, err = secret("SETUP_TOKEN_HASH")
 		if err != nil {
@@ -249,6 +249,15 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("invalid LOG_FORMAT %q: want json or text", cfg.LogFormat)
 	}
 
+	if err := validatePublicURL(cfg.PublicURL, cfg.Production); err != nil {
+		return Config{}, err
+	}
+	if cfg.OCI {
+		cfg.Production, err = ociRequiresTLS(cfg.PublicURL, cfg.TrustProxy)
+		if err != nil {
+			return Config{}, err
+		}
+	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
@@ -271,13 +280,7 @@ func (c Config) validate() error {
 	} else if c.TrustProxy && len(c.TrustedProxies) == 0 {
 		return fmt.Errorf("TRUST_PROXY requires an explicit TRUSTED_PROXY_CIDRS allowlist")
 	}
-	if err := validatePublicURL(c.PublicURL, c.Production); err != nil {
-		return err
-	}
 	if c.OCI {
-		if err := validateOCIURL(c.PublicURL, c.TrustProxy); err != nil {
-			return err
-		}
 		if _, err := hex.DecodeString(c.SetupTokenHash); err != nil || len(c.SetupTokenHash) != 64 {
 			return fmt.Errorf("OCI deployment requires a SHA-256 setup token digest")
 		}

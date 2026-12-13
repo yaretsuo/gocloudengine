@@ -109,7 +109,7 @@ func NewRouter(d Deps) http.Handler {
 	// /login when absent. Data routes require bearer authentication.
 	// Enumerate shell routes so API and capability errors retain their contracts.
 	const objectID = "{id:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}}"
-	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares"} {
+	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares", "/starred"} {
 		r.Get(path, d.WebHandler.Index)
 	}
 	for _, path := range []string{"/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"} {
@@ -130,6 +130,9 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/s/{token}", publicDownload)
 	r.Head("/s/{token}", publicDownload)
 	native := downloads.NewHandler(d.Issuer, d.FilesHandler)
+	native.EnableArchives(d.DB, d.Storage)
+	r.Get("/dl/archives/{ticket}", native.RedeemArchive)
+	r.Head("/dl/archives/{ticket}", native.RedeemArchive)
 	r.Get("/dl/{id}/{ticket}", native.Redeem)
 	r.Head("/dl/{id}/{ticket}", native.Redeem)
 
@@ -186,6 +189,8 @@ func NewRouter(d Deps) http.Handler {
 				r.Post("/upload-sessions", disabled)
 			}
 			r.Get("/search", d.FilesHandler.Search)
+			r.Get("/starred", d.FilesHandler.Starred)
+			r.Patch("/starred", d.FilesHandler.SetStarred)
 			r.Get("/trash", d.FilesHandler.Trash)
 			r.Get("/trash/purge-status", d.FilesHandler.TrashPurgeStatus)
 			r.Post("/trash/purge", d.FilesHandler.PurgeTrash)
@@ -195,9 +200,11 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/files/{id}/content", d.FilesHandler.Download)
 			r.Head("/files/{id}/content", d.FilesHandler.Download)
 			r.Post("/files/{id}/download-ticket", native.Issue)
+			r.Post("/archives/download-ticket", native.IssueArchive)
 			r.Patch("/files/{id}", d.FilesHandler.Update)
 			r.Delete("/files/{id}", d.FilesHandler.Delete)
 
+			r.Post("/files/{id}/copy", d.FilesHandler.Copy)
 			r.Post("/files/{id}/shares", d.SharesHandler.Create)
 			r.Get("/shares", d.SharesHandler.List)
 			r.Delete("/shares/{id}", d.SharesHandler.Revoke)
