@@ -56,6 +56,9 @@ class B5Browser(b4.B4Browser):
             <button id="folder-more" hidden>Show more folders</button>
             <div id="file-count"></div><div id="file-list"></div><div id="status" hidden></div>`;""")
         self.a.add_script_tag(url=f"http://127.0.0.1:{self.server.server_port}/app.js")
+        # Use the shipped card renderer's star indicator and navigation state.
+        for script in ("starred.js", "navigation.js"):
+            self.a.add_script_tag(path=b4.ROOT / "internal/web/static/js" / script)
         self.a.evaluate("document.getElementById('folder-more').addEventListener('click', () => loadCatalogPage('folder'))")
 
     def test_all_5001_folders_accessible_on_demand(self):

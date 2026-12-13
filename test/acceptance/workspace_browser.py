@@ -252,7 +252,10 @@ class WorkspaceBrowser(ControlledBrowser):
         if path == "/":
             expect(page.locator("#login-submit")).to_be_visible()
             self.assertEqual(parse_qs(urlsplit(page.url).query), {"return": ["/"]})
+        # Session bootstrap keeps the visible form inert until sign-in is ready.
+        expect(page.locator("#login-form:not([inert])")).to_be_visible()
         page.locator("#email").fill(email)
+        expect(page.locator("#email")).to_have_value(email)
         page.locator("#password").fill("synthetic-login")
         page.locator("#login-submit").click()
         expect(page).to_have_url(self.base + path)

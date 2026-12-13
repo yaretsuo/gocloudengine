@@ -59,17 +59,21 @@ func TestBeta7UploadLimitsAndEarlyRejection(t *testing.T) {
 
 func TestBeta7ConcurrentNamesAndLegacySearch(t *testing.T) {
 	db, owner := legacyMigrationFixture(t, 13)
-	repo := files.NewPostgresRepository(db)
-	folder, err := repo.CreateFolder(t.Context(), files.Folder{OwnerID: owner, Name: "asd123"})
-	require.NoError(t, err)
+	// Seed duplicates using schema 13 columns. The current repository reads
+	// starred_at in RETURNING and can only be used after the upgrade.
+	var folderID uuid.UUID
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`INSERT INTO folders(owner_id,name) VALUES($1,'asd123') RETURNING id`, owner).Scan(&folderID))
 	var legacyIDs []uuid.UUID
 	for _, size := range []int64{0, 7} {
-		item, err := repo.CreateFile(t.Context(), files.File{OwnerID: owner, FolderID: &folder.ID, Name: "tux.png", Size: size,
-			MIME: "image/png", SHA256: operationContent().SHA256, StorageKey: storage.NewKey()})
-		require.NoError(t, err)
-		legacyIDs = append(legacyIDs, item.ID)
+		var id uuid.UUID
+		require.NoError(t, db.QueryRowContext(t.Context(), `INSERT INTO files(owner_id,folder_id,name,size,mime,sha256,storage_key)
+			VALUES($1,$2,'tux.png',$3,'image/png',$4,$5) RETURNING id`,
+			owner, folderID, size, operationContent().SHA256, storage.NewKey()).Scan(&id))
+		legacyIDs = append(legacyIDs, id)
 	}
 	require.NoError(t, database.Up(t.Context(), db))
+	repo := files.NewPostgresRepository(db)
 	svc := files.NewService(repo, database.NewTransactor(db), nil, 0, nil)
 	var seen []uuid.UUID
 	for cursor, i := "", 0; i < 2; i++ {
@@ -79,7 +83,8 @@ func TestBeta7ConcurrentNamesAndLegacySearch(t *testing.T) {
 		item := page.Items[0]
 		seen = append(seen, item.ID)
 		require.Equal(t, "/asd123/tux.png", item.Path)
-		require.Equal(t, &folder.ID, item.ParentID)
+		require.Equal(t, &folderID, item.ParentID)
+		require.False(t, item.Starred)
 		require.Equal(t, "image/png", item.MIME)
 		require.NotNil(t, item.Size)
 		require.Contains(t, []int64{0, 7}, *item.Size)
