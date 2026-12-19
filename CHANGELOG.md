@@ -1,6 +1,17 @@
 # Changelog
 
+## v1.0.1
+
+- Prepare the first Stable distribution for publication with the RC5 functionality and accepted Stable deployment, security, full-host resource, browser and recovery verification.
+- Accept Docker archive `repositories` metadata only when it matches the verified image tag and final layer digest. Verify both exported OCI images during build-only acceptance and the tagged release workflow.
+- Preserve the signed checksum, build provenance and OCI manifest verification contract. Build-only artifacts remain unsigned.
+- Keep PostgreSQL 16.16, schema 18 and Go 1.27.5. Include the accepted `golang.org/x/net` v0.64.0 security fix.
+- Retain the original `v1.0.0` tag. Its tagged workflow failed during OCI archive verification and no GitHub Release was published for it.
+- [Release notes](docs/RELEASE_NOTES.md) · [Deployment](docs/DOCKER_DEPLOYMENT.md) · [Release verification](docs/RELEASE_VERIFICATION.md).
+
 ## v1.0.0
+
+*Historical tagged candidate. No GitHub Release was published for this tag.*
 
 - Stabilize the RC5 file workspace, resumable uploads, native downloads and streaming ZIP without changing schema 18 or PostgreSQL 16.16.
 - Generate standalone Compose and the offline installation kit from one versioned source; verify all nine service references in the digest-pinned OCI Stack.

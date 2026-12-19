@@ -44,7 +44,7 @@ class InstallationKit(unittest.TestCase):
             release.render("image: ghcr.io/example/cloud:v0.0.1", self.version, release.REPOSITORY)
 
     def test_release_kit(self):
-        for version in (self.version, "v1.0.0", "dry-run-" + self.revision):
+        for version in (self.version, "v1.0.0", "v1.0.1", "dry-run-" + self.revision):
             with self.subTest(version=version):
                 output = self.root / version
                 output.mkdir()
@@ -93,7 +93,7 @@ class InstallationKit(unittest.TestCase):
                 self.assertEqual(services["db"]["user"], "70:70")
 
     def test_pinned_oci_stack_layer_contract(self):
-        version = "v1.0.0"
+        version = "v1.0.1"
         pins = ("sha256:" + "1" * 64, "sha256:" + "2" * 64)
         source = release.render((ROOT / release.COMPOSE).read_text(), version, release.REPOSITORY).encode()
         expected = oci.pinned_compose(source, version, pins)

@@ -1,6 +1,93 @@
 # GoCloudEngine release notes
 
+## v1.0.1
+
+**GoCloudEngine 1.0.1 Stable — Lightweight. Smooth. Private.**
+
+The first Stable distribution prepared for publication consolidates the features and security and recovery
+work of the release candidates. It runs one Go application instance and
+PostgreSQL 16.16 on a single Linux amd64 host, using local filesystem storage
+and clean schema 18. The two-container OCI deployment, Graphite Glass UI,
+Argon2id authentication with optional TOTP, file organization, public links,
+resumable chunked uploads, native downloads and streaming ZIP/ZIP64 are retained.
+
+### Release engineering corrections
+
+The existing `v1.0.0` tag identifies the earlier Stable build attempt. Its
+tagged workflow stopped during OCI archive verification and no GitHub Release
+was published for that tag. The tag is retained at its original revision.
+
+The `v1.0.1` verifier accepts Docker's documented `repositories` metadata when
+its repository, tag and final layer digest agree with the verified OCI graph.
+Both App and deployment-db archives now pass through the same structural and
+content verification during build-only acceptance and the tagged workflow.
+Build-only artifacts remain unsigned. The Stable dependency graph also includes
+the previously accepted `golang.org/x/net` v0.64.0 security correction for
+CVE-2026-97044 and CVE-2026-97047.
+
+### Installing and upgrading
+
+Use the signed release payload and verified OCI manifest digests, or the matching
+offline installation kit and image archives. The standalone Compose and the copy
+inside the installation kit come from the same versioned source. Follow the
+verification procedure in `docs/RELEASE_VERIFICATION.md` before installation;
+deployment and recovery instructions are in `docs/DOCKER_DEPLOYMENT.md`,
+`docs/INSTALL.md` and `docs/UPGRADE.md`.
+
+RC5 can upgrade in place with PostgreSQL 16.16 and schema 18 (18 → 18).
+Stop writers, verify a paired database/storage backup, deploy the matching images,
+run the normal migration and grants sequence, and check readiness, authentication,
+file integrity and pending uploads. Roll back by restoring the verified RC5 pair
+with RC5 tools on fresh volumes. Data after the recovery point requires a separate
+transfer. PostgreSQL major upgrades remain deferred.
+
+### Acceptance and recovery
+
+- The Stable development candidate passed a full-host 90-minute acceptance on
+  headless Debian 13 with 1 GiB configured RAM, 1 vCPU, no swap, Docker and the
+  standard OCI limits. The workload included concurrent metadata, transfers,
+  maintenance and recovery; SHA-256 matched for 1012 files and no OOM kills
+  were observed. 2 GiB RAM is recommended for additional headroom.
+- Four real workspace backend E2E scenarios passed in each of Chromium and
+  Firefox with PostgreSQL 16.16 and clean schema 18. Both engines are required
+  in CI alongside the existing authentication, administration and other regressions.
+- The operational RPO target is 24 hours with successful, verified, independently
+  stored paired backups. A local recovery drill restored a 33,625,600-byte archive
+  with five files and 32 MiB of confirmed upload staging in 18.55 seconds,
+  including fresh volumes, verification, startup and user access. The RTO target
+  is 60 minutes for the agreed small dataset.
+- Binary reproducibility was confirmed with the official Go 1.27.5 builder in
+  the tested configuration. The release trust contract uses keyless signed
+  SHA256SUMS, build provenance, four CycloneDX SBOMs and a separate signed
+  OCI manifest mapping. The hosted synthetic OIDC smoke passed. Verify the
+  actual Stable artifacts, signatures and manifest digests from the exact
+  release commit and successful workflows before installing.
+
+### Known limitations
+
+- Resource acceptance covers the measured 90-minute loopback HTTP workload;
+  public TLS reverse proxy overhead and arbitrary sustained workloads are outside
+  that profile. Optional external Caddy was tested with a private CA; public ACME
+  issuance was not tested. GoCloudEngine has no built-in ACME client.
+- RPO depends on successful backup scheduling, independent storage and monitoring.
+  The measured RTO uses locally available images and backup; host provisioning,
+  remote archive retrieval and decryption are outside that measurement.
+- The local host compiler incident T08-01 remains an infrastructure issue. OCI
+  byte-for-byte reproducibility has not been established; the deployment-db build
+  uses mutable package repositories as well as digest-pinned bases.
+- During local extraction of the failed v1.0.0 run's DB archive, one byte
+  differed from the authenticated ZIP contents. Re-extraction matched the
+  original archive SHA-256 and all OCI blob digests. The cause of the local
+  discrepancy remains undetermined. This observation is separate from the
+  confirmed archive verifier defect and the existing host compiler incident.
+- Single-host, single-instance deployment is the supported topology. The ZIP
+  descriptor headroom check is non-atomic; an interrupted ZIP needs a new ticket.
+  HTTP uploads above 4 GiB were not verified by the earlier ZIP64 acceptance.
+
 ## v1.0.0
+
+*Historical tagged candidate. The tagged release workflow failed during OCI
+archive verification. No GitHub Release was published for this tag.*
 
 **GoCloudEngine 1.0.0 Stable — Lightweight. Smooth. Private.**
 

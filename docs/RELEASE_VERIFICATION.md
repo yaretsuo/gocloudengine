@@ -16,13 +16,17 @@ entitlement is required by this workflow.
 ## Build provenance v1
 
 The release payload is the successful output of the candidate job from the
-exact tag build. Before the owner creates the v1.0.0 tag, require successful
+exact tag build. Before the owner creates the v1.0.1 tag, require successful
 main CI and run the Dependency vulnerability audit workflow manually on the
 approved source SHA. Wait for both security gates to succeed. Run the build-only
-`release.yml` dispatch on the same SHA with `version=v1.0.0` and review its
-reproducibility, packaging, security and deployment evidence. That dispatch
-produces diagnostics without Stable signatures. The signing job requires that standalone
-audit as well as the candidate's own runtime/test/deployment-db gates. The separate signing job checks the producer job and required
+`release.yml` dispatch on the same SHA with `version=v1.0.1` and review its
+reproducibility, packaging, security and deployment evidence. Require the
+`Verify exported release archives` step to succeed. It validates the actual
+App and deployment-db image graphs, runtime metadata, SBOMs, binary archive,
+installation kit and Compose using the same verifier as the tagged payload.
+That dispatch produces diagnostics without Stable signatures. The signing
+job requires that standalone audit, the candidate's own runtime/test/deployment-db
+gates and the exported archive verification. The separate signing job checks the producer job and required
 gates via the GitHub API and verifies the downloaded artifact ID and transport
 digest. It uses short-lived GitHub Actions OIDC credentials to sign
 `SHA256SUMS` and an in-toto SLSA v1 predicate over that same manifest.
@@ -37,7 +41,34 @@ metadata. The producer's diagnostic artifact can include failures and is
 never a release payload. Keep both signed bundles with the payload.
 Do not regenerate SHA256SUMS after signing.
 
+The original v1.0.0 tag remains at its original commit. Its tagged workflow
+failed at archive verification and no GitHub Release was published for it.
+Use the new v1.0.1 tag only after the approved build-only archive gate passes
+on the exact new release commit.
+
 ## Independent build verification
+
+Before creating the new tag, obtain the build-only diagnostics from the
+successful dispatch. From the clean checkout of its approved commit, verify
+the downloaded `dist` tree and the actual archives again. Set `candidate_run`
+and `candidate_attempt` to the verified dispatch identity.
+
+```bash
+set -euo pipefail
+version=v1.0.1
+: "${approved_sha:?set approved full Stable SHA}"
+: "${candidate_run:?set exact build-only run ID}"
+: "${candidate_attempt:?set exact build-only run attempt}"
+: "${trusted_source:?set absolute path of trusted clean checkout}"
+: "${candidate_dist:?set absolute path of downloaded diagnostics dist}"
+(cd "$candidate_dist" && sha256sum --strict -c SHA256SUMS)
+python3 "$trusted_source/scripts/ci/release_trust.py" verify-candidate \
+  --directory "$candidate_dist" --version "$version" --revision "$approved_sha" \
+  --run-id "$candidate_run" --run-attempt "$candidate_attempt"
+```
+
+Both the workflow and local `verify-candidate` command are read-only archive
+checks. Signing and publication require the later successful tag build.
 
 The current CI produces separate release-diagnostics, release-payload and
 release-signed artifacts. Select release-signed-RUN-ATTEMPT only after
@@ -52,7 +83,7 @@ or scripts from the downloaded distribution. For example, in Bash:
 
 ```bash
 set -euo pipefail
-version=v1.0.0
+version=v1.0.1
 : "${approved_sha:?set approved full Stable SHA}"
 : "${approved_run:?set approved producer run ID}"
 : "${approved_attempt:?set approved producer run attempt}"

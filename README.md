@@ -65,7 +65,7 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## Deployment
 
-The v1.0.0 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The Linux
+The v1.0.1 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The Linux
 amd64 OCI stack has two long-running containers, `app` and `db`, on a single host
 with one App instance and local filesystem storage. Install from the verified
 OCI Stack manifest digest or use the matching offline installation kit, Compose
@@ -138,7 +138,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. v1.0.0 requires clean schema 18
+and maintenance binaries before migration and activation. v1.0.1 requires clean schema 18
 on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -454,7 +454,7 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-RC5 → v1.0.0 retains schema 18 on PostgreSQL 16.16. Stop writers, verify a
+RC5 → v1.0.1 retains schema 18 on PostgreSQL 16.16. Stop writers, verify a
 paired backup, apply the normal migration/grants sequence and verify the upgraded installation.
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with
