@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0
+
+- Stabilize the RC5 file workspace, resumable uploads, native downloads and streaming ZIP without changing schema 18 or PostgreSQL 16.16.
+- Generate standalone Compose and the offline installation kit from one versioned source; verify all nine service references in the digest-pinned OCI Stack.
+- Verify RC5 → Stable in-place compatibility, paired recovery and resumable upload continuity. Document the 24-hour operational RPO target and measured recovery profile.
+- Complete a 90-minute full-host OCI resource acceptance on headless Debian 13 with 1 GiB RAM, 1 vCPU and no swap under the tested workload.
+- Require real workspace backend E2E on Chromium and Firefox against PostgreSQL 16.16.
+- Use keyless signatures for release checksums, build provenance and the OCI manifest mapping, with independent verification before owner-approved publication.
+- [Release notes](docs/RELEASE_NOTES.md) · [Deployment](docs/DOCKER_DEPLOYMENT.md) · [Release verification](docs/RELEASE_VERIFICATION.md).
+
 ## v1.0.0-rc.5 (candidate)
 
 - Refine Graphite Glass with Home, Starred, keyboard and marquee selection, and zero-byte file creation.

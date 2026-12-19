@@ -767,9 +767,21 @@ def finalizer_run(release, record):
             and artifact["digest"] == finalizer["signed_artifact"]["digest"], "finalizer input artifact mismatch")
 
 
+def release_notes(release):
+    # Select only the approved version's section from the trusted source.
+    # The complete historical notes remain in the signed installation kit.
+    text = (ROOT / "docs/RELEASE_NOTES.md").read_text(encoding="utf-8")
+    sections = [section.partition("\n")[2].strip()
+                for section in re.split(r"^## ", text, flags=re.M)[1:]
+                if section.partition("\n")[0] == release.version]
+    require(len(sections) == 1 and sections[0], "missing or ambiguous release notes for approved version")
+    return sections[0]
+
+
 def publish_release(directory, release, confirmation):
     release_confirmation(release, confirmation)
     expected_source(release)
+    notes = release_notes(release)
     build = verify_online_build(directory, release, completed=True, with_oci=True)
     registry = Registry()
     record = verify_release(directory, release, "staged", registry, build=build)
@@ -792,7 +804,7 @@ def publish_release(directory, release, confirmation):
     layout(directory, delivery_names)
     assets = sorted(str(directory / name) for name in delivery_names)
     execute(["gh", "release", "create", release.version, "--repo", REPOSITORY, "--verify-tag",
-             "--draft", "--title", release.version, "--notes", "Verified release artifacts.", *assets])
+             "--draft", "--title", release.version, "--notes", notes, *assets])
     with tempfile.TemporaryDirectory(prefix="gce-release-draft-") as temp:
         execute(["gh", "release", "download", release.version, "--repo", REPOSITORY, "--dir", temp])
         downloaded = Path(temp)

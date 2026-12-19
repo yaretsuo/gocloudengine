@@ -65,17 +65,29 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## Deployment
 
-The RC5 candidate uses PostgreSQL 16.16 and clean schema 18. For local candidate installation, use
-`dist/deployment/compose.yaml` and both images from the same build. The Linux amd64
-OCI stack has two long-running containers, `app` and `db`. RC5 passed a short
-concurrent container test. The complete 1 GiB RAM / 1 vCPU host profile including
-the OS and Docker remains unverified. 2 GiB RAM is recommended.
-[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [Release notes](docs/RELEASE_NOTES.md)
+The v1.0.0 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The Linux
+amd64 OCI stack has two long-running containers, `app` and `db`, on a single host
+with one App instance and local filesystem storage. Install from the verified
+OCI Stack manifest digest or use the matching offline installation kit, Compose
+and both image archives. The Stable distribution requires a verified signature,
+build provenance and checksums; RC5 predates that trust contract.
+
+ST.2 passed a 90-minute test of a complete headless Debian 13 host configured
+with 1 GiB RAM and 1 vCPU and no swap, including Linux, Docker, App and PostgreSQL.
+The load generator ran outside the guest; the test used loopback HTTP and the
+standard OCI resource limits. No OOM kills occurred and data integrity passed.
+This profile covers the measured workload. Public TLS proxy overhead and sustained
+or larger workloads require their own measurements. 2 GiB RAM is recommended.
+[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [Stable release verification](docs/RELEASE_VERIFICATION.md) · [Release notes](docs/RELEASE_NOTES.md)
+
+For public HTTPS, an optional external reverse proxy such as the tested Caddy
+configuration terminates TLS and must satisfy the trusted ingress policy.
+GoCloudEngine has no built-in ACME client; public ACME issuance was not tested.
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
 
-### Working with files in RC5
+### Working with files
 
 Home provides shortcuts. In My Drive, use Create → New file for a zero-byte
 upload session finalized without parts. Link manages public shares. Starred
@@ -126,7 +138,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. RC5 requires clean schema 18
+and maintenance binaries before migration and activation. v1.0.0 requires clean schema 18
 on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -355,6 +367,9 @@ GCE_RC37_BROWSER=firefox .venv/bin/python test/acceptance/rc37_browser.py
 GCE_B7_BROWSER=firefox .venv/bin/python test/acceptance/b7_e2e.py \
   RealBackend.test_expired_access_two_tabs_rotate_once_and_logout \
   RealBackend.test_totp_enrollment_revocation_login_and_replay
+for browser in chromium firefox; do
+  GCE_WORKSPACE_BROWSER="$browser" .venv/bin/python test/acceptance/workspace_e2e.py
+done
 ```
 
 On Arch, `CHROMIUM_PATH=/usr/bin/chromium` uses system Chromium instead. B4/B5 tests use a
@@ -362,8 +377,10 @@ controlled HTTP fixture; B7 E2E uses the shipped Go backend, PostgreSQL 17 and t
 storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier across
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
-CI runs the administration suite in Chromium and Firefox against the pinned
-PostgreSQL 16.16 image. Both browsers also cover password change and Account
+CI runs the administration suite and all four real workspace E2E scenarios in
+Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 18.
+The workspace checks cover the file lifecycle, partial group Copy, native ZIP
+and independent public sharing and revocation. Both browsers also cover password change and Account
 Settings Back/Forward, with required back-forward cache restores in selected Chromium
 scenarios. The browser job selects the signed official Ubuntu archive before Playwright first
 invokes APT, then installs OS dependencies and both browsers. APT has bounded retries and
@@ -384,9 +401,15 @@ python3 scripts/ci/scan.py --image gocloudengine:YOUR_LOCAL_TAG
 
 `release.yml` runs on version tags or explicit dispatch, runs CI, compares two binary
 builds and verifies equality with the container binary. Production, restore and lightweight
-smoke tests run on the versioned candidate. The Linux amd64 image receives a local
-GHCR tag. The workflow retains candidates, installation kits, SBOMs and checksums
-as Actions artifacts with read-only permissions.
+smoke tests run on the versioned candidate. The Linux amd64 images receive local
+GHCR tags. Successful Stable tag builds produce the installation kit, signed
+SHA256SUMS, build provenance and SBOMs for Go, browser, App and deployment-db.
+An independent job verifies the signed payload. The separate owner-controlled
+OCI finalization workflow signs the verified App, DB and Stack manifest mapping
+with read-only registry access. Signing uses GitHub OIDC; staging and publication
+remain owner-controlled. The hosted synthetic OIDC smoke succeeded, and signing
+and verification of the actual Stable release must pass on its exact release SHA.
+[Release verification and publication procedure](docs/RELEASE_VERIFICATION.md).
 For a local uncommitted dry-run use `python3 scripts/ci/release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 The Linux amd64 executable uses CGO off, trimmed paths, an empty build ID
@@ -420,8 +443,9 @@ Focused PDF parser/lifecycle regressions run without npm dependencies:
 
 ## Production operations and limits
 
-Use the production or lightweight profile for public TLS ingress, secrets and DB role
-separation. Run these commands for a paired offline backup and recovery. [Installation](docs/INSTALL.md)
+For OCI, follow the [offline paired backup and recovery procedure](docs/DOCKER_DEPLOYMENT.md#backup-и-restore).
+For the production and lightweight profiles, use the matching `backup.py`
+procedure for paired database and storage recovery. [Installation](docs/INSTALL.md)
 
 ```bash
 python3 scripts/backup.py --env-file .env.prod backup backups/NEW_EMPTY_DIRECTORY
@@ -430,6 +454,8 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
+RC5 → v1.0.0 retains schema 18 on PostgreSQL 16.16. Stop writers, verify a
+paired backup, apply the normal migration/grants sequence and verify the upgraded installation.
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with
 RC4 tools before upgrading. For rollback, restore the paired RC4 backup to
@@ -437,6 +463,14 @@ fresh volumes using the RC4 images. Data created after the backup requires
 a separate transfer. [Upgrade, backup and rollback](docs/UPGRADE.md)
 
 Offline backup pairs PostgreSQL with the object tree, staging and the upload journal. Restore verifies file SHA-256 and acknowledged upload prefixes. `app fsck` reads data and reports consistency. Reconciler reclaims abandoned staging after confirmed A02 aborts. [Backup and restore](docs/LIGHTWEIGHT.md#резервное-копирование-и-восстановление)
+
+The operational RPO target is 24 hours, assuming successful, regularly verified
+paired backups kept in independent storage. ST.4.1 restored a 33,625,600-byte
+local backup with five files and 32 MiB of confirmed upload staging in 18.55 seconds,
+including preparation of fresh volumes, startup and user verification. The RTO target
+is 60 minutes for the agreed small dataset. Host provisioning, obtaining remote
+artifacts, and arbitrary data volumes are outside that measurement.
+[Recovery objectives and backup policy](docs/DOCKER_DEPLOYMENT.md#цели-восстановления-и-политика-резервного-копирования)
 
 ### Authentication and transfers
 
