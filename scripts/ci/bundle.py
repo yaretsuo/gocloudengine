@@ -2,13 +2,16 @@
 """Package a local linux/amd64 image and the installation kit."""
 import argparse
 import gzip
+import io
 import json
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
 import tarfile
 
+from compose_release import COMPOSE, REPOSITORY, references, render, verify
 from docker_guard import inspect_docker
 from release import checksums
 from tools import ROOT
@@ -24,11 +27,16 @@ KIT_FILES = (
     "deploy/haproxy.lightweight.cfg",
     "deploy/production.env.example",
     "deploy/lightweight.env.example",
-    "deploy/oci/compose.yaml",
-    "deploy/postgres",
+    COMPOSE,
+    "deploy/postgres/lightweight.conf",
+    "deploy/postgres/roles.sh",
+    "deploy/postgres/roles.sql",
+    "scripts/ci/compose_release.py",
+    "docs/RC1_ACCEPTANCE.md",
     "scripts/backup.py",
     "scripts/prod-secrets.py",
     "docs/INSTALL.md",
+    "docs/RELEASE_VERIFICATION.md",
     "docs/LIGHTWEIGHT.md",
     "docs/DOCKER_DEPLOYMENT.md",
     "docs/UPGRADE.md",
@@ -59,9 +67,64 @@ def archive_metadata(path):
     }
 
 
-def build(version, output):
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version):
-        raise ValueError("use a fixed Docker tag such as v1.0.0-rc.1")
+def documentation(name, text, repository, revision):
+    # Keep operational links local. Historical source, benchmark and screenshot
+    # references outside the kit must point at the matching checkout.
+    def link(match):
+        label, target = match.groups()
+        path, _, fragment = target.partition("#")
+        if not path or ":" in path:
+            return match.group()
+        relative = posixpath.normpath(posixpath.join(posixpath.dirname(name), path))
+        if relative in KIT_FILES:
+            return match.group()
+        if relative.startswith(("/", "../")) or not (ROOT / relative).exists():
+            raise ValueError(f"broken kit link in {name}: {target}")
+        kind = "tree" if (ROOT / relative).is_dir() else "blob"
+        url = f"https://github.com/{repository}/{kind}/{revision}/{relative}"
+        if fragment:
+            url += "#" + fragment
+        return f"[{label} (GitHub)]({url})"
+
+    return re.sub(r"!?\[([^\]\n]*)\]\(([^)\s]+)\)", link, text)
+
+
+def installation(version, repository, revision, output):
+    compose = render((ROOT / COMPOSE).read_text(), version, repository).encode()
+    standalone = output / "compose.yaml"
+    standalone.write_bytes(compose)
+    model = subprocess.check_output(["docker", "compose", "--env-file", "/dev/null", "-f",
+                                     str(standalone), "--profile", "ops", "config", "--format", "json"])
+    verify(json.loads(model), version, repository)
+
+    epoch = int(git("show", "-s", "--format=%ct", revision))
+    path = output / f"gocloudengine-{version}-linux-amd64-install.tar.gz"
+    with path.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            for name in KIT_FILES:
+                source = ROOT / name
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError("expected regular kit file: " + name)
+                data = source.read_bytes()
+                if name == COMPOSE:
+                    data = compose
+                elif name.endswith(".env.example"):
+                    data = data.replace(b"APP_IMAGE=\n", f"APP_IMAGE=gocloudengine:{version}\n".encode())
+                    data = data.replace(b"VERSION=\n", f"VERSION={version}\n".encode())
+                elif name.endswith(".md"):
+                    data = documentation(name, data.decode(), repository, revision).encode()
+                entry = tarfile.TarInfo("gocloudengine/" + name)
+                entry.mode = 0o755 if source.stat().st_mode & 0o111 else 0o644
+                entry.size, entry.mtime = len(data), epoch
+                archive.addfile(entry, io.BytesIO(data))
+    with tarfile.open(path) as archive:
+        if archive.extractfile("gocloudengine/" + COMPOSE).read() != standalone.read_bytes():
+            raise ValueError("install archive and standalone Compose differ")
+    return path
+
+
+def build(version, output, repository):
+    references(version, repository)
     inspect_docker()
     if git("status", "--porcelain"):
         raise ValueError("package the image from a clean checkout")
@@ -87,9 +150,7 @@ def build(version, output):
                 shutil.copyfileobj(archive.stdout, compressed)
                 if archive.wait():
                     raise RuntimeError("Docker image export failed")
-    subprocess.run(["git", "archive", "--format=tar.gz", "--prefix=gocloudengine/",
-                    "--output=" + str(output / (name + "-install.tar.gz")), revision, *KIT_FILES],
-                   cwd=ROOT, check=True)
+    installation(version, repository, revision, output)
     (output / "image.json").write_text(json.dumps({
         "version": version,
         "revision": revision,
@@ -108,5 +169,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repository", default=REPOSITORY)
     args = parser.parse_args()
-    build(args.version, args.output.resolve())
+    build(args.version, args.output.resolve(), args.repository)

@@ -34,31 +34,46 @@ Upload и Copy делят лимит активной работы в проце
 
 ## Установка
 
-До публикации RC5 используйте `dist/deployment/compose.yaml` и загрузите оба образа
-из того же комплекта кандидата. Для опубликованной версии возьмите её комплект
-и версионные ссылки. [Шаблон в исходниках](../deploy/oci/compose.yaml) содержит
-теги RC2, которые workflow заменяет при сборке кандидата. После загрузки
-обоих архивов назначьте локальному образу App тег из готового Compose-файла
-командой `docker tag gocloudengine:v1.0.0-rc.5 ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.5`.
-Архив БД уже содержит тег GHCR.
+### Локальный комплект без обращения к реестру
 
-Поместите нужный Compose-файл в отдельный каталог. Чтобы сохранить параметры при
-замене файла на следующую версию, внесите изменения в соседний `.env` или задайте
-переменные в окружении. Для локального файла команда `gce` из примеров означает
-`docker compose`.
+Для Stable выполните [проверку подписанного комплекта и build provenance](RELEASE_VERIFICATION.md) до распаковки. Возьмите из одной сборки весь набор файлов из `SHA256SUMS`, включая архивы
+App, БД и установки, `image.json` и отдельный `compose.yaml`. Проверьте
+происхождение списка контрольных сумм. В пустом каталоге с этими файлами
+выполните команды ниже. Укажите точную версию из комплекта в `gce_version`.
+Команды предполагают штатное имя репозитория `yaretsuo/gocloudengine`.
 
 ```sh
-gce() { docker compose "$@"; }
-gce up -d --wait
-gce run --rm --no-deps -T setup-token
+set -eu
+: "${gce_version:?set gce_version to the exact release tag}"
+sha256sum -c SHA256SUMS
+tar -xzf "gocloudengine-$gce_version-linux-amd64-install.tar.gz"
+cmp compose.yaml gocloudengine/deploy/oci/compose.yaml
+docker image load -i "gocloudengine-$gce_version-linux-amd64-image.tar.gz"
+docker image load -i "gocloudengine-db-$gce_version-linux-amd64.tar"
+docker tag "gocloudengine:$gce_version" "ghcr.io/yaretsuo/gocloudengine:$gce_version"
+docker image inspect --format '{{.Id}}' "ghcr.io/yaretsuo/gocloudengine-db:$gce_version"
+cd gocloudengine/deploy/oci
+gce() { docker compose -f compose.yaml "$@"; }
+gce up --pull never --no-build -d --wait
+gce run --pull never --rm --no-deps -T setup-token
 ```
 
-Для установки из OCI после публикации артефакта заведите ту же команду с
-ссылкой на выбранную версию. Если Compose покажет значения для подстановки,
-проверьте их перед подтверждением.
+[Compose в архиве](../deploy/oci/compose.yaml) побайтово совпадает с отдельным
+файлом. В исходном Git-дереве по этому пути лежит шаблон. Сборка заменяет
+только ссылки на два образа. Параметры оператора остаются символическими.
+Для последующих запусков сохраняйте имя проекта и настройки окружения рядом
+с выбранным файлом или задавайте их в окружении. Для offline-режима добавляйте
+`--pull never` к `run` и `--pull never --no-build` к `up`. Другие профили
+с HAProxy требуют собственных образов PostgreSQL и прокси.
+
+### Установка из опубликованного OCI Stack
+
+Для Stable сначала выполните [проверку опубликованных образов, Stack и подписанного OCI mapping](RELEASE_VERIFICATION.md). Укажите точную версию в `gce_version`, проверенный Stack manifest digest в `gce_stack_digest`. Проверьте значения подстановок. Для работы без сети используйте локальный комплект.
 
 ```sh
-gce() { docker compose -f oci://ghcr.io/yaretsuo/gocloudengine-stack:v1.0.0-rc.5 "$@"; }
+: "${gce_version:?set gce_version to the exact release tag}"
+: "${gce_stack_digest:?set verified Stack manifest digest}"
+gce() { docker compose -f "oci://ghcr.io/yaretsuo/gocloudengine-stack@$gce_stack_digest" "$@"; }
 gce up -d --wait
 gce run --rm --no-deps -T setup-token
 ```
@@ -335,27 +350,21 @@ gce up -d --wait
 
 ## Подготовка артефакта к публикации
 
-Сборочная цель Dockerfile по умолчанию создаёт приложение, цель
-`deployment-db` создаёт образ PostgreSQL с SQL и командами обслуживания.
-Workflow Release candidate собирает оба образа и выдаёт проверенный
-`dist/deployment/compose.yaml` рядом с архивами и контрольными суммами.
-Используйте архивы и файл Compose из одной успешной сборки нужного SHA.
-После отдельного разрешения на публикацию войдите в GHCR и выполните команды
-из каталога `dist/deployment`. Упаковка OCI 1.1 проверена на Compose 5.8.1.
+Stable workflow собирает оба runtime images, проверяет security gates и
+установочный комплект, формирует success-only release payload и подписывает
+итоговый SHA256SUMS и build provenance. Отдельная диагностическая выгрузка
+сохраняет результаты даже при сбое.
 
-```sh
-gce_version=v1.0.0-rc.5
-sha256sum -c SHA256SUMS
-docker load -i "gocloudengine-$gce_version-linux-amd64-image.tar.gz"
-docker load -i "gocloudengine-db-$gce_version-linux-amd64.tar"
-docker tag "gocloudengine:$gce_version" "ghcr.io/yaretsuo/gocloudengine:$gce_version"
-docker push "ghcr.io/yaretsuo/gocloudengine:$gce_version"
-docker push "ghcr.io/yaretsuo/gocloudengine-db:$gce_version"
-docker compose --env-file /dev/null -f compose.yaml --profile ops publish \
-  --oci-version 1.1 --resolve-image-digests \
-  "ghcr.io/yaretsuo/gocloudengine-stack:$gce_version"
-```
+Публикация выполняется владельцем через [процедуру проверки, staging и
+promotion](RELEASE_VERIFICATION.md). Сначала проверяется исходный подписанный
+комплект. Затем в private GHCR создаются временные staging tags, Stack
+формируется через штатный Compose из того же файла с проверенными digest pins.
+Ручной read-only workflow удостоверяет App, DB и Stack manifests отдельной
+подписью. Только после проверки полной цепочки владелец назначает окончательные
+version tags и публикует GitHub Release. Повторно проверьте точные digest
+после публикации и проведите согласованный Published Smoke.
 
-Параметр `--with-env` для этого артефакта не требуется. После публикации
-проверьте загрузку выбранного тега и digest с чистого хоста.
+Прежние RC5 артефакты и контрольные суммы сохраняют ранее принятый контракт.
+Открывать repository или GHCR packages для процедуры signing не требуется.
+
 [Документация Compose OCI](https://docs.docker.com/compose/how-tos/oci-artifact/)

@@ -246,17 +246,37 @@ class DockerSetup(unittest.TestCase):
                 self.assertFalse((root/"env").exists())
 
     def test_all_docker_jobs_use_shared_setup_and_conditional_artifact_upload(self):
+        successful_uploads = {
+            "release-payload": "github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-')",
+            "release-signed": None,
+            "release-final": None,
+            "oidc-smoke": None,
+        }
+        seen_successful = set()
         for file, names in (("ci.yml", ("postgres","browser","container")),
-                            ("security.yml", ("audit",)), ("release.yml", ("candidate",))):
+                            ("security.yml", ("audit",)), ("release.yml", ("candidate",)),
+                            ("release-finalize.yml", ("finalize",)), ("release-signing-smoke.yml", ())):
             text = (setup.ROOT/".github/workflows"/file).read_text()
             jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text.split("jobs:\n",1)[1], re.M|re.S))
             for name in names:
                 self.assertIn("uses: ./.github/actions/setup-docker", jobs[name])
                 self.assertNotIn("run: python3 scripts/ci/docker_guard.py", jobs[name])
-            for upload in text.split("uses: actions/upload-artifact@")[1:]:
-                self.assertIn("always() && hashFiles(", upload)
+            for upload in re.split(r"^      - ", text, flags=re.M)[1:]:
+                if "uses: actions/upload-artifact@" not in upload:
+                    continue
                 self.assertIn("if-no-files-found: error", upload)
+                name = re.search(r"^          name: (.+)$", upload, re.M).group(1)
+                condition = re.search(r"^        if: (.+)$", upload, re.M)
+                prefix = name.split("-${{", 1)[0]
+                if prefix in successful_uploads:
+                    self.assertNotIn(prefix, seen_successful)
+                    seen_successful.add(prefix)
+                    self.assertEqual(condition.group(1) if condition else None, successful_uploads[prefix])
+                else:
+                    self.assertIsNotNone(condition)
+                    self.assertIn("always() && hashFiles(", condition.group(1))
             self.assertNotIn("continue-on-error", text)
+        self.assertEqual(seen_successful, set(successful_uploads))
         action = (setup.ROOT/".github/actions/setup-docker/action.yml").read_text()
         self.assertLess(action.index("setup_docker.py"), action.index("docker_guard.py"))
         self.assertIn("set -euo pipefail", action)

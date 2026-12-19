@@ -20,14 +20,19 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     parser.add_argument("--output", type=Path, default=ROOT/"artifacts/image")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--deployment-db", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     image = json.loads(run(["docker", "image", "inspect", args.image]))[0]
     config = image["Config"]
-    if config["User"] != "65532:65532" or config["Entrypoint"] != ["/app"]:
+    expected_user = "70:70" if args.deployment_db else "65532:65532"
+    if config["User"] != expected_user or (not args.deployment_db and config["Entrypoint"] != ["/app"]):
         raise RuntimeError("unexpected nonroot runtime contract")
-    version = run(["docker", "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                   "--pids-limit=64", "--memory=256m", "--cpus=1", args.image, "version"])
+    limits = ["docker", "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL",
+              "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=256m", "--cpus=1"]
+    version = run(limits + ["--entrypoint", "/app", args.image, "version"])
+    if args.deployment_db and not run(limits + ["--entrypoint", "postgres", args.image, "--version"]).endswith("16.16"):
+        raise RuntimeError("deployment DB version mismatch")
     if version != args.version:
         raise RuntimeError("container version stamp mismatch")
     if args.binary:
@@ -40,7 +45,13 @@ if __name__ == "__main__":
                     raise RuntimeError("release/container binary bytes differ")
         finally:
             run(["docker", "rm", "-v", container])
-    run([str(install("syft")), "scan", "docker:"+args.image, "-o", "cyclonedx-json="+str(args.output/"image.cdx.json")])
-    (args.output/"runtime.json").write_text(json.dumps({"image_id":image["Id"],"version":version,"uid":config["User"],
-        "labels":config.get("Labels",{}),"binary_equal":bool(args.binary)},indent=2)+"\n")
+    prefix = "deployment-db" if args.deployment_db else "image"
+    run([str(install("syft")), "scan", "docker:"+args.image, "-o", "cyclonedx-json="+str(args.output/(prefix+".cdx.json"))])
+    if json.loads(run(["docker", "image", "inspect", args.image]))[0]["Id"] != image["Id"]:
+        raise RuntimeError("image changed while producing SBOM")
+    metadata = "deployment-db-runtime.json" if args.deployment_db else "runtime.json"
+    (args.output/metadata).write_text(json.dumps({"image_id":image["Id"],"version":version,"uid":config["User"],
+        "labels":config.get("Labels",{}),"binary_equal":bool(args.binary),
+        "diff_ids":image["RootFS"]["Layers"],
+        "sbom_sha256":hashlib.sha256((args.output/(prefix+".cdx.json")).read_bytes()).hexdigest()},indent=2)+"\n")
     print("PASS: nonroot/read-only/cap-drop runtime, version and image SBOM")

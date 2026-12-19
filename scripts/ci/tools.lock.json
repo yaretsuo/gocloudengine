@@ -46,5 +46,21 @@
     "sum": "h1:12VaqnI9kJfqwRoPptxoqsUhQtdfrSbdksT7X/KY/sc=",
     "binary": "govulncheck",
     "provenance": "https://go.googlesource.com/vuln/+/refs/tags/v1.9.0"
+  },
+  "cosign": {
+    "version": "v3.1.7",
+    "url": "https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64",
+    "sha256": "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
+    "binary": "cosign",
+    "archive": false,
+    "provenance": "https://github.com/sigstore/cosign/releases/tag/v3.1.7"
+  },
+  "oras": {
+    "version": "v1.5.0",
+    "url": "https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz",
+    "sha256": "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6",
+    "binary": "oras",
+    "archive": true,
+    "provenance": "https://github.com/oras-project/oras/releases/tag/v1.5.0"
   }
 }

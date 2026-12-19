@@ -9,7 +9,7 @@ on:
         description: Optional version to stamp on the build-only candidate
         type: string
 
-# Build-only candidate pipeline. No registry login, publication, or write token.
+# Build and sign successful Stable tag payloads. Registry publication is owner-controlled.
 permissions:
   contents: read
 
@@ -37,6 +37,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      payload-id: ${{ steps.payload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,6 +83,8 @@ jobs:
           docker build --platform linux/amd64 --target deployment-db \
             --build-arg VERSION="$VERSION" --build-arg REVISION="$REVISION" \
             -t "$GHCR_DB_IMAGE" . > dist/deployment-db-build.log 2>&1
+      - name: Verify deployment DB binary and inventory
+        run: python3 scripts/ci/image.py --deployment-db --image "$GHCR_DB_IMAGE" --version "$VERSION" --binary dist/app-linux-amd64 --output dist
       - name: Production TLS/readiness/grants and isolated paired restore drill
         run: python3 test/acceptance/b2_smoke.py --version "$VERSION" > dist/production-restore.log 2>&1
       - name: Lightweight TLS, Unix ingress and resumable upload
@@ -104,21 +108,89 @@ jobs:
           python3 -c 'import json; inventory = json.load(open("dist/security/deployment-db-vulnerabilities.json")); assert {"alpine", "gobinary"} <= {r["Type"] for r in inventory["Results"] if r.get("Packages")}'
       - name: Export candidate image, installation kit and final checksums
         run: |
-          python3 scripts/ci/bundle.py --version "$VERSION" --output dist/deployment
-          sed -e "s|ghcr.io/yaretsuo/gocloudengine-db:v1.0.0-rc.2|$GHCR_DB_IMAGE|" \
-              -e "s|ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.2|$GHCR_IMAGE|" \
-              deploy/oci/compose.yaml > dist/deployment/compose.yaml
+          python3 scripts/ci/bundle.py --version "$VERSION" --repository "${GITHUB_REPOSITORY,,}" --output dist/deployment
           docker compose --env-file /dev/null -f dist/deployment/compose.yaml --profile ops config --quiet
-          python3 test/acceptance/compose_deployment.py dist/deployment/compose.yaml > dist/docker-deployment.log 2>&1
+          kit="$(mktemp -d)"
+          tar -xzf "dist/deployment/gocloudengine-$VERSION-linux-amd64-install.tar.gz" -C "$kit"
+          cmp dist/deployment/compose.yaml "$kit/gocloudengine/deploy/oci/compose.yaml"
+          python3 test/acceptance/compose_deployment.py "$kit/gocloudengine/deploy/oci/compose.yaml" > dist/docker-deployment.log 2>&1
           docker image save --platform linux/amd64 -o "dist/deployment/gocloudengine-db-$VERSION-linux-amd64.tar" "$GHCR_DB_IMAGE"
           PYTHONPATH=scripts/ci python3 -c 'from pathlib import Path; from release import checksums; checksums(Path("dist/deployment")); checksums(Path("dist"))'
           (cd dist && sha256sum -c SHA256SUMS)
+      - name: Prepare trusted release payload
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        run: |
+          python3 scripts/ci/release_trust.py prepare --dist dist \
+            --directory "$RUNNER_TEMP/release-payload" --version "$VERSION" --revision "$REVISION" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload successful payload
+        id: payload
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-payload-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-payload/
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('dist/**', 'artifacts/docker/**') != '' }}
         with:
-          name: release-candidate-${{ github.sha }}
+          name: release-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             dist/
             artifacts/docker/
           if-no-files-found: error
           retention-days: 30
+
+
+  sign:
+    needs: [verify, candidate]
+    if: github.repository == 'yaretsuo/gocloudengine' && github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && github.actor == 'yaretsuo' && github.triggering_actor == 'yaretsuo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      signed-id: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign verified producer payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAYLOAD_ID: ${{ needs.candidate.outputs.payload-id }}
+        run: |
+          python3 scripts/ci/release_trust.py sign-build \
+            --directory "$RUNNER_TEMP/signed-release" --version "$GITHUB_REF_NAME" --revision "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --artifact-id "$PAYLOAD_ID"
+      - name: Upload signed release payload
+        id: signed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-release/
+          if-no-files-found: error
+          retention-days: 30
+
+  verify-signatures:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Independently download and verify signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_ID: ${{ needs.sign.outputs.signed-id }}
+        run: |
+          python3 scripts/ci/release_trust.py verify-signed-run \
+            --directory "$RUNNER_TEMP/verified-release" --version "$GITHUB_REF_NAME" --revision "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --artifact-id "$SIGNED_ID"

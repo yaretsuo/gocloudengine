@@ -1,6 +1,6 @@
 name: gocloudengine
 
-x-postgres-image: &postgres-image ghcr.io/yaretsuo/gocloudengine-db:v1.0.0-rc.2
+x-postgres-image: &postgres-image ${GCE_DB_IMAGE:?set GCE_DB_IMAGE}
 
 x-sandbox: &sandbox
   platform: linux/amd64
@@ -14,7 +14,7 @@ x-sandbox: &sandbox
 
 x-app: &app
   <<: *sandbox
-  image: ghcr.io/yaretsuo/gocloudengine:v1.0.0-rc.2
+  image: ${GCE_APP_IMAGE:?set GCE_APP_IMAGE}
   user: "65532:65532"
   cpus: "1.0"
   mem_limit: 352m

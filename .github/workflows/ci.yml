@@ -41,7 +41,10 @@ jobs:
           cache: true
       - run: mkdir -p artifacts
       - run: python3 scripts/ci/check.py
-      - run: python3 -m unittest discover -s scripts/ci -p '*_test.py' -v
+      - name: Mandatory Python regressions including release trust
+        run: |
+          test -f scripts/ci/release_trust_test.py
+          python3 -m unittest discover -s scripts/ci -p '*_test.py' -v
       - run: python3 scripts/ci/test.py unit
       - run: python3 scripts/ci/test.py race
       - run: go vet -mod=readonly -tags=integration ./...

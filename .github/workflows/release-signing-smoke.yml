@@ -1,0 +1,121 @@
+name: Release signing OIDC smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke-sign:
+    if: github.repository == 'yaretsuo/gocloudengine' && github.ref == 'refs/heads/main' && github.actor == 'yaretsuo' && github.triggering_actor == 'yaretsuo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      artifact-id: ${{ steps.payload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign only a synthetic test payload
+        run: |
+          cosign="$(python3 scripts/ci/tools.py cosign)"
+          mkdir "$RUNNER_TEMP/oidc-smoke"
+          cd "$RUNNER_TEMP/oidc-smoke"
+          printf '%s\n' 'GoCloudEngine OIDC smoke fixture v1' > payload.txt
+          python3 -c 'import json,os; print(json.dumps({"test":True,"revision":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"]}))' > predicate.json
+          "$cosign" sign-blob --yes --oidc-provider github-actions --bundle payload.sigstore.json payload.txt
+          "$cosign" attest-blob --yes --oidc-provider github-actions --type https://github.com/yaretsuo/gocloudengine/oidc-smoke/v1 \
+            --predicate predicate.json --bundle payload.provenance.sigstore.json payload.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: payload
+        with:
+          name: oidc-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oidc-smoke/
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke-verify:
+    needs: smoke-sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download synthetic test payload from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.smoke-sign.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          gh api "$endpoint" > "$RUNNER_TEMP/smoke-artifact.json"
+          gh api "$endpoint/zip" > "$RUNNER_TEMP/smoke-artifact.zip"
+          PYTHONPATH="$GITHUB_WORKSPACE/scripts/ci" python3 - <<'PY'
+          import json,os,zipfile
+          from pathlib import Path
+          from release_oci import file_hash
+          temp=Path(os.environ["RUNNER_TEMP"])
+          artifact=json.loads((temp/"smoke-artifact.json").read_text())
+          assert artifact["id"]==int(os.environ["ARTIFACT_ID"])
+          assert artifact["name"]==f'oidc-smoke-{os.environ["GITHUB_RUN_ID"]}-{os.environ["GITHUB_RUN_ATTEMPT"]}'
+          assert artifact["workflow_run"]["id"]==int(os.environ["GITHUB_RUN_ID"])
+          assert artifact["workflow_run"]["head_sha"]==os.environ["GITHUB_SHA"]
+          assert artifact["expired"] is False
+          archive=temp/"smoke-artifact.zip"
+          assert artifact["digest"]=="sha256:"+file_hash(archive)
+          names={"payload.txt","predicate.json","payload.sigstore.json","payload.provenance.sigstore.json"}
+          output=temp/"oidc-smoke"
+          output.mkdir()
+          with zipfile.ZipFile(archive) as package:
+              assert set(package.namelist())==names and len(package.namelist())==len(names)
+              for name in names:
+                  (output/name).write_bytes(package.read(name))
+          PY
+      - name: Verify the test identity and reject wrong identities and changed bytes
+        run: |
+          cosign="$(python3 scripts/ci/tools.py cosign)"
+          cd "$RUNNER_TEMP/oidc-smoke"
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release-signing-smoke.yml@$GITHUB_REF"
+          issuer="https://token.actions.githubusercontent.com"
+          policy=(--certificate-identity "$identity" --certificate-oidc-issuer "$issuer" --rekor-threshold=1)
+          printf '%s\n' 'GoCloudEngine OIDC smoke fixture v1' | cmp - payload.txt
+          "$cosign" verify-blob "${policy[@]}" --bundle payload.sigstore.json payload.txt
+          "$cosign" verify-blob-attestation "${policy[@]}" --check-claims=true \
+            --type https://github.com/yaretsuo/gocloudengine/oidc-smoke/v1 \
+            --bundle payload.provenance.sigstore.json payload.txt
+          PYTHONPATH="$GITHUB_WORKSPACE/scripts/ci" python3 - <<'PY'
+          import base64,json,os
+          from pathlib import Path
+          from release_trust import verify_certificate_claims
+          for name in ("payload.sigstore.json","payload.provenance.sigstore.json"):
+              verify_certificate_claims(Path(name), ".github/workflows/release-signing-smoke.yml",
+                  os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"], "workflow_dispatch",
+                  int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          bundle=json.loads(Path("payload.provenance.sigstore.json").read_text())
+          statement=json.loads(base64.b64decode(bundle["dsseEnvelope"]["payload"],validate=True))
+          assert statement["predicateType"]=="https://github.com/yaretsuo/gocloudengine/oidc-smoke/v1"
+          assert statement["predicate"]==json.loads(Path("predicate.json").read_text())=={"test":True,
+              "revision":os.environ["GITHUB_SHA"],"run":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"]}
+          PY
+          if "$cosign" verify-blob --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/v1.0.0" \
+            --certificate-oidc-issuer "$issuer" --bundle payload.sigstore.json payload.txt; then exit 1; fi
+          if "$cosign" verify-blob --certificate-identity "$identity" --certificate-oidc-issuer https://invalid.example \
+            --bundle payload.sigstore.json payload.txt; then exit 1; fi
+          printf 'changed\n' >> payload.txt
+          if "$cosign" verify-blob "${policy[@]}" --bundle payload.sigstore.json payload.txt; then exit 1; fi
+          if "$cosign" verify-blob-attestation "${policy[@]}" --check-claims=true \
+            --type https://github.com/yaretsuo/gocloudengine/oidc-smoke/v1 \
+            --bundle payload.provenance.sigstore.json payload.txt; then exit 1; fi
+          echo "PASS: actual OIDC smoke and negative signature checks"
