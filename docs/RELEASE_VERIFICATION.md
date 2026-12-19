@@ -16,9 +16,12 @@ entitlement is required by this workflow.
 ## Build provenance v1
 
 The release payload is the successful output of the candidate job from the
-exact tag build. Before the owner creates the Stable tag, run the existing
-Dependency vulnerability audit workflow manually on the approved source SHA
-and wait for both gates to succeed. The signing job requires that standalone
+exact tag build. Before the owner creates the v1.0.0 tag, require successful
+main CI and run the Dependency vulnerability audit workflow manually on the
+approved source SHA. Wait for both security gates to succeed. Run the build-only
+`release.yml` dispatch on the same SHA with `version=v1.0.0` and review its
+reproducibility, packaging, security and deployment evidence. That dispatch
+produces diagnostics without Stable signatures. The signing job requires that standalone
 audit as well as the candidate's own runtime/test/deployment-db gates. The separate signing job checks the producer job and required
 gates via the GitHub API and verifies the downloaded artifact ID and transport
 digest. It uses short-lived GitHub Actions OIDC credentials to sign
@@ -176,7 +179,10 @@ and finalizer runs, all files, signatures, provenance and staging digests
 before performing any promotion. It refuses existing final version tags.
 ORAS assigns the version tags to the already verified manifest digests.
 Each tag is verified again after promotion. The command creates a draft
-GitHub Release, verifies downloaded draft files and then publishes it.
+GitHub Release using the exact version section of `docs/RELEASE_NOTES.md`
+from the approved source. Missing, empty or duplicate version notes block
+promotion. The full release notes are included in the signed installation kit.
+The command verifies downloaded draft files and then publishes the release.
 There is no atomic transaction spanning the three GHCR tags and GitHub
 Release. If an operation fails, stop and inspect the existing partial staging,
 promotion or draft state. There is no automatic re-tagging or retry.
@@ -197,8 +203,11 @@ trust check is independent of the functional deployment acceptance.
 
 ## OIDC smoke
 
-The separate **Release signing OIDC smoke** workflow is intended for an
-owner-approved test after these changes are committed and present on main.
+The separate **Release signing OIDC smoke** workflow runs an owner-approved
+test on main. Hosted run `50508746641` succeeded during ST.3 acceptance after
+PR #11 was integrated. This verifies the synthetic GitHub OIDC signing flow.
+The actual Stable release still requires successful build and registry
+verification for its approved commit, version, run and attempt.
 The repository stays private. The workflow signs only a small synthetic
 text payload and synthetic attestation in the distinct
 `release-signing-smoke.yml@refs/heads/main` identity. A second job independently

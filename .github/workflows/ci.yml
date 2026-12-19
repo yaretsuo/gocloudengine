@@ -213,6 +213,12 @@ jobs:
           for browser in chromium firefox; do
             GCE_RC37_BROWSER="$browser" python test/acceptance/rc37_browser.py > "artifacts/browser/rc37-$browser.log" 2>&1
           done
+      - name: Workspace E2E on Chromium and Firefox with PostgreSQL 16
+        run: |
+          set -euo pipefail
+          for browser in chromium firefox; do
+            GCE_WORKSPACE_BROWSER="$browser" python test/acceptance/workspace_e2e.py > "artifacts/browser/workspace-$browser.log" 2>&1
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('artifacts/**') != '' }}
         with:

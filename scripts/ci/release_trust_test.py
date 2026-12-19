@@ -429,6 +429,8 @@ class ReleaseFixtures(unittest.TestCase):
             if args[0] != "gh":
                 return self.ca.verify(args, **kwargs)
             calls.append(args[2])
+            if args[2] == "create":
+                self.assertEqual(args[args.index("--notes") + 1], trust.release_notes(REL))
             if args[2] == "download":
                 dest = Path(args[args.index("--dir") + 1])
                 for path in self.directory.iterdir():
@@ -470,6 +472,22 @@ class ReleaseFixtures(unittest.TestCase):
             self.rejects(lambda: trust.publish_release(self.directory, REL, REL.version + "@" + REL.revision))
             self.rejects(lambda: trust.stage_release(self.directory, REL, REL.version + "@" + REL.revision))
             registry.assert_not_called()
+
+
+class ReleaseNotesMetadata(unittest.TestCase):
+    def test_exact_release_section_and_missing_or_ambiguous_notes(self):
+        with tempfile.TemporaryDirectory(prefix="gce-release-notes-") as temp, patch.object(trust, "ROOT", Path(temp)):
+            path = Path(temp) / "docs/RELEASE_NOTES.md"
+            path.parent.mkdir()
+            path.write_text("# Notes\n\n## v1.0.0\n\nStable notes.\n\n### Recovery\nDetails.\n\n## v1.0.0-rc.5\nHistorical notes.\n")
+            self.assertEqual(trust.release_notes(REL), "Stable notes.\n\n### Recovery\nDetails.")
+            for content in ("## v1.0.0-rc.5\nHistorical notes.\n", "## v1.0.0\n\n",
+                            "## v1.0.0\nFirst.\n## v1.0.0\nSecond.\n"):
+                with self.subTest(content=content), patch.object(trust, "expected_source"), patch.object(trust, "Registry") as registry:
+                    path.write_text(content)
+                    with self.assertRaisesRegex(ValueError, "missing or ambiguous release notes"):
+                        trust.publish_release(Path(temp), REL, REL.version + "@" + REL.revision)
+                    registry.assert_not_called()
 
 
 class WorkflowPathCompatibility(unittest.TestCase):
