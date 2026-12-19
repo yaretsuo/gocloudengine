@@ -73,7 +73,7 @@ require (
 // Patch graph-only upstream requirements without unused imports: tidy removes
 // standalone require pins for these modules. Use official, same-path releases.
 // Remove overrides when upstream selects patched versions; see B7.3/B7.6.
-replace golang.org/x/net v0.60.0 => golang.org/x/net v0.62.0
+replace golang.org/x/net v0.60.0 => golang.org/x/net v0.64.0
 
 // Carrier removal changes the selected grpc version; pin resolved source for
 // every selector, preventing fallback to the old containerd graph requirement.
