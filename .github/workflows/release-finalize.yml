@@ -1,0 +1,98 @@
+name: Release OCI verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Approved full commit SHA (select the matching Stable tag)
+        required: true
+        type: string
+      producer-run:
+        description: Successful tag build run ID
+        required: true
+        type: string
+      producer-attempt:
+        description: Successful tag build attempt
+        required: true
+        type: string
+      signed-artifact:
+        description: Exact signed build artifact ID
+        required: true
+        type: string
+      app-digest:
+        description: Verified staged App manifest digest
+        required: true
+        type: string
+      db-digest:
+        description: Verified staged DB manifest digest
+        required: true
+        type: string
+      stack-digest:
+        description: Verified staged Stack manifest digest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-finalize-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  finalize:
+    if: github.repository == 'yaretsuo/gocloudengine' && github.ref_type == 'tag' && github.actor == 'yaretsuo' && github.triggering_actor == 'yaretsuo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Docker Engine and CLI
+        uses: ./.github/actions/setup-docker
+        timeout-minutes: 8
+      - name: Read-only registry login
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          mkdir -m700 "$RUNNER_TEMP/registry-auth"
+          printf 'DOCKER_CONFIG=%s\n' "$RUNNER_TEMP/registry-auth" >> "$GITHUB_ENV"
+          printf '%s' "$GHCR_TOKEN" | docker --config "$RUNNER_TEMP/registry-auth" login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Verify staged manifests and sign OCI mapping
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.revision }}
+          PRODUCER_RUN: ${{ inputs.producer-run }}
+          PRODUCER_ATTEMPT: ${{ inputs.producer-attempt }}
+          SIGNED_ARTIFACT: ${{ inputs.signed-artifact }}
+          APP_DIGEST: ${{ inputs.app-digest }}
+          DB_DIGEST: ${{ inputs.db-digest }}
+          STACK_DIGEST: ${{ inputs.stack-digest }}
+        run: |
+          python3 scripts/ci/release_trust.py sign-registry \
+            --directory "$RUNNER_TEMP/final-release" --version "$GITHUB_REF_NAME" --revision "$APPROVED_SHA" \
+            --run-id "$PRODUCER_RUN" --run-attempt "$PRODUCER_ATTEMPT" --artifact-id "$SIGNED_ARTIFACT" \
+            --app-digest "$APP_DIGEST" --db-digest "$DB_DIGEST" --stack-digest "$STACK_DIGEST"
+      - name: Upload verified registry mapping and signed payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-final-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/final-release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Release registry read credentials
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/registry-auth" ]; then
+            docker --config "$RUNNER_TEMP/registry-auth" logout ghcr.io
+          fi

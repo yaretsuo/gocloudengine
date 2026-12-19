@@ -8,18 +8,20 @@ GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с c
 
 ## Установочный комплект
 
-Из одной сборки возьмите архив образа, архив установки, `image.json` и контрольные суммы. Подставьте версию из комплекта кандидата. Проверьте архивы до распаковки. Сравните ID загруженного образа с `archive_manifest_digest` в `image.json`. Классическое хранилище образов Docker показывает `config_digest`.
+Для Stable возьмите полный подписанный комплект из одной успешной сборки и выполните [проверку подписи, build provenance и SHA-256](RELEASE_VERIFICATION.md) до распаковки или запуска содержимого. Для offline deployment сначала проверьте комплект на доверенной машине, затем перенесите его и проверьте сохранённый удостоверенный SHA256SUMS. Сверяйте архивы и их config/layer digests по инструкции. Docker local image ID зависит от хранилища и не заменяет registry manifest digest.
+
+Исторический RC5 выпущен до введения signing contract Stable. Для него сохраните ранее проверенные контрольные суммы и identities.
 
 ```sh
 sha256sum -c SHA256SUMS
-gce_version=v1.0.0-rc.5
+: "${gce_version:?set gce_version to the exact release tag}"
 docker image load -i "gocloudengine-$gce_version-linux-amd64-image.tar.gz"
 docker image inspect --format '{{.Id}}' "gocloudengine:$gce_version"
 tar -xzf "gocloudengine-$gce_version-linux-amd64-install.tar.gz"
 cd gocloudengine
 ```
 
-В env-файле задайте `VERSION` по версии выбранной сборки и `APP_IMAGE` по тегу загруженного архива. Для опубликованной сборки можно указать в `APP_IMAGE` ссылку на манифест Linux amd64 с digest и загрузить его через `docker pull --platform linux/amd64`. Для RC5 до публикации используйте локальный комплект.
+В env-файле задайте `VERSION` по версии выбранной сборки и `APP_IMAGE` по тегу загруженного архива. Для опубликованной сборки можно указать в `APP_IMAGE` ссылку на манифест Linux amd64 с digest и загрузить его через `docker pull --platform linux/amd64`.
 
 ## Production с HAProxy в контейнере
 

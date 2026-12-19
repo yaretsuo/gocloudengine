@@ -19,16 +19,26 @@ def command(args, **kwargs):
     return subprocess.check_output(args, cwd=ROOT, text=True, timeout=300, **kwargs).strip()
 
 
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 def checksums(output):
     entries = []
     for path in sorted(output.rglob("*")):
         if path.is_file() and path != output/"SHA256SUMS":
-            entries.append(hashlib.sha256(path.read_bytes()).hexdigest()+"  "+str(path.relative_to(output)))
+            entries.append(digest(path)+"  "+str(path.relative_to(output)))
     (output/"SHA256SUMS").write_text("\n".join(entries)+"\n")
     for line in entries:
         want, name = line.split("  ",1)
-        if hashlib.sha256((output/name).read_bytes()).hexdigest() != want:
+        if digest(output/name) != want:
             raise RuntimeError("release checksum verification failed")
+
+
+def binary_flags(version):
+    return ["-mod=readonly", "-trimpath", "-buildvcs=false",
+            "-ldflags=-s -w -buildid= -X main.Version="+version]
 
 
 def build(args):
@@ -49,14 +59,14 @@ def build(args):
     epoch = int(command(["git", "show", "-s", "--format=%ct", revision]))
     environment = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="amd64", GOAMD64="v1", GOEXPERIMENT="", GOENV="off", GOWORK="off", GOFLAGS="-mod=readonly", GOTOOLCHAIN="local", SOURCE_DATE_EPOCH=str(epoch))
     binary = output/"app-linux-amd64"
-    command(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid= -X main.Version="+args.version,
+    command(["go", "build", *binary_flags(args.version),
              "-o", str(binary), "./cmd/app"], env=environment)
     if command([str(binary), "version"]) != args.version:
         raise RuntimeError("binary version stamp mismatch")
     # Build a second time, comparing bytes. Reproducibility is scoped to the
     # same source/platform/toolchain, not future vulnerability DB snapshots.
     second = output/".second"
-    command(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid= -X main.Version="+args.version,
+    command(["go", "build", *binary_flags(args.version),
              "-o", str(second), "./cmd/app"], env=environment)
     if binary.read_bytes() != second.read_bytes():
         raise RuntimeError("repeated binary builds differ")
@@ -68,11 +78,13 @@ def build(args):
                     entry = tarfile.TarInfo(name)
                     entry.size,entry.mode,entry.mtime = len(data),mode,epoch
                     archive.addfile(entry, io.BytesIO(data))
-    (output/"build-info.json").write_text(json.dumps({"version":args.version,"revision":revision,"dirty":dirty,
-        "go":actual,"source_date_epoch":epoch,"platform":"linux/amd64","repeated_build_equal":True,
-        "tools_lock_sha256":hashlib.sha256((ROOT/"scripts/ci/tools.lock.json").read_bytes()).hexdigest()},indent=2)+"\n")
     (output/"browser.cdx.json").write_text(json.dumps(check_assets(),indent=2)+"\n")
     command([str(install("syft")), "scan", "file:"+str(binary), "-o", "cyclonedx-json="+str(output/"go.cdx.json")])
+    (output/"build-info.json").write_text(json.dumps({"version":args.version,"revision":revision,"dirty":dirty,
+        "go":actual,"source_date_epoch":epoch,"platform":"linux/amd64","repeated_build_equal":True,
+        "build_flags":binary_flags(args.version),
+        "sbom_sha256":{name:digest(output/name) for name in ("go.cdx.json","browser.cdx.json")},
+        "tools_lock_sha256":digest(ROOT/"scripts/ci/tools.lock.json")},indent=2)+"\n")
     checksums(output)
     print("PASS: reproducible linux/amd64 binary, archive, build metadata, Go/browser SBOM and checksums")
 

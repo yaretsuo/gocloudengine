@@ -243,6 +243,7 @@ class ComposeContracts(unittest.TestCase):
         self.assertIn("not found", failed.exception.stderr)
 
     def test_audit_retention_reaches_runtime_in_all_profiles(self):
+        self.env.update(GCE_APP_IMAGE="gocloudengine:b2-test", GCE_DB_IMAGE="gocloudengine-db:b2-test")
         self.env.update(APP_IMAGE="gocloudengine:b2-test", TLS_PROXY_UID="2000",
                         INGRESS_DIR=str(self.root / "ingress"))
         self.env.pop("AUDIT_RETENTION", None)
