@@ -135,6 +135,44 @@ already verified manifest. The offline deployment itself uses the two local
 images and does not need these release tools. Store both bundles and the
 manifest alongside the archived verified files.
 
+## Online installation Compose
+
+For registry-based installation, run the complete verification on a trusted
+connected machine using the approved release record and source checkout
+described above. The existing verification still requires the complete signed
+payload, including the archives, and retrieves the published OCI graphs from
+the registry. It checks all signatures, provenance, SHA-256 checksums, image
+archive identity and the signed OCI mapping.
+
+The release pipeline appends the exact digest-pinned Compose bytes to the
+approved release notes. A verifier supporting `--compose-output` can export
+those same bytes directly after successful published-registry verification.
+Choose a new file outside the signed payload directory:
+
+```bash
+: "${online_compose:?set absolute path for a new compose.yaml outside delivery}"
+python3 "$trusted_source/scripts/ci/release_trust.py" verify-release \
+  --directory "$delivery" --version "$version" --revision "$approved_sha" \
+  --run-id "$approved_run" --run-attempt "$approved_attempt" --phase published \
+  --compose-output "$online_compose"
+```
+
+The reported `sha256:` digest identifies the verified Stack Compose layer.
+Transfer the exported Compose and the independently established digest to the
+installation host over a trusted channel, or compare the Compose copied from
+the release notes against that digest before running it. Keep the final LF
+when copying the YAML. The export can be used if the copied bytes differ.
+The installation host can then pull the two digest-pinned images directly
+through Docker Compose. The source checkout, TAR archives and verification
+tools stay on the trusted verifier. If there is no separate trusted verifier,
+perform the complete verification locally before installation.
+
+The signed standalone `compose.yaml` in the build payload remains identical
+to the file in the installation kit and uses versioned image tags for offline
+image loading. The online Compose is the deterministic, digest-pinned form
+of those bytes, authenticated by the signed OCI mapping. See the
+[installation guide](DOCKER_DEPLOYMENT.md#online-installation).
+
 ## Staging and registry proof
 
 Only the owner performs registry writes. The payload must come from the
@@ -211,8 +249,9 @@ before performing any promotion. It refuses existing final version tags.
 ORAS assigns the version tags to the already verified manifest digests.
 Each tag is verified again after promotion. The command creates a draft
 GitHub Release using the exact version section of `docs/RELEASE_NOTES.md`
-from the approved source. Missing, empty or duplicate version notes block
-promotion. The full release notes are included in the signed installation kit.
+from the approved source, followed by the generated online Compose and its
+verified Stack layer digest. Missing, empty or duplicate version notes block
+promotion. The full source release notes are included in the signed installation kit.
 The command verifies downloaded draft files and then publishes the release.
 There is no atomic transaction spanning the three GHCR tags and GitHub
 Release. If an operation fails, stop and inspect the existing partial staging,

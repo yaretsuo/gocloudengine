@@ -645,6 +645,15 @@ def registry_record(directory, release, images, finalizer):
             "images": images, "finalizer": finalizer}
 
 
+def verified_compose(directory, release, record):
+    images = record["images"]
+    pins = tuple(images[role]["manifest_digest"] for role in ("app", "db"))
+    compose = pinned_compose((directory / "compose.yaml").read_bytes(), release.version, pins)
+    require(images["stack"]["layer"]["digest"] == sha(compose)
+            and images["stack"]["layer"]["size"] == len(compose), "signed Stack bytes mismatch")
+    return compose
+
+
 def sign_registry(directory, release, signed_artifact_id, digests):
     assert_ci_context(release, FINAL_WORKFLOW, "workflow_dispatch")
     require(os.environ.get("GITHUB_JOB") == "finalize", "unexpected registry signer job")
@@ -686,9 +695,7 @@ def verify_registry_map(directory, release, build=None):
     digests = {role: image["manifest_digest"] for role, image in images.items()}
     require(all(DIGEST.fullmatch(digest) for digest in digests.values()), "invalid signed OCI digest")
     pins = (digests["app"], digests["db"])
-    compose = pinned_compose((directory / "compose.yaml").read_bytes(), release.version, pins)
-    require(images["stack"]["layer"]["digest"] == sha(compose)
-            and images["stack"]["layer"]["size"] == len(compose), "signed Stack bytes mismatch")
+    verified_compose(directory, release, record)
     verify({"services": {name: {"image": ref} for name, ref in images["stack"]["services"].items()}},
            release.version, REPOSITORY, pins)
     return record, build
@@ -702,6 +709,16 @@ def verify_release(directory, release, phase, registry=None, build=None):
     actual = verify_registry(directory, release, build, digests, phase, registry)
     require(actual == images, "registry differs from signed OCI map")
     return record
+
+
+def export_compose(directory, release, output, registry=None):
+    require(not output.resolve().is_relative_to(directory.resolve()),
+            "write the online Compose outside the signed payload directory")
+    record = verify_release(directory, release, "published", registry)
+    compose = verified_compose(directory, release, record)
+    with output.open("xb") as target:
+        target.write(compose)
+    return sha(compose)
 
 
 def release_confirmation(release, confirmation):
@@ -801,6 +818,16 @@ def publish_release(directory, release, confirmation):
     registry = Registry()
     record = verify_release(directory, release, "staged", registry, build=build)
     finalizer_run(release, record)
+    compose = verified_compose(directory, release, record)
+    docs = f"https://github.com/{REPOSITORY}/blob/{release.revision}/docs"
+    notes += ("\n\n### Online installation\n\n"
+              f"[Verify the published release and OCI mapping]({docs}/RELEASE_VERIFICATION.md#online-installation-compose) "
+              "before installation. "
+              "Copy the following verified configuration into `compose.yaml` in a new directory "
+              "and check its SHA-256 against the independently verified Stack layer digest. "
+              f"Run `docker compose up -d`. See the [installation guide]({docs}/DOCKER_DEPLOYMENT.md#online-installation) "
+              "for readiness and first setup.\n\n"
+              f"Compose digest: `{sha(compose)}`\n\n```yaml\n{compose.decode('utf-8')}```\n")
     free_tags(registry, release, staged=False)
     # Require the release to be absent before moving any final tag. API errors
     # (including permission failures) propagate rather than mean "absent".
@@ -851,8 +878,12 @@ def main():
     parser.add_argument("--db-digest")
     parser.add_argument("--stack-digest")
     parser.add_argument("--phase", choices=("staged", "published"))
+    parser.add_argument("--compose-output", type=Path,
+                        help="export verified published Stack bytes outside the signed payload")
     parser.add_argument("--confirm")
     args = parser.parse_args()
+    if args.compose_output is not None and (args.operation != "verify-release" or args.phase != "published"):
+        parser.error("--compose-output requires verify-release --phase published")
     directory = args.directory.absolute()
     if args.operation == "verify-candidate":
         require(args.run_id > 0 and args.run_attempt > 0, "expected positive run and attempt")
@@ -886,7 +917,11 @@ def main():
     elif args.operation == "verify-release":
         require(args.phase is not None, "registry verification phase required")
         expected_source(release)
-        verify_release(directory, release, args.phase)
+        if args.compose_output is None:
+            verify_release(directory, release, args.phase)
+        else:
+            digest = export_compose(directory, release, args.compose_output)
+            print("Verified online Compose digest:", digest)
     elif args.operation == "stage":
         stage_release(directory, release, args.confirm)
     else:

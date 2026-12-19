@@ -1,12 +1,27 @@
-# Установка GoCloudEngine через production Compose
+# Установка GoCloudEngine
 
-GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с cgroup v2, Docker Compose, локальную файловую систему с hard links и работающим fsync и выделенную базу PostgreSQL. Для установки и резервного копирования нужен Python 3. Сохраняйте приложения и БД на одном хосте. Выделите дисковое место под пользовательские данные, активные резервы, PostgreSQL и WAL. Для восстановления на том же диске нужен объём для исходных данных, копии и восстановленной пары. [Lightweight с HAProxy на хосте](LIGHTWEIGHT.md)
+GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с cgroup v2, Docker Compose, локальную файловую систему с hard links и работающим fsync и выделенную базу PostgreSQL. Сохраняйте приложение и БД на одном хосте. Выделите дисковое место под пользовательские данные, активные резервы, PostgreSQL и WAL. Для восстановления на том же диске нужен объём для исходных данных, копии и восстановленной пары.
+
+## Основная установка через standalone Compose
+
+После обязательной проверки Stable релиза сохраните готовый digest-pinned `compose.yaml`
+в отдельном каталоге `gocloudengine` и выполните `docker compose up -d`.
+PostgreSQL, внутренние секреты, миграции и права доступа подготавливаются автоматически.
+После readiness получите setup token и завершите настройку в браузере.
+
+- [Online installation](DOCKER_DEPLOYMENT.md#online-installation)
+- [Offline installation](DOCKER_DEPLOYMENT.md#локальный-комплект-без-обращения-к-реестру)
+- [Upgrade существующей установки](DOCKER_DEPLOYMENT.md#обновление)
+- [Обязательная проверка подписи, provenance и OCI digest mapping](RELEASE_VERIFICATION.md)
 
 Комплекты RC5 и v1.0.1 Stable используют PostgreSQL 16.16 и требуют чистую схему 18. [Обновление с RC5 и переход с RC4](UPGRADE.md) · [Резервное копирование и восстановление](DOCKER_DEPLOYMENT.md#backup-и-restore)
 
 В ST.2 пройден 90-минутный тест базового OCI-стека на полном headless Debian 13 хосте с **1 ГиБ RAM и 1 vCPU без swap**, включая Linux и Docker. Использовался loopback HTTP без публичного TLS-прокси, со штатными лимитами и внешним генератором нагрузки. Этот результат относится к проверенному профилю. Рекомендуется **2 ГиБ RAM**. Требования production Compose с контейнерным HAProxy приведены ниже. [Развёртывание OCI и границы приёмки](DOCKER_DEPLOYMENT.md)
 
-## Установочный комплект
+## Установочный комплект для дополнительного production-профиля
+
+Далее приведены инструкции для production Compose с HAProxy. Для его установки
+и резервного копирования используется Python 3. Также доступен [lightweight-профиль](LIGHTWEIGHT.md).
 
 Для Stable возьмите полный подписанный комплект из одной успешной сборки и выполните [проверку подписи, build provenance и SHA-256](RELEASE_VERIFICATION.md) до распаковки или запуска содержимого. Для offline deployment сначала проверьте комплект на доверенной машине, затем перенесите его и проверьте сохранённый удостоверенный SHA256SUMS. Сверяйте архивы и их config/layer digests по инструкции. Docker local image ID зависит от хранилища и не заменяет registry manifest digest.
 

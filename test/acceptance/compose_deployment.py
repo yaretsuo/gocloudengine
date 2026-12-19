@@ -29,7 +29,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Stack:
-    def __init__(self, compose, source, directory):
+    def __init__(self, compose, source, directory, offline=False):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -39,10 +39,15 @@ class Stack:
         self.command = [*compose, "--env-file", "/dev/null", "-f", source,
                         "-p", "gce-deploy-test-" + secrets.token_hex(6)]
         self.remote = source.startswith("oci://")
+        self.offline = offline
         self.directory = directory
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def compose(self, *args, check=True, **kwargs):
+        if self.offline and args[0] == "up":
+            args = ("up", "--pull", "never", "--no-build", *args[1:])
+        if self.offline and args[0] == "run":
+            args = ("run", "--pull", "never", *args[1:])
         return subprocess.run([*self.command, *args], cwd=self.directory,
                               env=self.env, check=check, **kwargs)
 
@@ -159,8 +164,11 @@ def resume_upload(stack, access, path, prefix, chunk, tail):
 
 
 def drill(source, restored, archive):
+    source.compose("up", "-d", input=b"y\ny\ny\n")
     source.start()
+    assert source.request("/readyz")[0] == 200
     assert source.sql("SELECT version, dirty FROM schema_migrations") == b"18|f"
+    assert source.sql("SHOW server_version_num") == b"160016"
     assert source.request("/login")[0] == 303
     status, page = source.request("/setup")
     assert status == 200 and b"Set up GoCloudEngine" in page
@@ -171,6 +179,11 @@ def drill(source, restored, archive):
     assert match, "setup-token did not print a token"
     token = match[1]
     assert token.encode() not in page
+    source.restart_all()
+    source.start()
+    token_after_restart = source.compose("run", "--rm", "--no-deps", "-T", "setup-token",
+                                         input=b"y\ny\ny\n", stdout=subprocess.PIPE).stdout.decode()
+    assert re.search(r"([a-f0-9]{64})\s*\Z", token_after_restart)[1] == token
     email = "owner@example.invalid"
     password = secrets.token_hex(24)
     assert source.wizard("0" * 64, email, password) == 403
@@ -208,6 +221,15 @@ def drill(source, restored, archive):
     assert source.request("/setup")[0] == 404
     assert source.request(download, token=access) == (200, payload)
 
+    source.compose("stop", "app")
+    source.compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "60",
+                   input=b"y\ny\ny\n")
+    assert source.request("/readyz")[0] == 200
+    assert source.request("/setup")[0] == 404
+    assert source.request(download, token=access) == (200, payload)
+    assert source.request(download, token=source.login(winner, password)) == (200, payload)
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"18|f"
+
     chunk, tail = b"x" * (32 << 20), b"restored upload"
     session, prefix = start_upload(source, access, chunk, tail)
     blocked = source.operations("run", "--rm", "--no-deps", "-T", "backup",
@@ -229,19 +251,22 @@ def drill(source, restored, archive):
     access = restored.login(winner, password)
     assert restored.request(download, token=access) == (200, payload)
     resume_upload(restored, access, session, prefix, chunk, tail)
-    print("PASS: schema 18, one-time setup, restart, backup/restore, resumed upload and SHA-256")
+    print("PASS: PostgreSQL 16.16, schema 18, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", help="absolute Compose filename or an oci:// URI")
     parser.add_argument("--compose-bin", help="use a specific Compose binary")
+    parser.add_argument("--offline", action="store_true", help="disable image pulls and builds for a local Compose file")
     args = parser.parse_args()
+    if args.offline and args.source.startswith("oci://"):
+        parser.error("--offline requires a local Compose file")
     source = args.source if args.source.startswith("oci://") else str(Path(args.source).resolve())
     compose = [args.compose_bin] if args.compose_bin else ["docker", "compose"]
     with tempfile.TemporaryDirectory(prefix="gce-deploy-test-") as directory:
-        original = Stack(compose, source, directory)
-        restored = Stack(compose, source, directory)
+        original = Stack(compose, source, directory, args.offline)
+        restored = Stack(compose, source, directory, args.offline)
         try:
             drill(original, restored, Path(directory) / "backup.tar")
         finally:

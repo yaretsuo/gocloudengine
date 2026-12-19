@@ -67,10 +67,19 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 The v1.0.1 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The Linux
 amd64 OCI stack has two long-running containers, `app` and `db`, on a single host
-with one App instance and local filesystem storage. Install from the verified
-OCI Stack manifest digest or use the matching offline installation kit, Compose
-and both image archives. The Stable distribution requires a verified signature,
-build provenance and checksums; RC5 predates that trust contract.
+with one App instance and local filesystem storage. The primary installation
+method is a verified standalone `compose.yaml`, generated from the canonical
+deployment template with both registry image manifest digests pinned.
+
+1. Complete [Stable release verification](docs/RELEASE_VERIFICATION.md#online-installation-compose) and save the verified Compose in a new `gocloudengine` directory.
+2. Verify its SHA-256 and run `docker compose up -d` (or `docker compose up -d --wait` to wait for readiness).
+3. Run `docker compose run --rm --no-deps -T setup-token` and open <http://127.0.0.1:8080/setup>.
+
+The installation host pulls the two ready-made images from GHCR. Database
+initialization, migrations and persistent secret generation are automatic.
+Private packages require registry access. A trusted verifier can perform the
+complete signed-payload verification on a separate machine before installation.
+[Online installation, offline installation and upgrade](docs/DOCKER_DEPLOYMENT.md#установка)
 
 ST.2 passed a 90-minute test of a complete headless Debian 13 host configured
 with 1 GiB RAM and 1 vCPU and no swap, including Linux, Docker, App and PostgreSQL.

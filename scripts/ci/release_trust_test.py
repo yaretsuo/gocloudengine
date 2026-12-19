@@ -357,6 +357,26 @@ class ReleaseFixtures(unittest.TestCase):
         self.make_registry_map(wrong_role=True)
         self.rejects(lambda: trust.verify_registry_map(self.directory, REL))
 
+    def test_export_verified_online_compose(self):
+        record = self.make_registry_map()
+        registry = Mock()
+        registry.image.side_effect = lambda repo, *_: record["images"]["db" if repo.endswith("-db") else "app"]
+        registry.stack.return_value = record["images"]["stack"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "compose.yaml"
+            digest = trust.export_compose(self.directory, REL, output, registry)
+            self.assertEqual(digest, record["images"]["stack"]["layer"]["digest"])
+            self.assertEqual(oci.sha(output.read_bytes()), digest)
+            self.assertEqual(output.read_bytes(), oci.pinned_compose(
+                (self.directory / "compose.yaml").read_bytes(), REL.version,
+                tuple(record["images"][role]["manifest_digest"] for role in ("app", "db"))))
+            self.rejects(lambda: trust.export_compose(self.directory, REL, output, registry))
+            self.rejects(lambda: trust.export_compose(self.directory, REL, self.directory / "online.yaml", registry))
+            output.unlink()
+            (self.directory / trust.OCI_SIGNATURE).unlink()
+            self.rejects(lambda: trust.export_compose(self.directory, REL, output, registry))
+            self.assertFalse(output.exists())
+
     def test_missing_oci_signature(self):
         self.make_registry_map()
         (self.directory / trust.OCI_SIGNATURE).unlink()
@@ -509,7 +529,11 @@ class ReleaseFixtures(unittest.TestCase):
                 return self.ca.verify(args, **kwargs)
             calls.append(args[2])
             if args[2] == "create":
-                self.assertEqual(args[args.index("--notes") + 1], trust.release_notes(REL))
+                notes = args[args.index("--notes") + 1]
+                self.assertTrue(notes.startswith(trust.release_notes(REL) + "\n\n"))
+                compose = notes.split("```yaml\n", 1)[1].split("```", 1)[0].encode()
+                self.assertEqual(oci.sha(compose), record["images"]["stack"]["layer"]["digest"])
+                self.assertIn(record["images"]["stack"]["layer"]["digest"], notes)
             if args[2] == "download":
                 dest = Path(args[args.index("--dir") + 1])
                 for path in self.directory.iterdir():

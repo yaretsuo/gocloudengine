@@ -1,6 +1,6 @@
 # Развёртывание GoCloudEngine через Docker Compose и OCI
 
-Требования для базового стека — Linux amd64, Docker Engine 28+ и Docker Compose
+Требования для базового стека — Linux amd64, Docker Engine 29.7+ и Docker Compose
 2.34+. Рекомендуется **2 ГиБ RAM**. Требуется отдельное место под PostgreSQL,
 файлы и рабочий объём резервного копирования. Два долгоживущих контейнера
 стека — `app` и `db`. Для RC5 и v1.0.1 Stable на PostgreSQL 16.16 требуется
@@ -41,6 +41,53 @@ Upload и Copy делят лимит активной работы в проце
 
 ## Установка
 
+### Online installation
+
+Основной способ установки — готовый standalone `compose.yaml` из документации
+выбранного опубликованного Stable релиза. Release pipeline формирует его из
+канонического [шаблона](../deploy/oci/compose.yaml) с точными версией и manifest
+digest обоих образов. Предыдущие релизы, у которых этот блок отсутствует,
+можно установить с помощью проверенного OCI Stack.
+
+1. Выполните обязательную [проверку релиза и опубликованного OCI mapping](RELEASE_VERIFICATION.md#online-installation-compose).
+   Получите проверенный Compose и его SHA-256 по доверенному каналу. Доступ к
+   GHCR требуется для загрузки двух готовых образов. Если пакеты приватные,
+   предварительно используйте авторизованный Docker context.
+2. Создайте отдельный каталог `gocloudengine` и сохраните проверенную конфигурацию
+   из release notes как `compose.yaml` (также можно перенести файл, экспортированный
+   verifier). Сверьте SHA-256 сохранённого файла с независимо проверенным digest
+   слоя Stack. Для обычной локальной установки достаточно значений по умолчанию.
+
+   ```sh
+   mkdir -p gocloudengine
+   cd gocloudengine
+   # Сохраните здесь проверенный compose.yaml.
+   : "${verified_compose_sha256:?set independently verified Compose SHA-256 (64 hex digits)}"
+   printf '%s  compose.yaml\n' "$verified_compose_sha256" | sha256sum --strict -c -
+   docker compose config --quiet
+   docker compose up -d
+   ```
+
+3. Дождитесь готовности приложения. Для запуска с ожиданием готовности можно
+   использовать `docker compose up -d --wait`. Проверка работающего стека:
+
+   ```sh
+   docker compose ps
+   docker compose exec -T app /app healthcheck --ready
+   curl --fail http://127.0.0.1:8080/readyz
+   ```
+
+Сервисы последовательно генерируют секреты, инициализируют PostgreSQL, создают
+роли, применяют миграции и выдают runtime grants. Compose скачивает недостающие
+образы из GHCR. На целевом хосте достаточно Docker и проверенного файла Compose.
+Полная проверка подписанного комплекта, включая архивы, может выполняться на
+отдельной доверенной машине до передачи Compose на хост установки.
+Имя Compose-проекта по умолчанию — `gocloudengine`. Если такой проект уже
+существует на хосте, применяйте процедуру обновления ниже. Для отдельной
+тестовой установки используйте собственное имя проекта (`-p`) и свободный порт (`GCE_PORT`).
+
+Продолжите [первоначальную настройку](#первоначальная-настройка).
+
 ### Локальный комплект без обращения к реестру
 
 Для Stable выполните [проверку подписанного комплекта и build provenance](RELEASE_VERIFICATION.md) до распаковки. Возьмите из одной сборки весь набор файлов из `SHA256SUMS`, включая архивы
@@ -59,31 +106,41 @@ docker image load -i "gocloudengine-$gce_version-linux-amd64-image.tar.gz"
 docker image load -i "gocloudengine-db-$gce_version-linux-amd64.tar"
 docker tag "gocloudengine:$gce_version" "ghcr.io/yaretsuo/gocloudengine:$gce_version"
 docker image inspect --format '{{.Id}}' "ghcr.io/yaretsuo/gocloudengine-db:$gce_version"
-cd gocloudengine/deploy/oci
-gce() { docker compose -f compose.yaml "$@"; }
-gce up --pull never --no-build -d --wait
-gce run --pull never --rm --no-deps -T setup-token
+docker compose up -d --pull never --no-build --wait
+docker compose run --pull never --rm --no-deps -T setup-token
 ```
 
 [Compose в архиве](../deploy/oci/compose.yaml) побайтово совпадает с отдельным
 файлом. В исходном Git-дереве по этому пути лежит шаблон. Сборка заменяет
-только ссылки на два образа. Параметры оператора остаются символическими.
+только ссылки на два образа. Offline Compose использует теги проверенных локальных
+архивов, поскольку Docker image load сохраняет локальные image identities.
+Параметры оператора остаются символическими.
 Для последующих запусков сохраняйте имя проекта и настройки окружения рядом
 с выбранным файлом или задавайте их в окружении. Для offline-режима добавляйте
 `--pull never` к `run` и `--pull never --no-build` к `up`. Другие профили
 с HAProxy требуют собственных образов PostgreSQL и прокси.
 
-### Установка из опубликованного OCI Stack
+### Альтернативная установка из опубликованного OCI Stack
 
 Для Stable сначала выполните [проверку опубликованных образов, Stack и подписанного OCI mapping](RELEASE_VERIFICATION.md). Укажите точную версию в `gce_version`, проверенный Stack manifest digest в `gce_stack_digest`. Проверьте значения подстановок. Для работы без сети используйте локальный комплект.
 
 ```sh
-: "${gce_version:?set gce_version to the exact release tag}"
 : "${gce_stack_digest:?set verified Stack manifest digest}"
 gce() { docker compose -f "oci://ghcr.io/yaretsuo/gocloudengine-stack@$gce_stack_digest" "$@"; }
 gce up -d --wait
 gce run --rm --no-deps -T setup-token
 ```
+
+### Первоначальная настройка
+
+Для standalone Compose после успешной проверки readiness получите setup token:
+
+```sh
+docker compose run --rm --no-deps -T setup-token
+```
+
+В offline-профиле используйте `--pull never`, как показано выше. При установке
+через OCI Stack выполняйте аналогичную команду через `gce`.
 
 Откройте <http://127.0.0.1:8080/setup> и вставьте токен. Мастер создаёт
 первого администратора с постоянным паролем. Укажите положительную квоту в ГиБ
@@ -94,6 +151,9 @@ gce run --rm --no-deps -T setup-token
 одноразовой командой. Секреты приложения, мигратора и PostgreSQL хранятся в
 раздельных томах с каталогами `0700` и файлами `0600`. Сохраняйте имя проекта
 и набор его томов при рестарте, переносе конфигурации и обновлении.
+
+Дальнейшие примеры используют функцию `gce`. Для standalone Compose определите
+её в каталоге установки как `gce() { docker compose "$@"; }`.
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
@@ -374,11 +434,16 @@ candidate на момент проверки). Набор содержал дв�
 
 1. Создайте проверенную пару из дампа и файлов в окно простоя. Остановите
    старое приложение и внешние writers.
-2. Замените локальный `compose.yaml` файлом выбранной версии или измените тег
-   OCI в команде `gce`. Сохраните прежнее имя проекта, тома, порт и настройки.
-3. Выполните `gce up -d --wait`. Compose скачает недостающие образы, применит
-   миграции и проверит готовность. Для отката восстановите копию предыдущей
-   версии в свежих томах с её образами.
+2. Проверьте новый релиз по Stable trust policy. Для online установки замените
+   локальный `compose.yaml` проверенной конфигурацией с digest pinning, для offline
+   загрузите оба проверенных архива и сохраните соответствующий Compose из комплекта.
+   При переходе с OCI Stack сохраните прежнее имя проекта (при необходимости `-p`),
+   пользовательские настройки, порт и все именованные тома, включая тома секретов.
+3. Выполните `docker compose up -d --wait` (в offline-профиле добавьте
+   `--pull never --no-build`). Compose применит миграции и проверит готовность.
+   Проверьте вход и контрольное скачивание файла. Для отката восстановите копию
+   предыдущей версии в свежих томах с её образами. Команда `down --volumes`
+   удаляет постоянные тома установки.
 
 Для перехода с RC1 на PostgreSQL 16 создайте согласованную копию штатным
 [`scripts/backup.py`](UPGRADE.md), остановив writers. Проверьте копию там же
