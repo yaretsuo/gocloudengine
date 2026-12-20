@@ -29,15 +29,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Stack:
-    def __init__(self, compose, source, directory, offline=False):
-        with socket.socket() as listener:
+    def __init__(self, compose, source, directory, offline=False, bootstrap_mode=None):
+        with socket.socket() as listener, socket.socket() as bootstrap:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
+            bootstrap.bind(("127.0.0.1", 0))
+            bootstrap_port = bootstrap.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
+        self.bootstrap_url = f"http://127.0.0.1:{bootstrap_port}"
+        self.bootstrap_port = bootstrap_port
         self.env = {**os.environ, "GCE_PORT": str(port), "GCE_PUBLIC_URL": self.url,
+                    "GCE_BOOTSTRAP_PORT": str(bootstrap_port),
                     "GCE_TRUST_PROXY": "false", "GCE_TRUSTED_PROXY_CIDRS": ""}
+        self.env.pop("GCE_BOOTSTRAP_MODE", None)
+        if bootstrap_mode is not None:
+            self.env["GCE_BOOTSTRAP_MODE"] = bootstrap_mode
+        self.project = "gce-deploy-test-" + secrets.token_hex(6)
         self.command = [*compose, "--env-file", "/dev/null", "-f", source,
-                        "-p", "gce-deploy-test-" + secrets.token_hex(6)]
+                        "-p", self.project]
         self.remote = source.startswith("oci://")
         self.offline = offline
         self.directory = directory
@@ -99,7 +108,7 @@ class Stack:
             return response.status, response.read()
 
     def wizard(self, token, email, password, quota="2"):
-        data = urllib.parse.urlencode(dict(token=token, email=email, password=password, quota_gib=quota))
+        data = urllib.parse.urlencode(dict(token=token, email=email, password=password, confirm_password=password, quota_gib=quota))
         return self.request("/setup", data=data.encode(),
                             headers={"Content-Type": "application/x-www-form-urlencoded"})[0]
 
@@ -118,6 +127,19 @@ class Stack:
 
     def close(self):
         self.compose("--profile", "ops", "down", "--volumes", "--remove-orphans")
+
+    def wait_bootstrap(self, open_expected):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", self.bootstrap_port), timeout=.5):
+                    is_open = True
+            except OSError:
+                is_open = False
+            if is_open == open_expected:
+                return
+            time.sleep(.2)
+        raise AssertionError("bootstrap gateway did not reach expected listener state")
 
 
 def start_upload(stack, access, chunk, tail):
@@ -171,7 +193,7 @@ def drill(source, restored, archive):
     assert source.sql("SHOW server_version_num") == b"160016"
     assert source.request("/login")[0] == 303
     status, page = source.request("/setup")
-    assert status == 200 and b"Set up GoCloudEngine" in page
+    assert status == 200 and b"Create administrator" in page
     assert source.request("/setup", headers={"Host": "invalid.example"})[0] == 421
     token_output = source.compose("run", "--rm", "--no-deps", "-T", "setup-token",
                                   input=b"y\ny\ny\n", stdout=subprocess.PIPE).stdout.decode()
@@ -198,6 +220,7 @@ def drill(source, restored, archive):
     assert source.sql("SELECT quota_bytes FROM users") == b"2147483648"
     assert source.wizard(token, "replay@example.invalid", password) == 404
     assert source.sql("SELECT count(*) FROM gce_deploy.completed") == b"1"
+    source.wait_bootstrap(False)
     assert source.sql("SELECT has_table_privilege('gce_runtime','gce_deploy.completed','INSERT,UPDATE,DELETE')") == b"f"
     logs = source.compose("logs", "--no-color", stdout=subprocess.PIPE).stdout
     assert token.encode() not in logs and password.encode() not in logs
@@ -246,6 +269,7 @@ def drill(source, restored, archive):
     with archive.open("rb") as input_file:
         restored.operations("run", "--rm", "--no-deps", "-T", "restore", stdin=input_file)
     restored.start()
+    restored.wait_bootstrap(False)
     assert restored.request("/setup")[0] == 404
     assert restored.request(download, token=access)[0] == 401
     access = restored.login(winner, password)

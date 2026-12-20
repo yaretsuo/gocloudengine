@@ -49,6 +49,7 @@ type Config struct {
 	TrustedProxies   []netip.Prefix
 	Production       bool
 	OCI              bool
+	Bootstrap        BootstrapConfig
 	SetupTokenHash   string
 	MetricsEnabled   bool
 	ArgonHeapReclaim bool
@@ -119,6 +120,12 @@ func Load() (Config, error) {
 	appEnv := env("APP_ENV", "development")
 	cfg.OCI = appEnv == "oci"
 	cfg.Production = appEnv == "production"
+	if cfg.Bootstrap, err = LoadBootstrap(); err != nil {
+		return Config{}, err
+	}
+	if cfg.Bootstrap.Local && (!cfg.OCI || runtime.GOOS != "linux") {
+		return Config{}, fmt.Errorf("local bootstrap requires Linux OCI deployment")
+	}
 	if cfg.OCI {
 		cfg.SetupTokenHash, err = secret("SETUP_TOKEN_HASH")
 		if err != nil {
@@ -283,6 +290,9 @@ func (c Config) validate() error {
 	if c.OCI {
 		if _, err := hex.DecodeString(c.SetupTokenHash); err != nil || len(c.SetupTokenHash) != 64 {
 			return fmt.Errorf("OCI deployment requires a SHA-256 setup token digest")
+		}
+		if c.Bootstrap.Local && c.PublicURL == "http://"+c.Bootstrap.Address {
+			return fmt.Errorf("bootstrap port must differ from the application port")
 		}
 	}
 	if c.Production {

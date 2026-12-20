@@ -7,7 +7,10 @@ GoCloudEngine использует Linux amd64, rootful Docker Engine 29.7+ с c
 После обязательной проверки Stable релиза сохраните готовый digest-pinned `compose.yaml`
 в отдельном каталоге `gocloudengine` и выполните `docker compose up -d`.
 PostgreSQL, внутренние секреты, миграции и права доступа подготавливаются автоматически.
-После readiness получите setup token и завершите настройку в браузере.
+В Compose с `bootstrap-gateway` после readiness откройте <http://127.0.0.1:8081/>
+и создайте администратора. Более ранние комплекты используют setup token.
+Для host reverse proxy сохраните `GCE_BOOTSTRAP_MODE=token` и используйте
+[защищённую настройку с токеном](DOCKER_DEPLOYMENT.md#первоначальная-настройка).
 
 - [Online installation](DOCKER_DEPLOYMENT.md#online-installation)
 - [Offline installation](DOCKER_DEPLOYMENT.md#локальный-комплект-без-обращения-к-реестру)

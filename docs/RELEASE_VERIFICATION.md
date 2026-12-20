@@ -219,7 +219,7 @@ independently retrieves the manifest, config and layers by digest.
 It verifies the App/DB archive config identity and decompressed layer hashes,
 and the actual OCI Stack Compose bytes. Compose 1.1 Stack is expected to
 contain exactly one canonical pinned Compose file, no extra env layer.
-The verifier checks all nine service references and compares the complete
+The verifier checks all ten service references and compares the complete
 signed canonical configuration. OCI manifest, config and layer integrity
 are checked separately from local image IDs and archive checksums.
 

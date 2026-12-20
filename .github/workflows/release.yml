@@ -114,6 +114,7 @@ jobs:
           tar -xzf "dist/deployment/gocloudengine-$VERSION-linux-amd64-install.tar.gz" -C "$kit"
           cmp dist/deployment/compose.yaml "$kit/gocloudengine/deploy/oci/compose.yaml"
           python3 test/acceptance/compose_deployment.py "$kit/gocloudengine/deploy/oci/compose.yaml" --offline > dist/docker-deployment.log 2>&1
+          python3 test/acceptance/bootstrap_deployment.py "$kit/gocloudengine/deploy/oci/compose.yaml" > dist/bootstrap-deployment.log 2>&1
           docker image save --platform linux/amd64 -o "dist/deployment/gocloudengine-db-$VERSION-linux-amd64.tar" "$GHCR_DB_IMAGE"
           PYTHONPATH=scripts/ci python3 -c 'from pathlib import Path; from release import checksums; checksums(Path("dist/deployment")); checksums(Path("dist"))'
           (cd dist && sha256sum -c SHA256SUMS)

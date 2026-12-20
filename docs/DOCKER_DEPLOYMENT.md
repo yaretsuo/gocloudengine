@@ -2,8 +2,9 @@
 
 Требования для базового стека — Linux amd64, Docker Engine 29.7+ и Docker Compose
 2.34+. Рекомендуется **2 ГиБ RAM**. Требуется отдельное место под PostgreSQL,
-файлы и рабочий объём резервного копирования. Два долгоживущих контейнера
-стека — `app` и `db`. Для RC5 и v1.0.1 Stable на PostgreSQL 16.16 требуется
+файлы и рабочий объём резервного копирования. Основные сервисы стека — `app`
+и `db`. Compose с `bootstrap-gateway` добавляет малый локальный gateway из
+того же App image (лимит 32 МиБ). Для RC5 и v1.0.1 Stable на PostgreSQL 16.16 требуется
 чистая схема 18. Переход на другую major-версию PostgreSQL не входит в Stable.
 
 В ST.2 пройдена 90-минутная приёмка всего Linux-хоста с **1 ГиБ RAM и 1 vCPU
@@ -84,7 +85,8 @@ digest обоих образов. Предыдущие релизы, у кото
 отдельной доверенной машине до передачи Compose на хост установки.
 Имя Compose-проекта по умолчанию — `gocloudengine`. Если такой проект уже
 существует на хосте, применяйте процедуру обновления ниже. Для отдельной
-тестовой установки используйте собственное имя проекта (`-p`) и свободный порт (`GCE_PORT`).
+тестовой установки используйте собственное имя проекта (`-p`) и свободные порты
+`GCE_PORT` и `GCE_BOOTSTRAP_PORT`.
 
 Продолжите [первоначальную настройку](#первоначальная-настройка).
 
@@ -107,7 +109,6 @@ docker image load -i "gocloudengine-db-$gce_version-linux-amd64.tar"
 docker tag "gocloudengine:$gce_version" "ghcr.io/yaretsuo/gocloudengine:$gce_version"
 docker image inspect --format '{{.Id}}' "ghcr.io/yaretsuo/gocloudengine-db:$gce_version"
 docker compose up -d --pull never --no-build --wait
-docker compose run --pull never --rm --no-deps -T setup-token
 ```
 
 [Compose в архиве](../deploy/oci/compose.yaml) побайтово совпадает с отдельным
@@ -128,12 +129,38 @@ docker compose run --pull never --rm --no-deps -T setup-token
 : "${gce_stack_digest:?set verified Stack manifest digest}"
 gce() { docker compose -f "oci://ghcr.io/yaretsuo/gocloudengine-stack@$gce_stack_digest" "$@"; }
 gce up -d --wait
-gce run --rm --no-deps -T setup-token
 ```
 
 ### Первоначальная настройка
 
-Для standalone Compose после успешной проверки readiness получите setup token:
+**Локальная установка.** Для Compose с `bootstrap-gateway` после запуска и
+readiness откройте <http://127.0.0.1:8081/>. Введите Email, Password и Confirm
+password, при необходимости откройте Storage quota и нажмите Create account.
+После создания первого администратора браузер перейдёт на обычную страницу
+Login, по умолчанию <http://127.0.0.1:8080/login>. Порт bootstrap закроется.
+После входа подключите TOTP для административных записей в панели.
+[Администрирование](INSTALL.md#администрирование)
+
+**SSH-туннель.** Для удалённой первоначальной настройки без публичного proxy
+пробросьте оба порта, сохраняя их номера на клиенте и сервере:
+
+```sh
+ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 -L 127.0.0.1:8080:127.0.0.1:8080 user@server
+```
+
+Откройте тот же URL в локальном браузере. При изменении портов используйте
+соответствующие значения `GCE_BOOTSTRAP_PORT` и `GCE_PORT` в обоих концах туннеля.
+
+**Публичная настройка с токеном.** Для host reverse proxy или proxy в host
+networking до первого запуска запишите в постоянный `.env`:
+
+```dotenv
+GCE_BOOTSTRAP_MODE=token
+```
+
+Примените настройки HTTPS из раздела ниже. Получите setup token и откройте
+`/setup` по доверенному публичному HTTPS origin. Для более раннего Compose без
+`bootstrap-gateway` используйте тот же token-protected flow.
 
 ```sh
 docker compose run --rm --no-deps -T setup-token
@@ -142,15 +169,57 @@ docker compose run --rm --no-deps -T setup-token
 В offline-профиле используйте `--pull never`, как показано выше. При установке
 через OCI Stack выполняйте аналогичную команду через `gce`.
 
-Откройте <http://127.0.0.1:8080/setup> и вставьте токен. Мастер создаёт
-первого администратора с постоянным паролем. Укажите положительную квоту в ГиБ
-или оставьте поле пустым для Unlimited. После входа подключите TOTP для записей
-в панели. [Администрирование](INSTALL.md#администрирование)
+В локальном token-only профиле доступен <http://127.0.0.1:8080/setup>.
+Введите токен, Email, Password и Confirm password. Укажите положительную квоту
+в ГиБ или оставьте поле пустым для Unlimited.
 Команда выдаёт токен только до создания первого аккаунта. Приложение получает
 хеш токена. Сам токен хранится в отдельном томе и выводится в терминал
 одноразовой командой. Секреты приложения, мигратора и PostgreSQL хранятся в
 раздельных томах с каталогами `0700` и файлами `0600`. Сохраняйте имя проекта
 и набор его томов при рестарте, переносе конфигурации и обновлении.
+
+#### Границы bootstrap
+
+Gateway работает в host network на Linux, без capabilities, слушает только
+IPv4 `127.0.0.1` с `SO_BINDTODEVICE=lo` и проверяет фактический TCP peer.
+При невозможности привязать сокет к интерфейсу listener не открывается.
+Публичный App listener сохраняет отдельный token-protected `/setup`.
+Gateway передаёт только запросы установочной формы и её статических ресурсов
+через Unix socket в отдельном томе с каталогом `0700` и сокетом `0600`.
+У App и gateway выделенный UID/GID 65532, проверяется `SO_PEERCRED`.
+Gateway не монтирует БД, JWT, setup token, пользовательские файлы или Docker socket.
+Форма принимает только точный bootstrap Host и same-origin POST. CSRF token
+привязан к HttpOnly/SameSite Strict cookie и действует пять минут, расходуется
+однократно. Origin, Host и forwarded headers не предоставляют право доступа к
+локальному транспорту.
+
+Авторитетное состояние установки хранится в PostgreSQL. Gateway опрашивает
+приватный status endpoint App через Unix socket, открывает порт только при
+pending setup и закрывает его с ожиданием ответа на уже принятый запрос после
+завершения. При недоступности App или PostgreSQL listener закрывается, при
+восстановлении pending setup может открыться вновь. После завершённого setup
+процесс остаётся без TCP listener для совместимости с `docker compose up --wait`.
+В режиме `token` App не открывает bootstrap socket и gateway не открывает TCP.
+Healthcheck gateway при pending setup проверяет авторитетное состояние через
+Unix socket и HTTP challenge-response собственного listener с ключом текущей
+привязки. Ключ и служебное состояние хранятся во временном приватном tmpfs
+gateway; состояние установки по-прежнему определяется PostgreSQL.
+Занятый порт или недоступный socket дают состояние unhealthy;
+gateway повторяет попытку без перезапуска контейнера. После завершения setup
+готовность требует закрытого listener, в token-only режиме достаточно
+неактивного gateway.
+
+Поддерживаемый изолированный Docker reverse proxy подключается только к `web`,
+использует собственный network namespace и обращается к `app:8080`. Ему не
+предоставляются host networking, bootstrap volume, Docker socket, дополнительные
+сетевые capabilities или доступ на хост. Host proxy, host-network proxy и
+другие процессы с доступом к host loopback входят в границу доверия.
+Для них обязательно сохраняйте `GCE_BOOTSTRAP_MODE=token` до запуска proxy.
+По умолчанию `auto` включает local только для штатного HTTP origin
+`127.0.0.1` без trusted proxy. Для публичного HTTPS origin выбирается token-only.
+Явное `GCE_BOOTSTRAP_MODE=local` при публичном URL допускается только для
+описанного выше изолированного Docker reverse proxy. Для перехода из local в token измените `.env`
+и выполните `docker compose up -d --wait`, прежде чем открывать публичный ingress.
 
 Дальнейшие примеры используют функцию `gce`. Для standalone Compose определите
 её в каталоге установки как `gce() { docker compose "$@"; }`.
@@ -159,6 +228,8 @@ docker compose run --rm --no-deps -T setup-token
 |---|---|---|
 | `GCE_PORT` | `8080` | HTTP-порт на `127.0.0.1` |
 | `GCE_PUBLIC_URL` | `http://127.0.0.1:$GCE_PORT` | Публичный origin и адрес для ссылок |
+| `GCE_BOOTSTRAP_MODE` | `auto` | `auto`, `local` (явный изолированный профиль), `token` |
+| `GCE_BOOTSTRAP_PORT` | `8081` | Порт bootstrap на host loopback |
 | `GCE_UPLOAD_ENABLED` | `true` | Загрузки A02 и сверка журнала |
 | `GCE_JOURNAL_BYTES` | `67108864` | Порог ёмкости журнала A02 в байтах |
 | `GCE_STORAGE_MIN_FREE_BYTES` | `1073741824` | Резерв свободного места для файловых операций |
@@ -171,10 +242,10 @@ docker compose run --rm --no-deps -T setup-token
 
 ## Публичный HTTPS
 
-Завершите мастер через loopback. Установите HTTPS reverse proxy на том же
-хосте и сохраните публикацию приложения на `127.0.0.1`. Для установки на
-удалённом сервере мастер доступен через SSH-туннель
-`ssh -L 8080:127.0.0.1:8080 user@server`.
+Для HTTPS reverse proxy непосредственно на хосте сохраните публикацию основного
+приложения на `127.0.0.1` и используйте `GCE_BOOTSTRAP_MODE=token`.
+Первоначальную настройку можно завершить локально до запуска proxy или через
+защищённый setup-token flow после настройки HTTPS.
 
 В режиме HTTPS приложение требует проверенный адрес proxy и его заголовки
 `X-Forwarded-For` и `X-Forwarded-Proto`. Хост и остальные процессы с
@@ -194,6 +265,7 @@ docker inspect --format '{{range $name, $network := .NetworkSettings.Networks}}{
 GCE_PUBLIC_URL=https://cloud.example.com
 GCE_TRUST_PROXY=true
 GCE_TRUSTED_PROXY_CIDRS=172.20.0.1/32
+GCE_BOOTSTRAP_MODE=token
 ```
 
 В OCI для HTTP допустим только origin с адресом `127.0.0.1` без доверенного proxy.

@@ -81,7 +81,7 @@ class InstallationKit(unittest.TestCase):
                 actual = self.config(packaged)
                 self.assertEqual(actual, canonical)
                 for name, service in actual["services"].items():
-                    self.assertEqual(service["image"], app if name in ("app", "secrets-init", "setup-token") else db)
+                    self.assertEqual(service["image"], app if name in ("app", "secrets-init", "setup-token", "bootstrap-gateway") else db)
                     self.assertTrue(service["read_only"])
                     self.assertIn("ALL", service["cap_drop"])
                     self.assertIn("no-new-privileges:true", service["security_opt"])
@@ -91,6 +91,16 @@ class InstallationKit(unittest.TestCase):
                 self.assertTrue(actual["networks"]["database"]["internal"])
                 self.assertEqual(services["app"]["user"], "65532:65532")
                 self.assertEqual(services["db"]["user"], "70:70")
+                gateway = services["bootstrap-gateway"]
+                self.assertEqual(gateway["network_mode"], "host")
+                self.assertFalse(gateway.get("cap_add"))
+                self.assertEqual(len(gateway["volumes"]), 1)
+                self.assertEqual(gateway["volumes"][0]["source"], "bootstrap-socket")
+                self.assertTrue(gateway["volumes"][0]["read_only"])
+                self.assertEqual(gateway["healthcheck"]["test"], ["CMD", "/app", "bootstrap-healthcheck"])
+                for key in ("BOOTSTRAP_MODE", "BOOTSTRAP_PORT", "PUBLIC_BASE_URL", "TRUST_PROXY"):
+                    self.assertEqual(gateway["environment"][key], services["app"]["environment"][key])
+                self.assertEqual(gateway["environment"]["BOOTSTRAP_MODE"], "auto")
 
     def test_pinned_oci_stack_layer_contract(self):
         version = "v1.0.1"
@@ -119,7 +129,7 @@ class InstallationKit(unittest.TestCase):
             stack = registry.stack("ghcr.io/yaretsuo/gocloudengine-stack", "stage-1-1", oci.sha(raw),
                                    expected, version, pins)
             self.assertEqual(stack["services"], {name: service["image"] for name, service in model["services"].items()})
-            # Same nine roles but a changed resource limit is still rejected.
+            # Same ten roles but a changed resource limit is still rejected.
             wrong = expected.replace(b"352m", b"512m")
             self.assertNotEqual(wrong, expected)
             with self.assertRaises(ValueError):

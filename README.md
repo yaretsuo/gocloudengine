@@ -65,15 +65,15 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## Deployment
 
-The v1.0.1 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The Linux
-amd64 OCI stack has two long-running containers, `app` and `db`, on a single host
+The v1.0.1 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The updated Linux
+amd64 OCI template uses `app`, `db` and a small bootstrap gateway on a single host
 with one App instance and local filesystem storage. The primary installation
 method is a verified standalone `compose.yaml`, generated from the canonical
 deployment template with both registry image manifest digests pinned.
 
 1. Complete [Stable release verification](docs/RELEASE_VERIFICATION.md#online-installation-compose) and save the verified Compose in a new `gocloudengine` directory.
 2. Verify its SHA-256 and run `docker compose up -d` (or `docker compose up -d --wait` to wait for readiness).
-3. Run `docker compose run --rm --no-deps -T setup-token` and open <http://127.0.0.1:8080/setup>.
+3. Open <http://127.0.0.1:8081/> and create the administrator. The gateway closes and the browser opens Login on port 8080.
 
 The installation host pulls the two ready-made images from GHCR. Database
 initialization, migrations and persistent secret generation are automatic.
@@ -219,9 +219,13 @@ With a local binary, use `app user reset-password --email you@example.com --pass
 
 ### Administration
 
-On a new OCI installation, run `docker compose run --rm --no-deps -T setup-token`
-and open <http://127.0.0.1:8080/setup>. The one-time token lets you create the first
-`admin` with a permanent password. For development, production Compose and
+On a new OCI installation with the bootstrap gateway, open <http://127.0.0.1:8081/>
+to create the first `admin` with a permanent password. For a host reverse proxy,
+set `GCE_BOOTSTRAP_MODE=token` before enabling public ingress. Run
+`docker compose run --rm --no-deps -T setup-token` and visit `/setup` at the
+configured HTTPS origin. Older OCI installations also use the setup-token flow.
+[Bootstrap deployment modes](docs/DOCKER_DEPLOYMENT.md#первоначальная-настройка).
+For development, production Compose and
 lightweight, create an account with the CLI first. Use `app user status` to check
 for an active administrator and `app user promote-admin --email you@example.com`
 to appoint the first one from an existing unblocked account. Promotion revokes its

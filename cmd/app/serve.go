@@ -284,6 +284,20 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 	defer listener.Close()
 	jobs := []func(context.Context){func(ctx context.Context) { maintenanceSvc.Run(ctx, cfg.JanitorInterval) }}
+	if cfg.Bootstrap.Local {
+		bootstrap, lock, err := listenBootstrapUnix(config.BootstrapSocket)
+		if err != nil {
+			return fmt.Errorf("bootstrap ingress: %w", err)
+		}
+		defer lock.Close()
+		defer bootstrap.Close()
+		bootstrapRouter := installation.BootstrapHandler(cfg.Bootstrap.Address, cfg.PublicURL)
+		jobs = append(jobs, func(ctx context.Context) {
+			if err := serveManaged(ctx, bootstrap, bootstrapRouter, unixProxyContext(0), nil, func() {}, cfg.ShutdownTimeout, log); err != nil {
+				log.Error("bootstrap ingress stopped", "error", err)
+			}
+		})
+	}
 	if reconciler != nil {
 		jobs = append(jobs, reconciler.Run)
 	}

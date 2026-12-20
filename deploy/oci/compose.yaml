@@ -49,10 +49,18 @@ x-db-roles: &db-roles
   pids_limit: 24
   cpus: "0.5"
 
-x-runtime-env: &runtime-env
+x-ingress-env: &ingress-env
   APP_ENV: oci
   PUBLIC_BASE_URL: ${GCE_PUBLIC_URL:-http://127.0.0.1:${GCE_PORT:-8080}}
   TRUST_PROXY: ${GCE_TRUST_PROXY:-false}
+
+x-bootstrap-env: &bootstrap-env
+  <<: *ingress-env
+  BOOTSTRAP_MODE: ${GCE_BOOTSTRAP_MODE:-auto}
+  BOOTSTRAP_PORT: ${GCE_BOOTSTRAP_PORT:-8081}
+
+x-runtime-env: &runtime-env
+  <<: *ingress-env
   TRUSTED_PROXY_CIDRS: ${GCE_TRUSTED_PROXY_CIDRS:-}
   DATABASE_URL_FILE: /run/gce/runtime/private/dsn
   JWT_SECRET_FILE: /run/gce/runtime/private/jwt
@@ -98,6 +106,7 @@ services:
       - migration:/run/gce/migration
       - runtime:/run/gce/runtime
       - setup:/run/gce/setup
+      - bootstrap-socket:/run/gce/bootstrap
     mem_limit: 32m
     memswap_limit: 32m
     pids_limit: 16
@@ -160,7 +169,7 @@ services:
   app:
     <<: *app
     environment:
-      <<: *runtime-env
+      <<: [*runtime-env, *bootstrap-env]
       GOMEMLIMIT: 304MiB
       DB_MAX_OPEN_CONNS: "6"
       DB_MAX_IDLE_CONNS: "2"
@@ -181,6 +190,7 @@ services:
     volumes:
       - files:/data
       - runtime:/run/gce/runtime:ro
+      - bootstrap-socket:/run/gce/bootstrap
     ports:
       - target: 8080
         published: "${GCE_PORT:-8080}"
@@ -196,6 +206,33 @@ services:
       start_period: 10s
       retries: 6
     stop_grace_period: 1m
+    restart: unless-stopped
+
+  bootstrap-gateway:
+    <<: *app
+    command: [bootstrap-gateway]
+    network_mode: host
+    environment:
+      <<: *bootstrap-env
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 20MiB
+    volumes:
+      - bootstrap-socket:/run/gce/bootstrap:ro
+    tmpfs:
+      - /run/gce/gateway-health:rw,noexec,nosuid,nodev,size=1m,uid=65532,gid=65532,mode=0700
+    mem_limit: 32m
+    memswap_limit: 32m
+    pids_limit: 16
+    cpus: "0.25"
+    depends_on:
+      app: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /app, bootstrap-healthcheck]
+      interval: 3s
+      timeout: 8s
+      start_period: 5s
+      retries: 5
+    stop_grace_period: 20s
     restart: unless-stopped
 
   setup-token:
@@ -234,4 +271,5 @@ volumes:
   migration:
   runtime:
   setup:
+  bootstrap-socket:
   ops-work:

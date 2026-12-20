@@ -141,7 +141,7 @@ func rc33Setup(t *testing.T, db *sql.DB, pool *resource.Pool) *web.Installation 
 }
 
 func rc33SetupRequest(ctx context.Context, setup *web.Installation, email, token string) int {
-	form := url.Values{"email": {email}, "password": {testPassword}, "token": {token}}
+	form := url.Values{"email": {email}, "password": {testPassword}, "confirm_password": {testPassword}, "token": {token}}
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/setup", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()

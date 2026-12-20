@@ -37,6 +37,9 @@ func unixPeerFrom(ctx context.Context) unixPeer {
 	return peer
 }
 
+// IsLocalUnixPeer checks the socket identity supplied by a trusted ConnContext.
+func IsLocalUnixPeer(ctx context.Context) bool { return unixPeerFrom(ctx) == unixLocal }
+
 // ParseTrustedProxies accepts exact IPs and CIDRs, never hostnames. Trusting
 // every address would make a direct caller a proxy and is rejected.
 func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
