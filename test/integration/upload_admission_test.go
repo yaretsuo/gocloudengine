@@ -95,13 +95,13 @@ func (f *admissionFault) ConfirmPendingUpload(ctx context.Context, owner, id uui
 }
 
 type admissionStorage struct {
-	storage.UploadStorage
+	upload.LockedUploadStorage
 	calls int
 }
 
 func (s *admissionStorage) PutUpload(ctx context.Context, id storage.UploadIdentity, r io.Reader) (int64, error) {
 	s.calls++
-	return s.UploadStorage.PutUpload(ctx, id, r)
+	return s.LockedUploadStorage.PutUpload(ctx, id, r)
 }
 
 func TestIsolatedAdmissionCommitRollbackAndTimeout(t *testing.T) {
@@ -127,7 +127,7 @@ func TestIsolatedAdmissionCommitRollbackAndTimeout(t *testing.T) {
 			local, err := storage.NewLocal(root)
 			require.NoError(t, err)
 			defer local.Close()
-			blobs := &admissionStorage{UploadStorage: local}
+			blobs := &admissionStorage{LockedUploadStorage: local}
 			policy := upload.Policy{MaxUploadBytes: 1024, MinBytesPerSecond: 1 << 20, AllowedPauses: time.Second, IdleTimeout: time.Second, PublishMargin: time.Second, FinalizeMargin: time.Second, SafetyMargin: time.Second, AdmissionTimeout: 200 * time.Millisecond, ResolutionTimeout: time.Second}
 			receiver, err := upload.NewReceiver(journal, blobs, policy)
 			require.NoError(t, err)
@@ -158,12 +158,12 @@ func TestIsolatedAdmissionCommitRollbackAndTimeout(t *testing.T) {
 				t.Fatal("receiver did not complete")
 			}
 			require.Equal(t, 1, journal.creates)
-			require.Equal(t, 1, journal.confirms)
 			var count int
 			require.NoError(t, testDB.QueryRow(`SELECT count(*) FROM files WHERE owner_id=$1`, owner.ID).Scan(&count))
 			require.Zero(t, count, "stage 4 must never create visible files")
 			success := mode == "success" || mode == "lost COMMIT response" || mode == "admission timeout"
 			if success {
+				require.Equal(t, 2, journal.confirms)
 				require.NoError(t, got.err)
 				require.Equal(t, 1, blobs.calls)
 				op := got.staged.Operation
@@ -186,6 +186,7 @@ func TestIsolatedAdmissionCommitRollbackAndTimeout(t *testing.T) {
 				sum := sha256.Sum256(data)
 				require.Equal(t, sum[:], got.staged.Content.SHA256)
 			} else {
+				require.Equal(t, 1, journal.confirms)
 				require.Error(t, got.err)
 				require.Zero(t, blobs.calls)
 				objects := 0

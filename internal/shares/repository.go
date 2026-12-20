@@ -51,42 +51,45 @@ func (r *PostgresRepository) WithTx(q database.Querier) Repository {
 }
 
 func (r *PostgresRepository) Create(ctx context.Context, s Share) (Share, error) {
-	if r.maxShares > 0 {
-		if db, ok := r.db.(*sql.DB); ok {
-			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-			if err != nil {
-				return Share{}, err
-			}
-			defer tx.Rollback()
-			bound := &PostgresRepository{db: tx, maxShares: r.maxShares}
-			created, err := bound.Create(ctx, s)
-			if err != nil {
-				return Share{}, err
-			}
-			if err := tx.Commit(); err != nil {
-				return Share{}, err
-			}
-			return created, nil
-		}
-		var owner uuid.UUID
-		err := r.db.QueryRowContext(ctx, `SELECT owner_id FROM files WHERE id=$1 AND deleted_at IS NULL`, s.FileID).Scan(&owner)
-		if errors.Is(err, sql.ErrNoRows) {
-			return Share{}, apperr.NotFound("file not found")
-		}
+	if db, ok := r.db.(*sql.DB); ok {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return Share{}, err
 		}
-		// Same owner-first serialization as file/folder mutations and uploads.
-		if err := r.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, owner).Scan(&owner); err != nil {
+		defer tx.Rollback()
+		bound := &PostgresRepository{db: tx, maxShares: r.maxShares}
+		created, err := bound.Create(ctx, s)
+		if err != nil {
 			return Share{}, err
 		}
-		var live bool
-		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL)`, s.FileID, owner).Scan(&live); err != nil {
+		if err := tx.Commit(); err != nil {
 			return Share{}, err
 		}
-		if !live {
+		return created, nil
+	}
+	var owner uuid.UUID
+	err := r.db.QueryRowContext(ctx, `SELECT owner_id FROM files WHERE id=$1 AND deleted_at IS NULL`, s.FileID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Share{}, apperr.NotFound("file not found")
+	}
+	if err != nil {
+		return Share{}, err
+	}
+	// Same owner-first serialization as file/folder mutations and uploads.
+	if err := r.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deletion_started_at IS NULL FOR UPDATE`, owner).Scan(&owner); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return Share{}, apperr.NotFound("file not found")
 		}
+		return Share{}, err
+	}
+	var live bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL)`, s.FileID, owner).Scan(&live); err != nil {
+		return Share{}, err
+	}
+	if !live {
+		return Share{}, apperr.NotFound("file not found")
+	}
+	if r.maxShares > 0 {
 		var n int64
 		if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM shares s JOIN files f ON f.id=s.file_id WHERE f.owner_id=$1`, owner).Scan(&n); err != nil {
 			return Share{}, err
@@ -101,7 +104,7 @@ func (r *PostgresRepository) Create(ctx context.Context, s Share) (Share, error)
 		RETURNING ` + shareReturning
 
 	var created Share
-	err := r.db.QueryRowContext(ctx, query, s.ID, s.FileID, s.TokenHash, s.ExpiresAt).Scan(
+	err = r.db.QueryRowContext(ctx, query, s.ID, s.FileID, s.TokenHash, s.ExpiresAt).Scan(
 		&created.ID, &created.FileID, &created.ExpiresAt, &created.CreatedAt,
 	)
 	if err != nil {
@@ -140,6 +143,24 @@ func (r *PostgresRepository) ByTokenHash(ctx context.Context, hash []byte, now t
 // DeleteForOwner revokes a share. Revocation remains possible after the file was
 // soft-deleted so the owner can always kill their links.
 func (r *PostgresRepository) DeleteForOwner(ctx context.Context, ownerID, id uuid.UUID) (bool, error) {
+	if db, ok := r.db.(*sql.DB); ok {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		removed, err := (&PostgresRepository{db: tx, maxShares: r.maxShares}).DeleteForOwner(ctx, ownerID, id)
+		if err != nil {
+			return false, err
+		}
+		return removed, tx.Commit()
+	}
+	if err := r.db.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deletion_started_at IS NULL FOR UPDATE`, ownerID).Scan(&ownerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
 	const query = `
 		DELETE FROM shares s
 		USING files f

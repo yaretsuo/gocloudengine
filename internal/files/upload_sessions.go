@@ -102,6 +102,9 @@ func (r *UploadOperations) ListSessions(ctx context.Context, owner uuid.UUID, li
 // key and admitting a new operation. Session and T1 reservations commit together.
 func (r *UploadOperations) StartSession(ctx context.Context, owner, id uuid.UUID, in UploadIntent, maxBytes int64) (s UploadSession, err error) {
 	err = r.WithTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		if e := tx.requireAdmission(); e != nil {
+			return e
+		}
 		found, e := tx.sessionByRequest(in.Session.RequestID)
 		if !apperr.IsNotFound(e) {
 			s = found
@@ -128,6 +131,9 @@ func (r *UploadOperations) StartSession(ctx context.Context, owner, id uuid.UUID
 // ResolveSessionStart checks committed intent after an uncertain T1.
 func (r *UploadOperations) ResolveSessionStart(ctx context.Context, owner, id uuid.UUID, in UploadIntent) (s UploadSession, err error) {
 	err = r.WithResolutionTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		if e := tx.requireAdmission(); e != nil {
+			return e
+		}
 		var e error
 		s, e = tx.sessionByRequest(in.Session.RequestID)
 		if e != nil {
@@ -172,6 +178,9 @@ func (r *UploadOperations) sessionTransaction(ctx context.Context, owner, id uui
 	err = r.WithResolutionTx(ctx, owner, id, func(tx *UploadOperationTx) error {
 		var e error
 		s, e = tx.session()
+		if e == nil && !cancel && s.State == UploadPending {
+			e = tx.requireAdmission()
+		}
 		if e != nil || !cancel || s.State != UploadPending {
 			return e
 		}
@@ -191,6 +200,9 @@ func (r *UploadOperations) sessionTransaction(ctx context.Context, owner, id uui
 // concurrent cancel or expiry wins if it serialized first.
 func (r *UploadOperations) AcknowledgePart(ctx context.Context, owner, id uuid.UUID, from, to int64, hash []byte) (s UploadSession, err error) {
 	err = r.WithTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		if e := tx.requireAdmission(); e != nil {
+			return e
+		}
 		result, e := tx.tx.ExecContext(ctx, `UPDATE upload_operations SET confirmed_bytes=$4,prefix_sha256=$5,
 			idle_until=LEAST(expires_at,clock_timestamp()+idle_timeout_us*interval '1 microsecond'),updated_at=clock_timestamp()
 			WHERE owner_id=$1 AND id=$2 AND session_request_id IS NOT NULL AND state='pending'

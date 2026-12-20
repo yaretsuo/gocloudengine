@@ -53,11 +53,17 @@ func (j *journalStub) ConfirmPendingUpload(ctx context.Context, owner, id uuid.U
 }
 
 type storageRecorder struct {
+	opMu     sync.Mutex
 	mu       sync.Mutex
 	calls    int
 	data     []byte
 	identity storage.UploadIdentity
 	failure  error
+}
+
+func (s *storageRecorder) LockUpload(uuid.UUID, bool) (func(), error) {
+	s.opMu.Lock()
+	return s.opMu.Unlock, nil
 }
 
 func (s *storageRecorder) PutUpload(ctx context.Context, id storage.UploadIdentity, r io.Reader) (int64, error) {
@@ -175,7 +181,11 @@ func TestAdmissionConfirmationBeforeAnyStorageWrite(t *testing.T) {
 				}
 			}
 			require.Equal(t, 1, j.creates)
-			require.Equal(t, 1, j.confirms)
+			if mode == "success" || mode == "lost commit response" || mode == "storage failure" {
+				require.Equal(t, 2, j.confirms)
+			} else {
+				require.Equal(t, 1, j.confirms)
+			}
 		})
 	}
 }
@@ -216,7 +226,7 @@ func TestBlockedHTTPReadsRespectPhaseDeadlines(t *testing.T) {
 				close(done)
 			}
 			if phase == "body cancellation" {
-				require.Eventually(t, func() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.confirms == 1 }, time.Second, time.Millisecond)
+				require.Eventually(t, func() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.confirms == 2 }, time.Second, time.Millisecond)
 				cancel()
 			}
 			got := resultWithin(t, results)
@@ -234,7 +244,7 @@ func TestBlockedHTTPReadsRespectPhaseDeadlines(t *testing.T) {
 				require.Zero(t, s.calls)
 			} else {
 				require.Equal(t, 1, j.creates)
-				require.Equal(t, 1, j.confirms)
+				require.Equal(t, 2, j.confirms)
 			}
 		})
 	}
@@ -308,4 +318,39 @@ func TestReceiverPreservesCompletionError(t *testing.T) {
 	require.ErrorIs(t, got.err, want)
 	require.Equal(t, files.UploadPending, got.result.Operation.State)
 	require.Equal(t, 1, s.calls)
+}
+
+// A store wrapper must expose the same operation lock as its underlying
+// storage. This journal refuses admission while testing that lock is held.
+type lockedAdmissionJournal struct {
+	*journalStub
+	store *storageRecorder
+	t     *testing.T
+}
+
+func (j lockedAdmissionJournal) ConfirmPendingUpload(ctx context.Context, owner, id uuid.UUID) (files.PendingConfirmation, error) {
+	if j.store.opMu.TryLock() {
+		j.store.opMu.Unlock()
+		j.t.Error("second admission occurred without the filesystem lock")
+	}
+	return j.journalStub.ConfirmPendingUpload(ctx, owner, id)
+}
+
+func TestReceiverSecondAdmissionUnderLockDeniesStorageWrite(t *testing.T) {
+	owner, id := uuid.New(), uuid.New()
+	identity := storage.UploadIdentity{OperationID: id, Key: storage.NewKey()}
+	store := &storageRecorder{}
+	journal := &journalStub{}
+	require.NoError(t, journal.CreatePendingUpload(t.Context(), owner, id, files.UploadIntent{StorageKey: identity.Key, FileID: uuid.New(), TTL: time.Hour}))
+	_, err := journal.ConfirmPendingUpload(t.Context(), owner, id)
+	require.NoError(t, err)
+	journal.confirmErr = files.ErrUploadTerminal
+	receiver, err := NewReceiver(lockedAdmissionJournal{journal, store, t}, store, testPolicy())
+	require.NoError(t, err)
+	_, err = receiver.putUpload(t.Context(), owner, identity, strings.NewReader("late"))
+	require.ErrorIs(t, err, files.ErrUploadTerminal)
+	require.Equal(t, 2, journal.confirms)
+	require.Zero(t, store.calls)
+	require.True(t, store.opMu.TryLock())
+	store.opMu.Unlock()
 }

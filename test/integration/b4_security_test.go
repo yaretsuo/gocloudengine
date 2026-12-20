@@ -351,6 +351,7 @@ func TestB4AuthAPIDisableAndLogoutUsedToken(t *testing.T) {
 func TestB4MigrationPreservesFactorAndInvalidatesLegacySessions(t *testing.T) {
 	s := newRecoveryFixture(t)
 	b4Account(t, s, "")
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 17
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 16
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 15
@@ -381,6 +382,7 @@ func TestB4MigrationPreservesFactorAndInvalidatesLegacySessions(t *testing.T) {
 	require.Error(t, err)
 	_, err = b4Service(s.db).Login(t.Context(), user.Email, testPassword, b4Code(t, b4Secret, 0), "")
 	require.NoError(t, err)
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 17
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 16
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 15

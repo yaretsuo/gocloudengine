@@ -10,6 +10,19 @@ import (
 // helpers remain available for empty, disposable test databases. Stop writers
 // before checking: a concurrent legacy binary cannot be fenced by this check.
 func GuardUploadRollback(ctx context.Context, db *sql.DB) error {
+	var deletionSchema bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='users' AND column_name='deletion_started_at')`).Scan(&deletionSchema); err != nil {
+		return err
+	}
+	if deletionSchema {
+		var started bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE deletion_started_at IS NOT NULL)`).Scan(&started); err != nil {
+			return err
+		}
+		if started {
+			return fmt.Errorf("migration rollback refused: irreversible account deletion was admitted; restore a paired backup for rollback")
+		}
+	}
 	var exists bool
 	if err := db.QueryRowContext(ctx, `SELECT to_regclass('upload_operations') IS NOT NULL`).Scan(&exists); err != nil {
 		return err

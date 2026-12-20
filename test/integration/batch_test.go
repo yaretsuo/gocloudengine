@@ -348,8 +348,8 @@ func TestBatchCopyFailures(t *testing.T) {
 					}
 					want = 503
 				case "wire", "unresolved":
-					// T1, confirmation, preflight, then the actual publication COMMIT.
-					db, flag := dropCommitReply(t, f.dsn, 4)
+					// T1, confirmation, filesystem-locked confirmation, preflight, then the publication COMMIT.
+					db, flag := dropCommitReply(t, f.dsn, 5)
 					dropped = flag.Load
 					j = files.NewUploadOperations(db)
 					if mode == "unresolved" {

@@ -26,6 +26,9 @@ func (r *UploadOperations) CreatePendingUpload(ctx context.Context, owner, id uu
 }
 
 func (r *UploadOperations) admitUpload(tx *UploadOperationTx, in UploadIntent) error {
+	if err := tx.requireAdmission(); err != nil {
+		return err
+	}
 	ctx, owner := tx.ctx, tx.ownerID
 	if r.capacity > 0 || r.disk != nil {
 		// All admissions take this after users and before the operation.
@@ -144,6 +147,9 @@ func (r *UploadOperations) reserveDisk(tx *UploadOperationTx, charge int64) erro
 func (r *UploadOperations) ConfirmPendingUpload(ctx context.Context, owner, id uuid.UUID) (PendingConfirmation, error) {
 	var result PendingConfirmation
 	err := r.WithTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		if err := tx.requireAdmission(); err != nil {
+			return err
+		}
 		op, err := tx.Lock()
 		if err != nil {
 			return err

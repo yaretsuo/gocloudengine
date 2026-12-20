@@ -25,6 +25,7 @@ type Action string
 // Account operation and audit actions.
 const (
 	ActionCreateUser       Action = "create_user"
+	ActionDeleteUser       Action = "delete_user"
 	ActionUpdateUser       Action = "update_user"
 	ActionResetPassword    Action = "reset_password"
 	ActionChangePassword   Action = "change_password"

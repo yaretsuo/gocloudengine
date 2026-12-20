@@ -234,6 +234,17 @@ func (l *Local) publish(tmp, key string) error {
 // DeleteUpload removes only this identity's managed attempts and final key.
 // The storage lock fences resumable and production multipart writers.
 func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
+	return l.deleteUpload(ctx, id, true)
+}
+
+// DeleteCommittedUploadStage is authorized only by an account-deletion ticket
+// for a committed upload whose file references have been purged. The final
+// key must already be absent; this method never removes a committed blob.
+func (l *Local) DeleteCommittedUploadStage(ctx context.Context, id UploadIdentity) error {
+	return l.deleteUpload(ctx, id, false)
+}
+
+func (l *Local) deleteUpload(ctx context.Context, id UploadIdentity, removeObject bool) error {
 	if l.readOnly {
 		return ErrReadOnly
 	}
@@ -249,6 +260,13 @@ func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
 		return err
 	}
 	defer unlock()
+	if !removeObject {
+		if _, err := l.root.Lstat(filepath.FromSlash(id.Key)); err == nil {
+			return ErrStageIntegrity
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	// A restored/malformed namespace must not redirect identity cleanup into
 	// another key's shard. The storage root is exclusively managed by the app;
 	// hostile concurrent filesystem mutation is outside that trust contract.
@@ -302,8 +320,10 @@ func (l *Local) DeleteUpload(ctx context.Context, id UploadIdentity) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		errs = append(errs, err)
 	}
-	if err := l.Delete(ctx, id.Key); err != nil {
-		errs = append(errs, err)
+	if removeObject {
+		if err := l.Delete(ctx, id.Key); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := l.removeEmptyUploadDirs(dir); err != nil {
 		errs = append(errs, err)
@@ -420,4 +440,30 @@ func (r *ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.r.Read(p)
+}
+
+// VerifyAccountUploadCleanup requires an exclusive operation lock and checks
+// both the immutable object key and the managed staging namespace. Unknown
+// staging entries are never removed by this verification.
+func (l *Local) VerifyAccountUploadCleanup(ctx context.Context, id UploadIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir, err := uploadTempDirectory(id)
+	if err != nil {
+		return err
+	}
+	unlock, err := l.LockUpload(id.OperationID, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for _, name := range []string{filepath.FromSlash(id.Key), filepath.Dir(dir)} {
+		if _, err := l.root.Lstat(name); err == nil {
+			return ErrStageIntegrity
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }

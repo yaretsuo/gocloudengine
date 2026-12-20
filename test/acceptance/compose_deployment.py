@@ -185,12 +185,41 @@ def resume_upload(stack, access, path, prefix, chunk, tail):
     assert hashlib.sha256(body).digest() == expected.digest()
 
 
+def seed_deletion_account(stack, email, owner_email):
+    # Synthetic test identity, using the existing fixture password hash.
+    return stack.sql(f"INSERT INTO users(email,password_hash,quota_bytes) "
+                     f"SELECT '{email}',password_hash,quota_bytes FROM users WHERE email='{owner_email}' RETURNING id").decode()
+
+
+def admit_deletion_fixture(stack, owner, delay="0 seconds"):
+    # Establish a committed deletion fixture while controlling worker timing.
+    # The administrative HTTP admission and reauthentication are tested separately.
+    stack.sql(f"""BEGIN;
+        UPDATE users SET deletion_started_at=clock_timestamp(),deletion_next_at=clock_timestamp()+interval '{delay}',
+            blocked_at=clock_timestamp(),role='user',password_hash='!deleted',password_change_required=false,
+            otp_secret=NULL,otp_secret_pending=NULL,otp_pending_until=NULL,otp_last_step=NULL,
+            security_version=security_version+1 WHERE id='{owner}';
+        DELETE FROM admin_confirmations WHERE admin_id='{owner}';
+        INSERT INTO admin_audit(id,source,target_id,action) VALUES(gen_random_uuid(),'web','{owner}','delete_user');
+        COMMIT;""")
+
+
+def wait_deleted(stack, owner):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if stack.sql(f"SELECT deleted_at IS NOT NULL AND email IS NULL FROM users WHERE id='{owner}'") == b"t":
+            return
+        time.sleep(.5)
+    raise AssertionError("account cleanup did not complete")
+
+
 def drill(source, restored, archive):
     source.compose("up", "-d", input=b"y\ny\ny\n")
     source.start()
     assert source.request("/readyz")[0] == 200
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"18|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"19|f"
     assert source.sql("SHOW server_version_num") == b"160016"
+    assert source.sql("SELECT has_table_privilege('gce_runtime','users','DELETE,TRUNCATE')") == b"f"
     assert source.request("/login")[0] == 303
     status, page = source.request("/setup")
     assert status == 200 and b"Create administrator" in page
@@ -251,16 +280,39 @@ def drill(source, restored, archive):
     assert source.request("/setup")[0] == 404
     assert source.request(download, token=access) == (200, payload)
     assert source.request(download, token=source.login(winner, password)) == (200, payload)
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"18|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"19|f"
 
     chunk, tail = b"x" * (32 << 20), b"restored upload"
     session, prefix = start_upload(source, access, chunk, tail)
     blocked = source.operations("run", "--rm", "--no-deps", "-T", "backup",
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     assert blocked.returncode != 0 and not blocked.stdout and b"storage is busy" in blocked.stderr
+    completed = seed_deletion_account(source, "completed-deletion@example.invalid", winner)
+    admit_deletion_fixture(source, completed)
+    wait_deleted(source, completed)
+    deleting_email = "deleting-fixture@example.invalid"
+    deleting = seed_deletion_account(source, deleting_email, winner)
+    deleting_access = source.login(deleting_email, password)
+    status, deleted_body = source.request("/api/v1/files", token=deleting_access, data=multipart,
+                                          headers={"Content-Type": "multipart/form-data; boundary=gce"})
+    assert status == 201
+    deleted_file = json.loads(deleted_body)["id"]
+    deleting_session, _ = start_upload(source, deleting_access, chunk, tail)
+    deleting_session = deleting_session.rsplit("/", 1)[1]
     source.compose("stop", "app")
+    admit_deletion_fixture(source, deleting, "1 hour")
+    source.start()
+    assert source.sql(f"SELECT deleted_at IS NULL AND deletion_started_at IS NOT NULL FROM users WHERE id='{deleting}'") == b"t"
+    assert source.request(f"/api/v1/files/{deleted_file}/content", token=deleting_access)[0] == 401
+    source.compose("stop", "app")
+    source.compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "60", input=b"y\ny\ny\n")
+    assert source.sql(f"SELECT deleted_at IS NULL AND deletion_started_at IS NOT NULL FROM users WHERE id='{deleting}'") == b"t"
+    source.compose("stop", "app")
+    # The restored worker must automatically resume an eligible deletion.
+    source.sql(f"UPDATE users SET deletion_next_at=clock_timestamp() WHERE id='{deleting}'")
     with archive.open("xb") as output:
         source.operations("run", "--rm", "--no-deps", "-T", "backup", stdout=output)
+    source.compose("stop", "db", "bootstrap-gateway")
     restored.start("db")
     restored.operations("run", "--rm", "--no-deps", "-T", "db-bootstrap")
     bad = restored.operations("run", "--rm", "--no-deps", "-T", "restore",
@@ -275,7 +327,15 @@ def drill(source, restored, archive):
     access = restored.login(winner, password)
     assert restored.request(download, token=access) == (200, payload)
     resume_upload(restored, access, session, prefix, chunk, tail)
-    print("PASS: PostgreSQL 16.16, schema 18, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
+    wait_deleted(restored, deleting)
+    assert restored.sql(f"SELECT deleted_at IS NOT NULL AND email IS NULL FROM users WHERE id='{completed}'") == b"t"
+    assert restored.sql(f"SELECT count(*) FROM files WHERE owner_id='{deleting}'") == b"0"
+    assert restored.sql(f"SELECT state,account_cleanup_confirmed,disk_reserved_bytes IS NULL FROM upload_operations WHERE id='{deleting_session}'") == b"aborted|t|t"
+    assert restored.sql(f"SELECT count(*) FROM upload_operations WHERE owner_id='{deleting}' AND state='committed'") == b"1"
+    restored.compose("stop", "app")
+    restored.operations("run", "--rm", "--no-deps", "-T", "backup", stdout=subprocess.DEVNULL)
+    print("PASS: Deleting/Deleted backup and restore, persistent journal and resumed cleanup")
+    print("PASS: PostgreSQL 16.16, schema 19, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
 
 
 def main():

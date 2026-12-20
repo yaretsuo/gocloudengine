@@ -19,7 +19,10 @@ const maxPageSize = 100
 
 type accountView struct {
 	ID                     uuid.UUID  `json:"id"`
-	Email                  string     `json:"email"`
+	Email                  *string    `json:"email"`
+	DeletionStartedAt      *time.Time `json:"deletion_started_at,omitempty"`
+	DeletedAt              *time.Time `json:"deleted_at,omitempty"`
+	DeletionErrorCode      string     `json:"deletion_error_code,omitempty"`
 	Role                   users.Role `json:"role"`
 	BlockedAt              *time.Time `json:"blocked_at"`
 	QuotaBytes             quotaJSON  `json:"quota_bytes"`
@@ -37,11 +40,11 @@ func (q quotaJSON) MarshalJSON() ([]byte, error) {
 	return []byte(strconv.Quote(strconv.FormatInt(int64(q), 10))), nil
 }
 
-const accountColumns = "id,email,role,blocked_at,quota_bytes,created_at,password_change_required,COALESCE(otp_secret,'')<>''"
+const accountColumns = "id,email,role,blocked_at,quota_bytes,created_at,password_change_required,COALESCE(otp_secret,'')<>'',deletion_started_at,deleted_at,COALESCE(deletion_error_code,'')"
 
 func scanAccount(row interface{ Scan(...any) error }) (accountView, error) {
 	var u accountView
-	err := row.Scan(&u.ID, &u.Email, &u.Role, &u.BlockedAt, &u.QuotaBytes, &u.CreatedAt, &u.PasswordChangeRequired, &u.TOTPEnabled)
+	err := row.Scan(&u.ID, &u.Email, &u.Role, &u.BlockedAt, &u.QuotaBytes, &u.CreatedAt, &u.PasswordChangeRequired, &u.TOTPEnabled, &u.DeletionStartedAt, &u.DeletedAt, &u.DeletionErrorCode)
 	return u, err
 }
 
@@ -90,7 +93,7 @@ type accountFilters struct {
 
 // A literal case-insensitive substring keeps wildcard characters in emails literal.
 const accountPageSQL = `FROM users
-		WHERE id>$1 AND ($2='' OR strpos(email,lower($2))>0)
+		WHERE deleted_at IS NULL AND id>$1 AND ($2='' OR strpos(email,lower($2))>0)
 		  AND ($3='' OR role=$3) AND ($4::boolean IS NULL OR (blocked_at IS NOT NULL)=$4)
 		ORDER BY id LIMIT $5`
 

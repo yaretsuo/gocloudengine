@@ -33,7 +33,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE gce_migration IN SCHEMA public REVOKE ALL ON T
 -- pg_restore --no-acl recreates functions with the restoring role's defaults.
 ALTER DEFAULT PRIVILEGES FOR ROLE gce_migration REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 SELECT format('GRANT SELECT,INSERT,UPDATE,DELETE ON public.%I TO gce_runtime',tablename)
- FROM pg_tables WHERE schemaname='public' AND tablename IN ('users','refresh_tokens','folders','files','shares') \gexec
+ FROM pg_tables WHERE schemaname='public' AND tablename IN ('refresh_tokens','folders','files','shares') \gexec
+SELECT 'GRANT SELECT,INSERT,UPDATE ON public.users TO gce_runtime'
+ WHERE to_regclass('public.users') IS NOT NULL \gexec
 SELECT 'GRANT SELECT,INSERT,UPDATE ON public.upload_operations TO gce_runtime'
  WHERE to_regclass('public.upload_operations') IS NOT NULL \gexec
 SELECT 'GRANT SELECT ON public.schema_migrations TO gce_runtime'

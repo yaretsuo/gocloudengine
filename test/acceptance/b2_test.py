@@ -126,7 +126,7 @@ class BackupVerification(unittest.TestCase):
         hashes = backup.verify(self.root)
         self.assertEqual(hashes[extra.name], hashes[extra.linkname])
 
-    def test_resumable_prefix_is_verified_in_schema_15_and_16(self):
+    def test_resumable_prefix_is_verified_in_supported_schemas(self):
         operation = "01234567-1234-1234-1234-123456789abc"
         key = "ef/ab/" + operation
         chunk = 1 << 20
@@ -140,7 +140,7 @@ class BackupVerification(unittest.TestCase):
                                chunk_bytes=chunk, prefix_sha256="\\x" + prefix)
         self.write_rows()
 
-        for version in (15, 16):
+        for version in (15, 16, 19):
             with self.subTest(version=version):
                 for payload in (body, b"y" + body[1:]):
                     self.archive()

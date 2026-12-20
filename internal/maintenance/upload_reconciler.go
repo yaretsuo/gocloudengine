@@ -403,7 +403,7 @@ func (r *UploadReconciler) process(ctx context.Context, job uploadJob) (err erro
 	} else if ioCtx.Err() != nil {
 		err = ioCtx.Err()
 	} else {
-		err = r.blobs.DeleteUpload(ioCtx, ticket.Identity)
+		err = deleteConfirmedUpload(ioCtx, r.blobs, ticket)
 	}
 	stop()
 	r.mu.Lock()

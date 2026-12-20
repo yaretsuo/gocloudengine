@@ -17,13 +17,14 @@ import (
 
 type gatedAdmission struct {
 	journalStub
+	once    sync.Once
 	phase   string
 	entered chan struct{}
 	release chan struct{}
 }
 
 func (j *gatedAdmission) wait(ctx context.Context) error {
-	close(j.entered)
+	j.once.Do(func() { close(j.entered) })
 	select {
 	case <-j.release:
 		return nil

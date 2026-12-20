@@ -172,7 +172,8 @@ func TestProductionUploadFaultResponses(t *testing.T) {
 						if err != nil {
 							return nil, err
 						}
-						return &commitReplyDropConn{Conn: conn, commits: &commits, dropped: &dropped, dropAt: 4}, nil
+						// T1, two confirmations (including the filesystem fence), preflight, T2.
+						return &commitReplyDropConn{Conn: conn, commits: &commits, dropped: &dropped, dropAt: 5}, nil
 					}
 					db := stdlib.OpenDB(*cfg)
 					t.Cleanup(func() { db.Close() })

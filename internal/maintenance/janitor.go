@@ -61,6 +61,7 @@ type Service struct {
 	storage                                                    storage.Storage
 	tokens                                                     TokenCleaner
 	admin                                                      AdminCleaner
+	deletion                                                   *accountDeletion
 	auditRetention                                             time.Duration
 	retention                                                  time.Duration
 	batch                                                      int
@@ -125,6 +126,12 @@ func (s *Service) Wake() {
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var deletionTicks <-chan time.Time
+	if s.deletion != nil {
+		t := time.NewTicker(deletionInterval)
+		defer t.Stop()
+		deletionTicks = t.C
+	}
 	var next <-chan time.Time
 	schedule := func() {
 		if next == nil {
@@ -157,6 +164,14 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 			run(false)
+		case <-deletionTicks:
+			if s.mu.TryLock() {
+				err := s.runAccountDeletion(ctx)
+				s.mu.Unlock()
+				if err != nil {
+					s.log.Warn("account deletion cleanup deferred", "error", err)
+				}
+			}
 		case <-s.wake:
 			retries = 2
 			schedule()
@@ -221,6 +236,9 @@ func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
 			s.budgetPasses.Add(1)
 		}
 	}()
+	if err := s.runAccountDeletion(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	files, err := s.purgeFiles(ctx, cutoff, &stats)
 	stats.Files = files
 	if err != nil {

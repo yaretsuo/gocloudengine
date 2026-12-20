@@ -238,6 +238,15 @@ before making changes. Each administrative write requires your current password
 and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
 password and must choose a permanent password before a session is issued.
 
+With schema 19, **Administration → Users → Delete account** permanently disables another
+account after password/TOTP confirmation. Sessions, new downloads, shares and
+new writes are denied as soon as the deletion is committed. Already-open download
+streams may finish within their existing HTTP deadlines. Background cleanup
+resumes after restart and removes files, folders, trash and upload reservations.
+The email is released after cleanup completes. Historical UUIDs, upload journal,
+audit and backups remain subject to their existing retention policies. The action
+cannot be undone and cannot target the signed-in administrator.
+
 If the sole active administrator loses TOTP, run
 `app user recover-admin-totp --email you@example.com` from a local Linux TTY.
 Supply the current password, add the displayed key to the new authenticator and
@@ -391,7 +400,7 @@ storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier 
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
 CI runs the administration suite and all four real workspace E2E scenarios in
-Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 18.
+Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 19.
 The workspace checks cover the file lifecycle, partial group Copy, native ZIP
 and independent public sharing and revocation. Both browsers also cover password change and Account
 Settings Back/Forward, with required back-forward cache restores in selected Chromium

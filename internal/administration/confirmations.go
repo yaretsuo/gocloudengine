@@ -122,7 +122,8 @@ func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity
 		return err
 	}
 	hash := sha256.Sum256([]byte(token))
-	return c.admin.Write(ctx, func(ctx context.Context, q database.Querier) (*AuditEvent, error) {
+	repeatedDeletion := false
+	err = c.admin.Write(ctx, func(ctx context.Context, q database.Querier) (*AuditEvent, error) {
 		foundTarget, err := lockOperationAccounts(ctx, q, session, operation.TargetID())
 		if err != nil {
 			return nil, err
@@ -139,6 +140,22 @@ func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity
 		if operation.Action() != ActionCreateUser && !foundTarget {
 			return nil, apperr.NotFound("target account not found")
 		}
+		if operation.Action() != ActionCreateUser {
+			var deleting bool
+			if err := q.QueryRowContext(ctx, `SELECT deletion_started_at IS NOT NULL FROM users WHERE id=$1`, operation.TargetID()).Scan(&deleting); err != nil {
+				return nil, err
+			}
+			if operation.Action() == ActionDeleteUser && operation.TargetID() == session.UserID {
+				return nil, apperr.Conflict("cannot delete your own account")
+			}
+			if deleting {
+				if operation.Action() == ActionDeleteUser {
+					repeatedDeletion = true
+					return nil, nil
+				}
+				return nil, apperr.Conflict("account deletion is irreversible")
+			}
+		}
 		event, err := change(ctx, q, operation)
 		if err != nil {
 			return nil, err
@@ -148,7 +165,7 @@ func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity
 			// These events carry only operation and identity metadata.
 			event = AuditEvent{}
 		}
-		if operation.Action() == ActionUpdateUser {
+		if operation.Action() == ActionUpdateUser || operation.Action() == ActionDeleteUser {
 			count, err := activeAdminCount(ctx, q)
 			if err != nil {
 				return nil, err
@@ -164,6 +181,17 @@ func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity
 		}
 		return &event, nil
 	})
+	// A repeat has no new audit event, but its confirmation consumption still
+	// commits. Only resolve after this request passed all checks and reached
+	// the no-op branch. A replay rejected before that branch stays rejected.
+	if err != nil && repeatedDeletion {
+		resolve, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if c.admin.confirmRepeatedDeletion(resolve, operation.TargetID(), hash[:]) {
+			return nil
+		}
+	}
+	return err
 }
 
 func (c *Confirmations) requestMAC(operation Operation) ([]byte, error) {

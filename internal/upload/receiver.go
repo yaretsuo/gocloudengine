@@ -20,14 +20,21 @@ type Journal interface {
 	ConfirmPendingUpload(context.Context, uuid.UUID, uuid.UUID) (files.PendingConfirmation, error)
 }
 
+// LockedUploadStorage requires an operation lock from every upload backend.
+// Wrappers must forward it to the same storage namespace as PutUpload.
+type LockedUploadStorage interface {
+	storage.UploadStorage
+	LockUpload(uuid.UUID, bool) (func(), error)
+}
+
 type Receiver struct {
 	journal Journal
-	blobs   storage.UploadStorage
+	blobs   LockedUploadStorage
 	policy  Policy
 	budgets Budgets
 }
 
-func NewReceiver(journal Journal, blobs storage.UploadStorage, policy Policy) (*Receiver, error) {
+func NewReceiver(journal Journal, blobs LockedUploadStorage, policy Policy) (*Receiver, error) {
 	b, err := policy.Budgets()
 	if err != nil {
 		return nil, err
@@ -48,7 +55,7 @@ type StagedUpload struct {
 
 // StageHTTP is an isolated building block, not a registered endpoint. Every call
 // owns fresh, private IDs: no resume-by-ID, takeover or second writer API exists.
-// Both metadata transactions finish before PutUpload. The HTTP/1 connection is
+// Admission and the locked recheck finish before PutUpload. The HTTP/1 connection is
 // deliberately closed so unfinished multipart input cannot outlive its budget.
 func (r *Receiver) StageHTTP(w http.ResponseWriter, request *http.Request, owner uuid.UUID, folder *uuid.UUID) (result StagedUpload, err error) {
 	return r.receiveHTTP(w, request, owner, folder, nil)
@@ -189,7 +196,7 @@ func (r *Receiver) receiveHTTP(w http.ResponseWriter, request *http.Request, own
 		return result, readCtx.Err()
 	}
 	hash := sha256.New()
-	written, err := r.blobs.PutUpload(putCtx, storage.UploadIdentity{OperationID: id, Key: key}, io.TeeReader(sniffed, hash))
+	written, err := r.putUpload(putCtx, owner, storage.UploadIdentity{OperationID: id, Key: key}, io.TeeReader(sniffed, hash))
 	if err != nil {
 		var app *apperr.Error
 		if limit < r.policy.MaxUploadBytes && errors.As(err, &app) && app.Code == "payload_too_large" {
@@ -214,6 +221,30 @@ func (r *Receiver) receiveHTTP(w http.ResponseWriter, request *http.Request, own
 		return result, complete(ctx, result)
 	}
 	return result, nil
+}
+
+// Acquire the filesystem lock before checking pending state under the database
+// owner lock. Cleanup uses the same filesystem lock after its SQL transaction
+// commits, so a delayed writer cannot publish after confirmed cleanup.
+func (r *Receiver) putUpload(ctx context.Context, owner uuid.UUID, id storage.UploadIdentity, body io.Reader) (int64, error) {
+	unlock, err := r.blobs.LockUpload(id.OperationID, false)
+	if err != nil {
+		return 0, err
+	}
+	if unlock == nil {
+		return 0, fmt.Errorf("upload storage did not provide an operation lock")
+	}
+	defer unlock()
+	check, cancel := context.WithTimeout(ctx, r.policy.AdmissionTimeout)
+	confirmed, err := r.journal.ConfirmPendingUpload(check, owner, id.OperationID)
+	cancel()
+	if err != nil {
+		return 0, err
+	}
+	if confirmed.Operation.OwnerID != owner || confirmed.Operation.ID != id.OperationID || confirmed.Operation.StorageKey != id.Key || confirmed.Operation.State != files.UploadPending {
+		return 0, files.ErrUploadTerminal
+	}
+	return r.blobs.PutUpload(ctx, id, body)
 }
 
 type bodyEOFReader struct {

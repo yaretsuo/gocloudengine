@@ -44,6 +44,7 @@ const (
 // Actions recorded in the administrative audit log.
 const (
 	ActionCreateUser       = audit.ActionCreateUser
+	ActionDeleteUser       = audit.ActionDeleteUser
 	ActionUpdateUser       = audit.ActionUpdateUser
 	ActionResetPassword    = audit.ActionResetPassword
 	ActionChangePassword   = audit.ActionChangePassword

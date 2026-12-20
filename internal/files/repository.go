@@ -80,7 +80,7 @@ func (r *PostgresRepository) WithTx(q database.Querier) Repository {
 
 func (r *PostgresRepository) CreateFile(ctx context.Context, f File) (File, error) {
 	query := `INSERT INTO files (owner_id, folder_id, name, size, mime, sha256, storage_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		SELECT $1, $2, $3, $4, $5, $6, $7 FROM users WHERE id=$1 AND deletion_started_at IS NULL FOR UPDATE
 		RETURNING ` + fileColumns
 	return scanFile(r.db.QueryRowContext(ctx, query,
 		f.OwnerID, nullUUID(f.FolderID), f.Name, f.Size, f.MIME, f.SHA256, f.StorageKey,
@@ -89,7 +89,8 @@ func (r *PostgresRepository) CreateFile(ctx context.Context, f File) (File, erro
 
 func (r *PostgresRepository) FileByID(ctx context.Context, ownerID, id uuid.UUID) (File, error) {
 	query := `SELECT ` + fileColumns + ` FROM files
-		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL`
+		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM users WHERE id=$1 AND deletion_started_at IS NULL)`
 	return scanFile(r.db.QueryRowContext(ctx, query, ownerID, id))
 }
 
@@ -219,26 +220,26 @@ func (r *PostgresRepository) FolderOwned(ctx context.Context, ownerID, folderID 
 func (r *PostgresRepository) CreateFolder(ctx context.Context, f Folder) (Folder, error) {
 	// Trash counts until retention physically removes the metadata; moves do
 	// not add rows. Pool calls open a transaction; bound calls keep its owner lock.
-	if r.maxFolders > 0 {
-		if db, ok := r.db.(*sql.DB); ok {
-			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-			if err != nil {
-				return Folder{}, err
-			}
-			defer tx.Rollback()
-			bound := &PostgresRepository{db: tx, maxFolders: r.maxFolders}
-			created, err := bound.CreateFolder(ctx, f)
-			if err != nil {
-				return Folder{}, err
-			}
-			if err := tx.Commit(); err != nil {
-				return Folder{}, err
-			}
-			return created, nil
-		}
-		if err := r.LockOwner(ctx, f.OwnerID); err != nil {
+	if db, ok := r.db.(*sql.DB); ok {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
 			return Folder{}, err
 		}
+		defer tx.Rollback()
+		bound := &PostgresRepository{db: tx, maxFolders: r.maxFolders}
+		created, err := bound.CreateFolder(ctx, f)
+		if err != nil {
+			return Folder{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Folder{}, err
+		}
+		return created, nil
+	}
+	if err := r.LockOwner(ctx, f.OwnerID); err != nil {
+		return Folder{}, err
+	}
+	if r.maxFolders > 0 {
 		var n int64
 		if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM folders WHERE owner_id=$1`, f.OwnerID).Scan(&n); err != nil {
 			return Folder{}, err
@@ -385,7 +386,7 @@ func (r *PostgresRepository) SoftDeleteFolderTree(ctx context.Context, ownerID, 
 }
 
 func (r *PostgresRepository) LockOwner(ctx context.Context, ownerID uuid.UUID) error {
-	const query = `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`
+	const query = `SELECT 1 FROM users WHERE id = $1 AND deletion_started_at IS NULL FOR UPDATE`
 	var one int
 	err := r.db.QueryRowContext(ctx, query, ownerID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -112,7 +112,7 @@ func (s *Service) overviewHTTP(options StatisticsOptions) http.HandlerFunc {
 			err := s.db.QueryRowContext(ctx, `SELECT count(*),
 				count(*) FILTER (WHERE role='admin'),
 				count(*) FILTER (WHERE role='admin' AND blocked_at IS NULL),
-				count(*) FILTER (WHERE blocked_at IS NOT NULL) FROM users`).
+				count(*) FILTER (WHERE blocked_at IS NOT NULL) FROM users WHERE deleted_at IS NULL`).
 				Scan(&totals.Total, &totals.Admins, &totals.ActiveAdmins, &totals.Blocked)
 			if err != nil {
 				httpx.WriteError(w, r, databaseError(ctx, err, "could not count accounts"))
@@ -160,7 +160,7 @@ func (s *Service) securityHTTP(w http.ResponseWriter, r *http.Request) {
 			count(*) FILTER (WHERE password_change_required) AS password_change_required,
 			count(*) FILTER (WHERE COALESCE(otp_secret,'')<>'') AS totp_enabled,
 			count(*) FILTER (WHERE role='admin' AND blocked_at IS NULL AND COALESCE(otp_secret,'')='') AS active_admins_without_totp
-		FROM users
+		FROM users WHERE deleted_at IS NULL
 	), active_families AS (
 		SELECT DISTINCT t.user_id,t.family_id,t.mfa
 		FROM refresh_tokens t JOIN users u ON u.id=t.user_id

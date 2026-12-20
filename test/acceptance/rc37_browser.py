@@ -255,6 +255,155 @@ class Administration(BackendFixture):
         self.page.get_by_role("combobox", name="Status", exact=True).select_option("false")
         expect(self.page.get_by_text("No matching accounts.")).to_be_visible()
 
+    def test_generated_passwords_copy_visibility_and_cleanup(self):
+        self.admin(path="/admin/users")
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        if ENGINE == "chromium":
+            self.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.url)
+        create = page.get_by_role("button", name="Create account")
+        create.click()
+        password = self.dialog.get_by_label("Temporary password", exact=True)
+        generate = self.dialog.get_by_role("button", name="Generate password")
+        copy = self.dialog.get_by_role("button", name="Copy password")
+        reveal = self.dialog.get_by_role("button", name="Show password")
+        expect(copy).to_be_disabled()
+        generate.focus()
+        page.keyboard.press("Enter")
+        first = password.input_value()
+        self.assertRegex(first, r"^[0-9a-f]{32}$")
+        expect(password).to_have_attribute("type", "password")
+        page.keyboard.press("Tab")
+        expect(reveal).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(password).to_have_attribute("type", "text")
+        self.dialog.get_by_role("button", name="Hide password").click()
+        expect(password).to_have_attribute("type", "password")
+        copy.click()
+        if ENGINE == "chromium":
+            expect(self.dialog.get_by_role("status")).to_have_text("Password copied.")
+            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), first)
+        generate.click()
+        generated = password.input_value()
+        self.assertNotEqual(first, generated)
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        page.evaluate("window.testPasswordInput = document.querySelector('#admin-temporary-password')")
+        self.dialog.get_by_role("button", name="Cancel").click()
+        self.assertEqual(page.evaluate("testPasswordInput.value"), "")
+        self.assertEqual(page.evaluate("testPasswordInput.type"), "password")
+        page.locator("#theme-toggle").click()
+        create.click()
+        expect(password).to_have_value("")
+        generate.click()
+        generated = password.input_value()
+        email = "generated-" + uuid.uuid4().hex[:8] + "@example.invalid"
+        self.dialog.get_by_label("Email").fill(email)
+        self.dialog.get_by_role("button", name="Show password").click()
+        page.evaluate("window.testPasswordInput = document.querySelector('#admin-temporary-password')")
+        self.dialog.get_by_role("button", name="Continue").click()
+        self.assertEqual(page.evaluate("testPasswordInput.type"), "password")
+        self.dialog.get_by_role("button", name="Back", exact=True).click()
+        expect(password).to_have_value(generated)
+        self.dialog.get_by_role("button", name="Continue").click()
+        self.confirm("create account", self.code(fresh=True))
+        self.done()
+        self.assertEqual(page.evaluate("testPasswordInput.value"), "")
+        page.get_by_label("Search by email").fill(email)
+        row = page.get_by_role("row").filter(has_text=email)
+        expect(row).to_contain_text("Password change required")
+        user_id = self.sql(f"SELECT id FROM users WHERE email='{email}';")
+        with self.browser.new_context() as context:
+            other = context.new_page()
+            other.goto(self.url + "/login")
+            self.sign_in(other, email, generated, new_password=PERMANENT)
+            other.wait_for_url("**/files")
+            self.open("/admin/security?account_id=" + user_id, "Security")
+            expect(page.get_by_text("Active", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Reset password").click()
+            generate.click()
+            replacement = password.input_value()
+            self.assertRegex(replacement, r"^[0-9a-f]{32}$")
+            copy.click()
+            if ENGINE == "chromium":
+                expect(self.dialog.get_by_role("status")).to_have_text("Password copied.")
+                self.assertEqual(page.evaluate("navigator.clipboard.readText()"), replacement)
+            page.evaluate("window.testPasswordInput = document.querySelector('#admin-temporary-password')")
+            self.dialog.get_by_role("button", name="Continue").click()
+            self.confirm("reset password", self.code(fresh=True))
+            self.done()
+            self.assertEqual(page.evaluate("testPasswordInput.value"), "")
+            expect(page.get_by_text("No active sessions.")).to_be_visible()
+            expect(page.get_by_text("Password change required", exact=True)).to_be_visible()
+            self.restart_server()
+            other.goto(self.url + "/login")
+            self.sign_in(other, email, replacement, new_password=PERMANENT + " again")
+            other.wait_for_url("**/files")
+        # Only the test temporarily retains the detached input to check clearing.
+        page.evaluate("delete window.testPasswordInput")
+
+    def test_secure_account_deletion(self):
+        self.admin(path="/admin/users")
+        email = "deletion-" + uuid.uuid4().hex[:8] + "@example.invalid"
+        target = self.sql(f"""
+            INSERT INTO users(email,password_hash)
+            SELECT '{email}',password_hash FROM users WHERE id='{self.owner}' RETURNING id;
+        """).splitlines()[0]
+        # Hold the committed operation in Deleting until the UI has observed it.
+        self.sql(f"""
+            CREATE FUNCTION browser_hold_account_deletion() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.id='{target}' AND OLD.deletion_started_at IS NULL AND NEW.deletion_started_at IS NOT NULL THEN
+                    NEW.deletion_next_at=clock_timestamp()+interval '1 hour';
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER browser_hold_account_deletion BEFORE UPDATE ON users
+                FOR EACH ROW EXECUTE FUNCTION browser_hold_account_deletion();
+        """)
+        try:
+            page = self.page
+            page.get_by_label("Search by email").fill(email)
+            row = page.get_by_role("row").filter(has_text=email)
+            expect(row).to_be_visible()
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.locator("#theme-toggle").click()
+            row.get_by_label("Actions for " + email).press("Enter")
+            row.get_by_role("button", name="Delete account").click()
+            expect(self.dialog.get_by_role("heading", name="Delete account")).to_be_visible()
+            expect(self.dialog.get_by_text(email, exact=True)).to_be_visible()
+            expect(self.dialog.get_by_text("This permanently removes", exact=False)).to_be_visible()
+            expect(self.dialog.get_by_label("Current password")).to_be_focused()
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
+            page.keyboard.press("Escape")
+            expect(row.get_by_label("Actions for " + email)).to_be_focused()
+            row.get_by_label("Actions for " + email).press("Enter")
+            row.get_by_role("button", name="Delete account").click()
+            self.confirm("delete account", self.code(fresh=True))
+            expect(self.dialog).to_be_hidden()
+            expect(page.locator("#admin-status")).to_contain_text("Account deletion accepted")
+            expect(row.get_by_text("Deleting", exact=True)).to_be_visible()
+            expect(row.get_by_text("Cleanup in progress", exact=True)).to_be_visible()
+            expect(row.get_by_role("button", name="Edit")).to_have_count(0)
+            expect(row.get_by_role("button", name="Delete account")).to_have_count(0)
+            self.open("/admin/security?account_id=" + target, "Security")
+            expect(page.get_by_text("Deleting", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Reset password")).to_have_count(0)
+            self.sql(f"UPDATE users SET deletion_next_at=clock_timestamp() WHERE id='{target}';")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if self.sql(f"SELECT deleted_at IS NOT NULL AND email IS NULL FROM users WHERE id='{target}';") == "t":
+                    break
+                time.sleep(.2)
+            else:
+                self.fail("account deletion did not complete")
+            self.open("/admin/users", "Users")
+            page.get_by_label("Search by email").fill(email)
+            expect(page.get_by_text("No matching accounts.")).to_be_visible()
+            self.open("/admin/security?account_id=" + target, "Security")
+            expect(page.get_by_text("Deleted", exact=True)).to_be_visible()
+        finally:
+            self.sql("DROP TRIGGER browser_hold_account_deletion ON users; DROP FUNCTION browser_hold_account_deletion();")
+
     def test_expired_confirmation_last_admin_and_unknown_commit(self):
         self.admin(path="/admin/users")
         self.page.get_by_label("Search by email").fill(self.email)

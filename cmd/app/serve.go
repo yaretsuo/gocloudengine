@@ -128,6 +128,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 
+	journal := files.NewUploadOperations(db)
 	var pipeline *upload.Pipeline
 	var sessions *upload.Sessions
 	var reconciler *maintenance.UploadReconciler
@@ -135,7 +136,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if err := store.CheckUploadFilesystem(); err != nil {
 			return fmt.Errorf("upload storage readiness: %w", err)
 		}
-		journal, e := files.NewCapacityBoundUploadOperations(db, cfg.UploadJournalMaxBytes)
+		var e error
+		journal, e = files.NewCapacityBoundUploadOperations(db, cfg.UploadJournalMaxBytes)
 		if e != nil {
 			return e
 		}
@@ -188,7 +190,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log).
-		WithAdminCleanup(confirmations, cfg.AuditRetention)
+		WithAdminCleanup(confirmations, cfg.AuditRetention).
+		WithAccountDeletion(db, journal, store)
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
 	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
 		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)

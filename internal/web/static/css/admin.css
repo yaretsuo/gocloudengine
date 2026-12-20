@@ -310,6 +310,10 @@
 .admin-dialog-form .modal-actions { margin: 0; padding-block-start: var(--space-3); border-block-start: var(--border); }
 .admin-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .admin-field-pair:has([hidden]) { grid-template-columns: minmax(0, 1fr); }
+.admin-password-field { display: grid; gap: var(--space-2); min-width: 0; }
+.admin-password-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.admin-password-feedback { font-size: var(--type-sm); }
+.admin-password-feedback:empty { display: none; }
 .admin-confirmation-id { display: block; margin-block: var(--space-2); user-select: all; }
 .admin-setup-link { display: inline-flex; align-items: center; justify-self: start; font-size: var(--type-sm); }
 .admin-setup-link[aria-disabled="true"] { opacity: .63; cursor: default; }

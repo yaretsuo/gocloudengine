@@ -68,7 +68,7 @@ func auditRequest(r *http.Request) (auditFilters, error) {
 	f := auditFilters{limit: limit, action: Action(query.Get("action"))}
 	if query.Has("action") {
 		switch f.action {
-		case ActionCreateUser, ActionUpdateUser, ActionResetPassword, ActionChangePassword, ActionRevokeSessions,
+		case ActionCreateUser, ActionUpdateUser, ActionDeleteUser, ActionResetPassword, ActionChangePassword, ActionRevokeSessions,
 			ActionRevokeSession, ActionBootstrapAdmin, ActionPromoteAdmin, ActionRecoverAdminTOTP:
 		default:
 			return f, apperr.Validation("invalid audit action")
@@ -219,7 +219,7 @@ func (s *Service) listAudit(ctx context.Context, f auditFilters) (auditPage, err
 		switch e.Action {
 		case ActionCreateUser, ActionBootstrapAdmin:
 			e.Changes = &auditChanges{NewEmail: c.NewEmail, NewRole: c.NewRole, NewQuota: c.NewQuota}
-		case ActionUpdateUser:
+		case ActionUpdateUser, ActionDeleteUser:
 			e.Changes = &c
 		case ActionPromoteAdmin:
 			e.Changes = &auditChanges{OldRole: c.OldRole, NewRole: c.NewRole}

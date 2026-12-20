@@ -102,7 +102,7 @@ func ParseOperation(action Action, targetID, familyID uuid.UUID, rawValues []byt
 		allowed = hasAccountFields && !v.TemporaryPassword.Present
 	case ActionResetPassword:
 		allowed = !hasAccountFields && v.TemporaryPassword.Present
-	case ActionRevokeSessions, ActionRevokeSession:
+	case ActionRevokeSessions, ActionRevokeSession, ActionDeleteUser:
 		allowed = !hasAccountFields && !v.TemporaryPassword.Present
 	}
 	if !allowed {

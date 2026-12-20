@@ -25,12 +25,12 @@ type AuthStore interface {
 
 func (s *PostgresStore) WithAuthTx(q database.Querier) AuthStore { return NewPostgresStore(q) }
 func (s *PostgresStore) LockByID(ctx context.Context, id uuid.UUID) (User, error) {
-	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE id=$1 FOR UPDATE`, id))
+	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE id=$1 AND deletion_started_at IS NULL FOR UPDATE`, id))
 }
 
 // LockByEmail loads and locks an account in the caller's transaction.
 func (s *PostgresStore) LockByEmail(ctx context.Context, email string) (User, error) {
-	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE email=$1 FOR UPDATE`, email))
+	return s.scanUser(s.db.QueryRowContext(ctx, `SELECT `+authColumns+` FROM users WHERE email=$1 AND deletion_started_at IS NULL FOR UPDATE`, email))
 }
 
 const authColumns = `id,email,password_hash,quota_bytes,created_at,otp_secret,otp_secret_pending,security_version,otp_last_step,otp_pending_until,blocked_at,password_change_required,role`

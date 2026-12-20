@@ -167,7 +167,7 @@ def local_case(stack):
     assert status == 303 and headers["Location"] == stack.url + "/login"
     assert stack.sql("SELECT count(*) FROM users WHERE role='admin'") == b"1"
     assert stack.sql("SELECT count(*) FROM gce_deploy.completed") == b"1"
-    assert stack.sql("SELECT version, dirty FROM schema_migrations") == b"18|f"
+    assert stack.sql("SELECT version, dirty FROM schema_migrations") == b"19|f"
     assert stack.login(email, password)
     wait_port(stack, False)
     logs = stack.compose("logs", "--no-color", stdout=subprocess.PIPE).stdout

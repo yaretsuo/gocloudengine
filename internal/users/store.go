@@ -71,7 +71,7 @@ func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error)
 	const query = `
 		SELECT ` + authColumns + `
 		FROM users
-		WHERE email = $1`
+		WHERE email = $1 AND deletion_started_at IS NULL`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, email))
 }
 
@@ -79,7 +79,7 @@ func (s *PostgresStore) ByID(ctx context.Context, id uuid.UUID) (User, error) {
 	const query = `
 		SELECT ` + authColumns + `
 		FROM users
-		WHERE id = $1`
+		WHERE id = $1 AND deletion_started_at IS NULL`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, id))
 }
 
@@ -135,7 +135,7 @@ func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, err
 		                     WHERE owner_id=u.id AND state='pending'),0),9223372036854775807)::bigint,
 		       COALESCE(u.otp_secret,'') <> ''
 		FROM users u
-		WHERE u.id = $1`
+		WHERE u.id = $1 AND u.deletion_started_at IS NULL`
 
 	var p Profile
 	err := s.db.QueryRowContext(ctx, query, id).Scan(

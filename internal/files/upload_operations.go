@@ -177,14 +177,14 @@ func (r *UploadOperations) withTx(ctx context.Context, ownerID, operationID uuid
 	if err != nil {
 		return err
 	}
-	var primary bool
-	if err := tx.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery()`).Scan(&primary); err != nil {
+	var primary, deleting bool
+	if err := tx.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery(), deletion_started_at IS NOT NULL FROM users WHERE id=$1`, ownerID).Scan(&primary, &deleting); err != nil {
 		return err
 	}
 	if !primary {
 		return fmt.Errorf("upload transaction requires PostgreSQL primary")
 	}
-	bound := &UploadOperationTx{tx: tx, ctx: ctx, ownerID: ownerID, id: operationID, quota: quota, maxFiles: r.maxFiles}
+	bound := &UploadOperationTx{tx: tx, ctx: ctx, ownerID: ownerID, id: operationID, quota: quota, maxFiles: r.maxFiles, deleting: deleting}
 	if err := fn(bound); err != nil {
 		return err
 	}
@@ -209,6 +209,7 @@ type UploadOperationTx struct {
 	reserved     *int64
 	diskReserved *int64
 	maxFiles     int64
+	deleting     bool
 }
 
 func (t *UploadOperationTx) remember(err *error) {
@@ -217,8 +218,18 @@ func (t *UploadOperationTx) remember(err *error) {
 	}
 }
 
+func (t *UploadOperationTx) requireAdmission() error {
+	if t.deleting {
+		return apperr.Conflict("account deletion is in progress or complete")
+	}
+	return nil
+}
+
 func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err error) {
 	defer t.remember(&err)
+	if err := t.requireAdmission(); err != nil {
+		return op, err
+	}
 	if t.err != nil {
 		return op, t.err
 	}
@@ -299,6 +310,9 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 		return t.committedFile(op)
 	case UploadAborted:
 		return f, ErrUploadTerminal
+	}
+	if err := t.requireAdmission(); err != nil {
+		return f, err
 	}
 	if op.Expired {
 		return f, ErrUploadExpired

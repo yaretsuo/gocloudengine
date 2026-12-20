@@ -20,6 +20,7 @@ type CleanupTicket struct {
 	Identity                     storage.UploadIdentity
 	OwnerID                      uuid.UUID
 	Attempts, Rechecks, Failures int64
+	AccountDeletion              bool
 }
 
 type UploadJournalStats struct {
@@ -91,13 +92,17 @@ func (r *UploadOperations) ExpireUpload(ctx context.Context, owner, id uuid.UUID
 			return e
 		}
 		if op.State == UploadPending {
-			if !op.Expired {
+			if !op.Expired && !tx.deleting {
 				return ErrUploadNotExpired
 			}
 			if e := tx.unreferenced(op); e != nil {
 				return e
 			}
-			op, e = tx.Abort("expired", true)
+			code := "expired"
+			if tx.deleting {
+				code = "account_deleted"
+			}
+			op, e = tx.Abort(code, !tx.deleting)
 			if e != nil {
 				return e
 			}
@@ -149,12 +154,57 @@ func (r *UploadOperations) PrepareUploadCleanup(ctx context.Context, owner, id u
 		}
 		ticket.Identity = storage.UploadIdentity{OperationID: id, Key: op.StorageKey}
 		ticket.OwnerID = owner
+		ticket.AccountDeletion = tx.deleting
 		return tx.tx.QueryRowContext(ctx, `SELECT cleanup_attempts,cleanup_rechecks,cleanup_failures FROM upload_operations WHERE id=$1`, id).Scan(&ticket.Attempts, &ticket.Rechecks, &ticket.Failures)
 	})
 	if err != nil {
 		return CleanupTicket{}, err
 	}
 	return ticket, nil
+}
+
+// PrepareCommittedAccountCleanup is separate from the aborted-blob protocol.
+// A committed outcome remains immutable, and its final key must already have
+// been purged. Only its managed staging namespace may be cleaned.
+func (r *UploadOperations) PrepareCommittedAccountCleanup(ctx context.Context, owner, id uuid.UUID) (storage.UploadIdentity, error) {
+	var identity storage.UploadIdentity
+	err := r.WithResolutionTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		op, err := tx.Lock()
+		if err != nil {
+			return err
+		}
+		if !tx.deleting || op.State != UploadCommitted {
+			return ErrUploadCleanupDenied
+		}
+		if err := tx.unreferenced(op); err != nil {
+			return err
+		}
+		identity = storage.UploadIdentity{OperationID: id, Key: op.StorageKey}
+		return nil
+	})
+	if err != nil {
+		return storage.UploadIdentity{}, err
+	}
+	return identity, nil
+}
+
+// RecordCommittedAccountCleanup records only successful staging verification.
+// Do not change the terminal outcome or the aborted cleanup schedule.
+func (r *UploadOperations) RecordCommittedAccountCleanup(ctx context.Context, owner uuid.UUID, identity storage.UploadIdentity) error {
+	return r.WithResolutionTx(ctx, owner, identity.OperationID, func(tx *UploadOperationTx) error {
+		op, err := tx.Lock()
+		if err != nil {
+			return err
+		}
+		if !tx.deleting || op.State != UploadCommitted || op.StorageKey != identity.Key {
+			return ErrUploadCleanupDenied
+		}
+		if err := tx.unreferenced(op); err != nil {
+			return err
+		}
+		_, err = tx.tx.ExecContext(ctx, `UPDATE upload_operations SET account_cleanup_confirmed=true WHERE id=$1`, op.ID)
+		return err
+	})
 }
 
 func UploadSuccessDelay(rechecks int64) time.Duration {
@@ -255,11 +305,12 @@ func (r *UploadOperations) recordUploadCleanup(ctx context.Context, owner, id uu
 		}
 		_, err = tx.tx.ExecContext(ctx, `UPDATE upload_operations SET
 			disk_reserved_bytes=CASE WHEN $2 THEN NULL ELSE disk_reserved_bytes END,
+            account_cleanup_confirmed=account_cleanup_confirmed OR $5,
 			cleanup_attempts=cleanup_attempts+1, cleanup_rechecks=cleanup_rechecks+CASE WHEN $2 THEN 1 ELSE 0 END,
 			cleanup_failures=CASE WHEN $2 THEN 0 ELSE cleanup_failures+1 END,
 			cleanup_last_error_code=NULLIF($3,''), last_checked_at=clock_timestamp(),
 			cleanup_next_at=clock_timestamp()+$4::bigint*interval '1 microsecond'
-			WHERE id=$1 AND state='aborted'`, id, success, code, delay.Microseconds())
+			WHERE id=$1 AND state='aborted'`, id, success, code, delay.Microseconds(), success && ticket != nil && ticket.AccountDeletion && tx.deleting)
 		return err
 	})
 }
