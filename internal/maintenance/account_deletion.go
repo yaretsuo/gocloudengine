@@ -46,7 +46,7 @@ type deletionWork struct {
 // owner-first ordering. No filesystem operation occurs in this transaction.
 // The retry time is a bounded lease: a crash only delays the next attempt.
 func (d *accountDeletion) claim(ctx context.Context) (work deletionWork, err error) {
-	err = database.NewTransactor(d.db).WithTxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, q database.Querier) error {
+	err = database.NewTransactor(d.db).WithTxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, q database.Querier) (resultErr error) {
 		var cursor, fileCursor, folderCursor uuid.NullUUID
 		err := q.QueryRowContext(ctx, `SELECT id,deletion_upload_cursor,deletion_file_cursor,deletion_folder_cursor FROM users
             WHERE deletion_next_at<=clock_timestamp() AND NOT pg_is_in_recovery()
@@ -67,17 +67,19 @@ func (d *accountDeletion) claim(ctx context.Context) (work deletionWork, err err
 		if err != nil {
 			return err
 		}
+		defer func() {
+			resultErr = errors.Join(resultErr, rows.Close())
+		}()
 		for rows.Next() {
 			var op deletionUpload
 			if err := rows.Scan(&op.id, &op.state); err != nil {
-				rows.Close()
 				return err
 			}
 			work.uploads = append(work.uploads, op)
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		// Exhaustion closes Rows before the next query; Err reports any
+		// iteration failure, and the deferred Close also covers early exits.
+		if err := rows.Err(); err != nil {
 			return err
 		}
 		// Both existing trash and live rows enter the same durable purge path.
@@ -107,7 +109,7 @@ func lastVictim(rows []FileRef) *uuid.UUID {
 	return &rows[len(rows)-1].ID
 }
 
-func deletionFence(ctx context.Context, q database.Querier, owner uuid.UUID, cursor uuid.NullUUID, folder bool) ([]FileRef, error) {
+func deletionFence(ctx context.Context, q database.Querier, owner uuid.UUID, cursor uuid.NullUUID, folder bool) (result []FileRef, resultErr error) {
 	table, filter := "files", ""
 	if folder {
 		table = "folders"
@@ -121,8 +123,9 @@ func deletionFence(ctx context.Context, q database.Querier, owner uuid.UUID, cur
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var result []FileRef
+	defer func() {
+		resultErr = errors.Join(resultErr, rows.Close())
+	}()
 	for rows.Next() {
 		var f FileRef
 		if err := rows.Scan(&f.ID, &f.OwnerID, &f.DeletedAt); err != nil {

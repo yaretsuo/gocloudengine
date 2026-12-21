@@ -53,7 +53,7 @@ func runServe(args []string) error {
 
 // A supplied listener lets integration tests exercise the production composition
 // without a port-reservation race. Production passes nil and binds the configured listener.
-func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
+func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) (resultErr error) {
 	startedAt := time.Now()
 	log := newLogger(cfg)
 	slog.SetDefault(log)
@@ -292,8 +292,14 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if err != nil {
 			return fmt.Errorf("bootstrap ingress: %w", err)
 		}
-		defer lock.Close()
-		defer bootstrap.Close()
+		defer func() {
+			resultErr = errors.Join(resultErr, lock.Close())
+		}()
+		defer func() {
+			if err := bootstrap.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				resultErr = errors.Join(resultErr, err)
+			}
+		}()
 		bootstrapRouter := installation.BootstrapHandler(cfg.Bootstrap.Address, cfg.PublicURL)
 		jobs = append(jobs, func(ctx context.Context) {
 			if err := serveManaged(ctx, bootstrap, bootstrapRouter, unixProxyContext(0), nil, func() {}, cfg.ShutdownTimeout, log); err != nil {

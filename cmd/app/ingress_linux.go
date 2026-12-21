@@ -23,8 +23,14 @@ func listenBootstrapUnix(path string) (*net.UnixListener, *os.File, error) {
 }
 
 func ownedByCurrent(info os.FileInfo) bool {
-	st := info.Sys().(*syscall.Stat_t)
-	return st.Uid == uint32(os.Geteuid()) && st.Gid == uint32(os.Getegid())
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && currentIdentity(st.Uid, st.Gid)
+}
+
+func currentIdentity(uid, gid uint32) bool {
+	// Linux IDs are unsigned 32-bit values. Widen both sides so a negative
+	// or out-of-range effective ID cannot match by truncation.
+	return int64(uid) == int64(os.Geteuid()) && int64(gid) == int64(os.Getegid())
 }
 
 func listenUnixSocket(path string, mode os.FileMode) (*net.UnixListener, *os.File, error) {

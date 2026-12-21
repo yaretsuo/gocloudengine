@@ -34,6 +34,7 @@ type Receiver struct {
 	budgets Budgets
 }
 
+// NewReceiver validates upload budgets and binds the receiver to its journal and locked storage.
 func NewReceiver(journal Journal, blobs LockedUploadStorage, policy Policy) (*Receiver, error) {
 	b, err := policy.Budgets()
 	if err != nil {

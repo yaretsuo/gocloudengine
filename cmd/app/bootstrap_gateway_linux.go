@@ -62,9 +62,8 @@ func bootstrapTransport(socket string) *http.Transport {
 				return nil, err
 			}
 			peer := unixPeerCredentials(conn)
-			if peer == nil || peer.Uid != uint32(os.Geteuid()) || peer.Gid != uint32(os.Getegid()) {
-				_ = conn.Close()
-				return nil, errors.New("unexpected bootstrap socket peer")
+			if peer == nil || !currentIdentity(peer.Uid, peer.Gid) {
+				return nil, errors.Join(errors.New("unexpected bootstrap socket peer"), conn.Close())
 			}
 			return conn, nil
 		},
@@ -121,11 +120,13 @@ func bootstrapForwarder(address string, transport *http.Transport, proof string)
 // The private status route is authoritative. A failed probe never opens the
 // listener. Once the marker is complete, drain admitted HTTP requests and
 // keep the service inactive so Compose --wait works on subsequent starts.
-func bootstrapGateway(ctx context.Context, cfg config.BootstrapConfig, socket, healthFile string) error {
+func bootstrapGateway(ctx context.Context, cfg config.BootstrapConfig, socket, healthFile string) (resultErr error) {
 	if err := clearGatewayHealth(healthFile); err != nil {
 		return err
 	}
-	defer clearGatewayHealth(healthFile)
+	defer func() {
+		resultErr = errors.Join(resultErr, clearGatewayHealth(healthFile))
+	}()
 	if !cfg.Local {
 		if err := writeGatewayHealth(healthFile, gatewayInactive); err != nil {
 			return err
@@ -140,25 +141,35 @@ func bootstrapGateway(ctx context.Context, cfg config.BootstrapConfig, socket, h
 	var server *http.Server
 	var served <-chan error
 	bindFailed := false
-	stop := func() {
-		if server != nil {
-			shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			if err := server.Shutdown(shutdown); err != nil {
-				_ = server.Close()
-			}
-			cancel()
-			<-served
-			server, served = nil, nil
+	stop := func() error {
+		if server == nil {
+			return nil
 		}
+		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := server.Shutdown(shutdown)
+		cancel()
+		if err != nil {
+			err = errors.Join(err, server.Close())
+		}
+		serveErr := <-served
+		server, served = nil, nil
+		if errors.Is(serveErr, http.ErrServerClosed) {
+			serveErr = nil // Shutdown deliberately terminates Serve.
+		}
+		return errors.Join(err, serveErr)
 	}
-	defer stop()
+	defer func() {
+		resultErr = errors.Join(resultErr, stop())
+	}()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		status := probeBootstrapStatus(ctx, client, cfg.Address)
 		switch status {
 		case http.StatusGone:
-			stop()
+			if err := stop(); err != nil {
+				return err
+			}
 			if err := writeGatewayHealth(healthFile, gatewayInactive); err != nil {
 				return err
 			}
@@ -190,13 +201,15 @@ func bootstrapGateway(ctx context.Context, cfg config.BootstrapConfig, socket, h
 			if err := clearGatewayHealth(healthFile); err != nil {
 				return err
 			}
-			stop()
+			if err := stop(); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-served:
-			_ = server.Close()
+			err = errors.Join(err, server.Close())
 			server, served = nil, nil
 			return err
 		case <-ticker.C:

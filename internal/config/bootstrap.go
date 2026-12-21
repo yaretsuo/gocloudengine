@@ -1,3 +1,4 @@
+// Package config loads and validates application and deployment settings.
 package config
 
 import (
@@ -8,6 +9,7 @@ import (
 	"strings"
 )
 
+// BootstrapSocket is the private Unix socket shared by App and the local gateway.
 const BootstrapSocket = "/run/gce/bootstrap/private/setup.sock"
 
 // BootstrapConfig contains only the shared, non-secret local ingress settings.
@@ -16,6 +18,7 @@ type BootstrapConfig struct {
 	Address string
 }
 
+// LoadBootstrap resolves the configured onboarding mode and loopback address.
 func LoadBootstrap() (BootstrapConfig, error) {
 	mode := os.Getenv("BOOTSTRAP_MODE")
 	if mode == "" {

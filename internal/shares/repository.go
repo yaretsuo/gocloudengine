@@ -50,13 +50,23 @@ func (r *PostgresRepository) WithTx(q database.Querier) Repository {
 	return &PostgresRepository{db: q, maxShares: r.maxShares}
 }
 
-func (r *PostgresRepository) Create(ctx context.Context, s Share) (Share, error) {
+func rollbackShareTransaction(tx *sql.Tx, resultErr *error) {
+	// A committed transaction (or one canceled by database/sql) is already
+	// finished. Other rollback errors must accompany the operation error.
+	// A rollback result never resolves an unknown COMMIT outcome.
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		*resultErr = errors.Join(*resultErr, fmt.Errorf("rollback share transaction: %w", err))
+	}
+}
+
+// Create records a share while serializing admission against owner mutations.
+func (r *PostgresRepository) Create(ctx context.Context, s Share) (result Share, resultErr error) {
 	if db, ok := r.db.(*sql.DB); ok {
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return Share{}, err
 		}
-		defer tx.Rollback()
+		defer rollbackShareTransaction(tx, &resultErr)
 		bound := &PostgresRepository{db: tx, maxShares: r.maxShares}
 		created, err := bound.Create(ctx, s)
 		if err != nil {
@@ -142,13 +152,13 @@ func (r *PostgresRepository) ByTokenHash(ctx context.Context, hash []byte, now t
 
 // DeleteForOwner revokes a share. Revocation remains possible after the file was
 // soft-deleted so the owner can always kill their links.
-func (r *PostgresRepository) DeleteForOwner(ctx context.Context, ownerID, id uuid.UUID) (bool, error) {
+func (r *PostgresRepository) DeleteForOwner(ctx context.Context, ownerID, id uuid.UUID) (removed bool, resultErr error) {
 	if db, ok := r.db.(*sql.DB); ok {
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return false, err
 		}
-		defer tx.Rollback()
+		defer rollbackShareTransaction(tx, &resultErr)
 		removed, err := (&PostgresRepository{db: tx, maxShares: r.maxShares}).DeleteForOwner(ctx, ownerID, id)
 		if err != nil {
 			return false, err

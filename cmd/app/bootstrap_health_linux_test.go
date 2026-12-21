@@ -22,12 +22,16 @@ func TestBootstrapHealthRequiresOwnListenerAndAuthoritativeState(t *testing.T) {
 	status.Store(204)
 	listener, lock, err := listenBootstrapUnix(socket)
 	require.NoError(t, err)
-	defer lock.Close()
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	defer func() { require.NoError(t, lock.Close()) }()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(int(status.Load()))
 	})}
-	go server.Serve(listener)
-	defer server.Close()
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	defer func() {
+		require.NoError(t, server.Close())
+		require.ErrorIs(t, <-served, http.ErrServerClosed)
+	}()
 	var own atomic.Bool
 	tcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if own.Load() {
@@ -56,4 +60,27 @@ func TestBootstrapHealthRequiresOwnListenerAndAuthoritativeState(t *testing.T) {
 	require.Error(t, check(), "missing authoritative socket")
 	cfg.Local = false
 	require.NoError(t, check(), "token-only mode needs no App socket")
+}
+
+func TestBootstrapHealthStateFileSafety(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	foreign := filepath.Join(dir, "foreign")
+	require.NoError(t, os.WriteFile(foreign, []byte(gatewayInactive), 0600))
+	require.NoError(t, os.Symlink(foreign, state))
+	_, err := readGatewayHealth(state)
+	require.Error(t, err)
+	require.NoError(t, writeGatewayHealth(state, gatewayPending+"proof"))
+	data, err := os.ReadFile(foreign)
+	require.NoError(t, err)
+	require.Equal(t, gatewayInactive, string(data))
+	data, err = readGatewayHealth(state)
+	require.NoError(t, err)
+	require.Equal(t, gatewayPending+"proof", string(data))
+	require.NoError(t, os.Chmod(state, 0644))
+	_, err = readGatewayHealth(state)
+	require.Error(t, err)
+	require.NoError(t, writeGatewayHealth(state, strings.Repeat("x", 257)))
+	_, err = readGatewayHealth(state)
+	require.Error(t, err)
 }

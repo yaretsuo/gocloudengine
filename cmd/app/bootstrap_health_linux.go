@@ -7,13 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/yaretsuo/gocloudengine/internal/config"
 	"github.com/yaretsuo/gocloudengine/internal/web"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -39,10 +42,52 @@ func clearGatewayHealth(path string) error {
 	return err
 }
 
-func writeGatewayHealth(path, state string) error {
+func writeGatewayHealth(path, state string) (resultErr error) {
 	// This container-private tmpfs is cleared when Docker stops the container.
-	// A partial read during a transition fails the exact readiness checks.
-	return os.WriteFile(path, []byte(state), 0600)
+	// Publish a complete mode-0600 file atomically, without following an
+	// existing destination symlink.
+	file, err := os.CreateTemp(filepath.Dir(path), ".state-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := os.Remove(file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
+	_, err = file.WriteString(state)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func readGatewayHealth(path string) (data []byte, resultErr error) {
+	// The production path is fixed in a private tmpfs. Refuse symlinks,
+	// nonregular files, foreign owners and oversized state even there.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0) // #nosec G304 -- fixed gateway state path, no symlink traversal at the file.
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, file.Close())
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || !ownedByCurrent(info) {
+		return nil, errors.New("invalid bootstrap gateway state file")
+	}
+	const maxStateBytes = 256
+	data, err = io.ReadAll(io.LimitReader(file, maxStateBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxStateBytes {
+		return nil, errors.New("invalid bootstrap gateway state length")
+	}
+	return data, nil
 }
 
 func probeBootstrapStatus(ctx context.Context, client *http.Client, address string) int {
@@ -54,7 +99,9 @@ func probeBootstrapStatus(ctx context.Context, client *http.Client, address stri
 	if err != nil {
 		return 0
 	}
-	defer resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		return 0
+	}
 	return resp.StatusCode
 }
 
@@ -73,7 +120,7 @@ func runBootstrapHealthcheck(args []string) error {
 
 func checkBootstrapGateway(ctx context.Context, cfg config.BootstrapConfig, socket, healthFile string) error {
 	unready := errors.New("bootstrap gateway not ready")
-	data, err := os.ReadFile(healthFile)
+	data, err := readGatewayHealth(healthFile)
 	if err != nil {
 		return unready
 	}
@@ -115,7 +162,9 @@ func checkBootstrapGateway(ctx context.Context, cfg config.BootstrapConfig, sock
 		if err != nil {
 			return unready
 		}
-		defer resp.Body.Close()
+		if err := resp.Body.Close(); err != nil {
+			return unready
+		}
 		if resp.StatusCode == http.StatusNoContent && hmac.Equal([]byte(resp.Header.Get(gatewayProofHeader)), []byte(gatewayResponseProof(proof, challenge))) {
 			return nil
 		}

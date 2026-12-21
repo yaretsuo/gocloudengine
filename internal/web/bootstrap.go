@@ -19,6 +19,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// BootstrapStatusPath exposes onboarding state to the private gateway probe.
 const BootstrapStatusPath = "/bootstrap-status"
 
 const (
@@ -70,6 +71,7 @@ func (b *bootstrapForm) issue(w http.ResponseWriter, r *http.Request) (string, e
 		return "", err
 	}
 	b.sessions[session] = bootstrapSession{digest: sha256.Sum256([]byte(token)), expires: now.Add(bootstrapFormTTL)}
+	// #nosec G124 -- this short-lived CSRF cookie is restricted to the isolated loopback HTTP bootstrap; Secure would prevent supported HTTP clients from using it.
 	http.SetCookie(w, &http.Cookie{Name: b.cookieName, Value: session, Path: "/setup", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: int(bootstrapFormTTL.Seconds())})
 	return token, nil
@@ -92,6 +94,7 @@ func (b *bootstrapForm) consume(r *http.Request) bool {
 }
 
 func (b *bootstrapForm) clear(w http.ResponseWriter) {
+	// #nosec G124 -- expire the same loopback-only HTTP bootstrap cookie with its original attributes.
 	http.SetCookie(w, &http.Cookie{Name: b.cookieName, Path: "/setup", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 }
 
