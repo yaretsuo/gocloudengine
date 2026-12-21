@@ -10,7 +10,7 @@ Upload, find, organize, restore and share files on your own infrastructure — w
 TOTP two-factor authentication, streaming transfers and public share links.
 
 [![Go](https://img.shields.io/github/go-mod/go-version/yaretsuo/gocloudengine?logo=go&logoColor=white&label=Go&color=00ADD8)](https://go.dev)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2F%2017-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16.16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 [![CI](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -67,49 +67,42 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ### Quick Start
 
-For v1.1.0 use Linux amd64, Docker Engine 29.7+, Compose 2.34+, at least
-1 GiB RAM and 1 vCPU. Allow space for files, PostgreSQL and backups.
+For v1.1.0 use Linux amd64, rootful Docker Engine 29.7+ with cgroup v2,
+Docker Compose 2.34+, at least 1 GiB RAM and 1 vCPU. Allow local disk space
+for files, staging, PostgreSQL and backups. For existing data, follow the
+[upgrade procedure](docs/UPGRADE.md) first.
 
-Copy the [verified standalone Compose](docs/RELEASE_VERIFICATION.md#online-installation-compose)
-from the [official release page](https://github.com/yaretsuo/gocloudengine/releases)
-into `compose.yaml` and save it unchanged.
+[Verify the signed release and OCI mapping](docs/RELEASE_VERIFICATION.md#online-installation-compose)
+before installation. In a new `gocloudengine` directory, save the verifier's
+export as `compose.yaml` or copy the digest-pinned YAML from the
+[official release notes](https://github.com/yaretsuo/gocloudengine/releases)
+and check its SHA-256 against the verified Stack layer digest. The attached
+version-tagged `compose.yaml` is for offline use. Private GHCR packages require
+an authenticated Docker client.
 
 ```bash
-mkdir gocloudengine
-cd gocloudengine
-nano compose.yaml
-
 docker compose up -d
+# Wait until app is healthy in docker compose ps.
 docker compose exec app /app setup-token
 ```
 
-Wait for the app to be ready before requesting the token. Use
-`docker compose up -d --wait` to wait during startup. Open
-`http://127.0.0.1:8080/` on the host or your [configured HTTPS address](docs/DOCKER_DEPLOYMENT.md#публичный-https).
-Enter the token, email and password, confirm the password and create your
-administrator account. The same tab opens Login. The token can no longer be used.
+For a fresh install, open `http://127.0.0.1:8080/` on the host or your
+[configured HTTPS address](docs/DOCKER_DEPLOYMENT.md#публичный-https).
+Enter the one-time token, email and password, confirm the password and choose
+a quota. Creating the administrator invalidates the token and opens Login.
+Keep the token out of URLs and logs. Public access requires a domain, TLS
+certificate and trusted reverse proxy. Keep the app port on loopback.
+GoCloudEngine has no built-in ACME client.
 
-Public access needs a domain, TLS certificate and trusted reverse proxy.
-Keep the app port on loopback. Only the app and PostgreSQL stay running.
-[Upgrade](docs/DOCKER_DEPLOYMENT.md#обновление) · [Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
+Only `app` and `db` stay running. Compose pulls both images, generates
+persistent secrets and prepares PostgreSQL 16.16 with clean schema 19.
+[Online and offline installation](docs/DOCKER_DEPLOYMENT.md#установка) ·
+[Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
 
-The installation host pulls the two ready-made images from GHCR. Database
-initialization, migrations and persistent secret generation are automatic.
-Private packages require registry access. A trusted verifier can perform the
-complete signed-payload verification on a separate machine before installation.
-[Online installation, offline installation and upgrade](docs/DOCKER_DEPLOYMENT.md#установка)
-
-ST.2 passed a 90-minute test of a complete headless Debian 13 host configured
-with 1 GiB RAM and 1 vCPU and no swap, including Linux, Docker, App and PostgreSQL.
-The load generator ran outside the guest; the test used loopback HTTP and the
-standard OCI resource limits. No OOM kills occurred and data integrity passed.
-This profile covers the measured workload. Public TLS proxy overhead and sustained
-or larger workloads require their own measurements. 2 GiB RAM is recommended.
-[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [Stable release verification](docs/RELEASE_VERIFICATION.md) · [Release notes](docs/RELEASE_NOTES.md)
-
-For public HTTPS, an optional external reverse proxy such as the tested Caddy
-configuration terminates TLS and must satisfy the trusted ingress policy.
-GoCloudEngine has no built-in ACME client; public ACME issuance was not tested.
+The v1.1.0 candidate passed 10/10 F.2.2 checks on 1 vCPU with about 900 MiB
+visible RAM and no swap. VM usage peaked at 600.9 MiB. Allow 2 GiB RAM for
+more headroom and measure public TLS proxy overhead and sustained loads
+separately. [Release notes and sizing](docs/RELEASE_NOTES.md#v110)
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
@@ -165,7 +158,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. v1.0.1 requires clean schema 18
+and maintenance binaries before migration and activation. v1.1.0 requires clean schema 19
 on the primary. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -447,7 +440,7 @@ OCI finalization workflow signs the verified App, DB and Stack manifest mapping
 with read-only registry access. Signing uses GitHub OIDC; staging and publication
 remain owner-controlled. The hosted synthetic OIDC smoke succeeded, and signing
 and verification of the actual Stable release must pass on its exact release SHA.
-[Release verification and publication procedure](docs/RELEASE_VERIFICATION.md).
+[Release checklist and owner commands](docs/RELEASE_VERIFICATION.md#v110-release-checklist).
 For a local uncommitted dry-run use `python3 scripts/ci/release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 The Linux amd64 executable uses CGO off, trimmed paths, an empty build ID
@@ -492,8 +485,12 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-RC5 → v1.0.1 retains schema 18 on PostgreSQL 16.16. Stop writers, verify a
-paired backup, apply the normal migration/grants sequence and verify the upgraded installation.
+For a known v1.0.0 source deployment or v1.0.1, keep PostgreSQL 16.16 and
+upgrade clean schema 18 to 19. Stop writers and maintenance, verify a paired
+backup with the original tools and check migrations and grants before reopening
+access. For rollback, restore the original pair on fresh volumes. Migration
+downgrade is blocked once account deletion starts.
+
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with
 RC4 tools before upgrading. For rollback, restore the paired RC4 backup to

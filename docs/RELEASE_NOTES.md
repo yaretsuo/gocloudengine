@@ -1,5 +1,75 @@
 # GoCloudEngine release notes
 
+## v1.1.0
+
+**GoCloudEngine 1.1.0 Stable**
+
+One verified Compose file starts a private file cloud on a single Linux amd64
+host. Only the app and PostgreSQL stay running. One-shot jobs generate persistent
+secrets, initialize PostgreSQL 16.16, migrate to schema 19 and grant runtime access.
+
+### First installation
+
+Use Docker Engine 29.7+ and Docker Compose 2.34+ with at least 1 GiB RAM,
+1 vCPU and local storage for files, staging, PostgreSQL and backups.
+Allow 2 GiB RAM for more headroom. Public access requires a trusted reverse
+proxy with HTTPS. Keep the application port on loopback.
+
+Follow `docs/RELEASE_VERIFICATION.md` to verify the signed checksums, build
+provenance and OCI mapping. Save the verified digest-pinned online configuration
+as `compose.yaml` in a new directory. Private GHCR packages require pull access.
+For offline installation use the matching signed kit, version-tagged Compose
+and image archives as described in `docs/DOCKER_DEPLOYMENT.md`.
+
+```sh
+docker compose up -d
+# Wait for the app to become healthy before requesting the token.
+docker compose exec app /app setup-token
+```
+
+Open `http://127.0.0.1:8080/` on the host or your configured HTTPS address.
+Enter the setup token, email and password, confirm the password and choose a
+quota. Creating the first administrator invalidates the token and opens Login.
+Keep the token out of URLs and logs. Existing installations skip setup.
+
+### Managing users and files
+
+- Choose unlimited or custom storage and generate temporary passwords in
+  Administration. Users replace temporary passwords at first sign-in.
+- **Delete account is irreversible.** An administrator confirms deletion of
+  another account with their password and a fresh TOTP code. Access and new
+  shares or downloads stop immediately. Open streams may finish. Cleanup
+  resumes after restart or restore and releases the email only when complete.
+  Historical audit records, journal entries and backups have separate retention.
+- Uploads and copies recheck pending operations under a storage lock so
+  cleanup can safely coordinate with writers.
+
+### Upgrading from schema 18
+
+The original v1.0.0 tag had a failed release build and no published GitHub
+Release. For a known deployment of that source or v1.0.1, follow
+`docs/UPGRADE.md`. Keep PostgreSQL at 16.16. Close ingress, stop writers
+and maintenance, confirm clean schema 18 and verify a paired database and
+storage backup with the original tools. Preserve the project, volumes and
+secrets. Deploy both new images together and check migration, grants,
+clean schema 19, readiness, login, file hashes and resumable uploads.
+
+Never run the old app against schema 19. Once deletion starts, migration
+downgrade is blocked. Roll back by restoring the pre-upgrade pair with the
+original tools on fresh volumes. Reconcile later changes, including deletions,
+before reopening access.
+
+### System acceptance and sizing
+
+The local candidate at `f96fe17` passed all 10 F.2.2 checks in 950.601 seconds
+on 1 vCPU with about 900 MiB visible RAM and no swap. Coverage included
+token-only setup, authentication, a 384 MiB transfer, interrupted upload recovery,
+streaming ZIP, user isolation, deletion, planned restarts and paired recovery.
+Peak VM RAM was 600.9 MiB and the sampled aggregate cgroup peak was 387.5 MiB.
+No OOM or automatic restart was observed. CPU reached 100% and the restore
+job and restored app each reached their 352 MiB limits. Size sustained workloads
+and a public TLS proxy separately.
+
 ## v1.0.1
 
 **GoCloudEngine 1.0.1 Stable — Lightweight. Smooth. Private.**
