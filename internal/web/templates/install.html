@@ -27,13 +27,12 @@
 			<div class="access-heading">
 				<h1 id="install-title" class="page-title">Create administrator</h1>
 			</div>
-			<form class="access-form" method="post" action="/setup" data-login="{{.LoginURL}}">
-				{{if .CSRF}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
-				{{if .TokenRequired}}<label class="field">
+			<form class="access-form" method="post" action="/setup">
+				<label class="field">
 					<span class="field-label">Setup token</span>
 					<input class="input" type="password" name="token" autocomplete="off" minlength="64" maxlength="64" required aria-describedby="token-hint">
-					<span id="token-hint" class="field-hint">Use the token from the <code>setup-token</code> command on your Docker host.</span>
-				</label>{{end}}
+					<span id="token-hint" class="field-hint">Run <code>docker compose exec app /app setup-token</code> on your Docker host and paste the token here.</span>
+				</label>
 				<label class="field">
 					<span class="field-label">Email</span>
 					<input class="input" type="email" name="email" autocomplete="username" maxlength="254" required>

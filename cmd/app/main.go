@@ -33,8 +33,6 @@ Usage:
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics
   app setup-token                   show the pending OCI installation token
-  app bootstrap-gateway             forward local bootstrap requests
-  app bootstrap-healthcheck         check bootstrap gateway readiness
   app version                       print the build version
 
 Environment is documented in .env.example.
@@ -42,6 +40,10 @@ Environment is documented in .env.example.
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, errInitialized) {
+			fmt.Fprintln(os.Stderr, "GoCloudEngine is already initialized.\nInitial administrator setup is no longer available.")
+			os.Exit(2)
+		}
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
@@ -70,10 +72,6 @@ func run(args []string) error {
 		return runDiagnostics(args[1:])
 	case "setup-token":
 		return runSetupToken(args[1:])
-	case "bootstrap-gateway":
-		return runBootstrapGateway(args[1:])
-	case "bootstrap-healthcheck":
-		return runBootstrapHealthcheck(args[1:])
 	case "deployment-init":
 		return runDeploymentInit(args[1:])
 	case "deployment-unpack":

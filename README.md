@@ -65,15 +65,33 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## Deployment
 
-The v1.0.1 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The updated Linux
-amd64 OCI template uses `app`, `db` and a small bootstrap gateway on a single host
-with one App instance and local filesystem storage. The primary installation
-method is a verified standalone `compose.yaml`, generated from the canonical
-deployment template with both registry image manifest digests pinned.
+### Quick Start
 
-1. Complete [Stable release verification](docs/RELEASE_VERIFICATION.md#online-installation-compose) and save the verified Compose in a new `gocloudengine` directory.
-2. Verify its SHA-256 and run `docker compose up -d` (or `docker compose up -d --wait` to wait for readiness).
-3. Enter `http://127.0.0.1:8080/` in the address bar and create the administrator. The local wizard returns to Login in the same tab.
+For v1.1.0 use Linux amd64, Docker Engine 29.7+, Compose 2.34+, at least
+1 GiB RAM and 1 vCPU. Allow space for files, PostgreSQL and backups.
+
+Copy the [verified standalone Compose](docs/RELEASE_VERIFICATION.md#online-installation-compose)
+from the [official release page](https://github.com/yaretsuo/gocloudengine/releases)
+into `compose.yaml` and save it unchanged.
+
+```bash
+mkdir gocloudengine
+cd gocloudengine
+nano compose.yaml
+
+docker compose up -d
+docker compose exec app /app setup-token
+```
+
+Wait for the app to be ready before requesting the token. Use
+`docker compose up -d --wait` to wait during startup. Open
+`http://127.0.0.1:8080/` on the host or your [configured HTTPS address](docs/DOCKER_DEPLOYMENT.md#публичный-https).
+Enter the token, email and password, confirm the password and create your
+administrator account. The same tab opens Login. The token can no longer be used.
+
+Public access needs a domain, TLS certificate and trusted reverse proxy.
+Keep the app port on loopback. Only the app and PostgreSQL stay running.
+[Upgrade](docs/DOCKER_DEPLOYMENT.md#обновление) · [Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
 
 The installation host pulls the two ready-made images from GHCR. Database
 initialization, migrations and persistent secret generation are automatic.
@@ -219,14 +237,9 @@ With a local binary, use `app user reset-password --email you@example.com --pass
 
 ### Administration
 
-On a new local OCI installation with the bootstrap gateway, enter
-`http://127.0.0.1:8080/` directly in the address bar. If your browser requests
-a token in local gateway mode, enter `http://127.0.0.1:8081/` in the same tab.
-Create the first `admin` with a permanent password. For a host reverse proxy,
-set `GCE_BOOTSTRAP_MODE=token` before enabling public ingress. Run
-`docker compose run --rm --no-deps -T setup-token` and visit `/setup` at the
-configured HTTPS origin. Older OCI installations also use the setup-token flow.
-[Bootstrap deployment modes](docs/DOCKER_DEPLOYMENT.md#первоначальная-настройка).
+For standalone Compose, follow [Quick Start](#quick-start). The Docker operator
+can request the same token again until the first account is created.
+
 For development, production Compose and
 lightweight, create an account with the CLI first. Use `app user status` to check
 for an active administrator and `app user promote-admin --email you@example.com`

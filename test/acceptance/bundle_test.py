@@ -81,7 +81,7 @@ class InstallationKit(unittest.TestCase):
                 actual = self.config(packaged)
                 self.assertEqual(actual, canonical)
                 for name, service in actual["services"].items():
-                    self.assertEqual(service["image"], app if name in ("app", "secrets-init", "setup-token", "bootstrap-gateway") else db)
+                    self.assertEqual(service["image"], app if name in ("app", "secrets-init") else db)
                     self.assertTrue(service["read_only"])
                     self.assertIn("ALL", service["cap_drop"])
                     self.assertIn("no-new-privileges:true", service["security_opt"])
@@ -91,16 +91,12 @@ class InstallationKit(unittest.TestCase):
                 self.assertTrue(actual["networks"]["database"]["internal"])
                 self.assertEqual(services["app"]["user"], "65532:65532")
                 self.assertEqual(services["db"]["user"], "70:70")
-                gateway = services["bootstrap-gateway"]
-                self.assertEqual(gateway["network_mode"], "host")
-                self.assertFalse(gateway.get("cap_add"))
-                self.assertEqual(len(gateway["volumes"]), 1)
-                self.assertEqual(gateway["volumes"][0]["source"], "bootstrap-socket")
-                self.assertTrue(gateway["volumes"][0]["read_only"])
-                self.assertEqual(gateway["healthcheck"]["test"], ["CMD", "/app", "bootstrap-healthcheck"])
-                for key in ("BOOTSTRAP_MODE", "BOOTSTRAP_PORT", "PUBLIC_BASE_URL", "TRUST_PROXY"):
-                    self.assertEqual(gateway["environment"][key], services["app"]["environment"][key])
-                self.assertEqual(gateway["environment"]["BOOTSTRAP_MODE"], "auto")
+                self.assertEqual(set(services), {"app", "db", "secrets-init", "db-bootstrap", "migrate", "db-grants", "backup", "restore"})
+                self.assertNotIn("bootstrap-socket", actual["volumes"])
+                setup = next(v for v in services["app"]["volumes"] if v["source"] == "setup")
+                self.assertTrue(setup["read_only"])
+                self.assertEqual(setup["target"], "/run/gce/setup")
+                self.assertFalse(any(key.startswith("BOOTSTRAP_") for key in services["app"]["environment"]))
 
     def test_pinned_oci_stack_layer_contract(self):
         version = "v1.0.1"

@@ -825,7 +825,7 @@ def publish_release(directory, release, confirmation):
               "before installation. "
               "Copy the following verified configuration into `compose.yaml` in a new directory "
               "and check its SHA-256 against the independently verified Stack layer digest. "
-              f"Run `docker compose up -d`. See the [installation guide]({docs}/DOCKER_DEPLOYMENT.md#online-installation) "
+              f"Run `docker compose up -d`. Once ready, run `docker compose exec app /app setup-token`. See the [installation guide]({docs}/DOCKER_DEPLOYMENT.md#online-installation) "
               "for readiness and first setup.\n\n"
               f"Compose digest: `{sha(compose)}`\n\n```yaml\n{compose.decode('utf-8')}```\n")
     free_tags(registry, release, staged=False)

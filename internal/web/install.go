@@ -22,11 +22,11 @@ var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install
 
 // Installation is enabled only by the OCI deployment.
 type Installation struct {
-	DB                   database.Querier
-	Admin                *administration.Service
-	Passwords            *resource.Pool
-	TokenHash            string
-	LocalOrigin, Gateway string
+	DB        database.Querier
+	Admin     *administration.Service
+	Passwords *resource.Pool
+	TokenHash string
+	Origin    string
 }
 
 // Entry redirects the home and login pages while installation is pending.
@@ -49,23 +49,10 @@ func (i *Installation) Entry(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (i *Installation) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	i.serve(w, r, nil)
-}
-
-func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *bootstrapForm) {
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	render := func(status int, message string) {
-		data := installationData{Error: message, TokenRequired: local == nil}
-		if local != nil {
-			var err error
-			data.LoginURL = local.loginURL
-			data.CSRF, err = local.issue(w, r)
-			if err != nil {
-				http.Error(w, "Setup form unavailable. Try again shortly.", http.StatusServiceUnavailable)
-				return
-			}
-		}
-		renderInstallation(w, r, status, data)
+		renderInstallation(w, r, status, installationData{Error: message})
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -75,18 +62,10 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		return
 	}
 	if !pending {
-		installationComplete(w, r, local)
+		installationComplete(w, r)
 		return
 	}
 	if r.Method == http.MethodGet {
-		// Only direct address-bar navigations retain Sec-Fetch-Site: none
-		// across ports. Other origins and clients keep the token wizard.
-		if local == nil && i.Gateway != "" && "http://"+r.Host == i.LocalOrigin &&
-			r.Header.Get("Sec-Fetch-Site") == "none" && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
-			r.Header.Get("Sec-Fetch-Dest") == "document" && r.Header.Get("Origin") == "" {
-			http.Redirect(w, r, i.Gateway+"/setup", http.StatusSeeOther)
-			return
-		}
 		render(http.StatusOK, "")
 		return
 	}
@@ -95,6 +74,12 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		return
 	}
 
+	origins, sites := r.Header.Values("Origin"), r.Header.Values("Sec-Fetch-Site")
+	if (len(origins) != 0 && (len(origins) != 1 || origins[0] != i.Origin)) ||
+		(len(sites) != 0 && (len(sites) != 1 || sites[0] != "same-origin" || len(origins) != 1)) {
+		http.Error(w, "Unexpected setup origin", http.StatusForbidden)
+		return
+	}
 	controller := http.NewResponseController(w)
 	if err := controller.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		httpx.WriteError(w, r, err)
@@ -105,18 +90,11 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		render(http.StatusBadRequest, "Invalid setup form.")
 		return
 	}
-	if local != nil {
-		if !local.consume(r) {
-			http.Error(w, "Invalid or expired setup form. Reload the page.", http.StatusForbidden)
-			return
-		}
-	} else {
-		token := r.PostForm.Get("token")
-		digest := sha256.Sum256([]byte(token))
-		if len(token) != 64 || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(i.TokenHash)) != 1 {
-			render(http.StatusForbidden, "Invalid setup token.")
-			return
-		}
+	token := r.PostForm.Get("token")
+	digest := sha256.Sum256([]byte(token))
+	if len(r.PostForm["token"]) != 1 || len(token) != 64 || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(i.TokenHash)) != 1 {
+		render(http.StatusForbidden, "Invalid setup token.")
+		return
 	}
 	if r.PostForm.Get("password") != r.PostForm.Get("confirm_password") {
 		render(http.StatusBadRequest, "Passwords do not match.")
@@ -139,16 +117,11 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 	}
 	err = i.Admin.Bootstrap(ctx, r.PostForm.Get("email"), r.PostForm.Get("password"), quota, i.Passwords)
 	if err == nil {
-		if local != nil {
-			local.clear(w)
-			http.Redirect(w, r, local.loginURL, http.StatusSeeOther)
-		} else {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
-		}
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
 	if apperr.IsNotFound(err) {
-		installationComplete(w, r, local)
+		installationComplete(w, r)
 		return
 	}
 	var unknown *administration.CommitOutcomeUnknown
@@ -164,18 +137,15 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 	httpx.WriteError(w, r, err)
 }
 
-func installationComplete(w http.ResponseWriter, r *http.Request, local *bootstrapForm) {
+func installationComplete(w http.ResponseWriter, r *http.Request) {
 	// Login verifies the browser's bearer session and continues to My Drive.
 	destination := "/login"
-	if local != nil {
-		destination = local.loginURL
-	}
 	if r.Method == http.MethodGet {
 		http.Redirect(w, r, destination, http.StatusSeeOther)
 		return
 	}
 	// A stale browser submission still gets the closed POST status. Never
-	// reissue a form or a CSRF session after losing the bootstrap race.
+	// reissue a form after losing the bootstrap race.
 	if r.Header.Get("Sec-Fetch-Dest") == "document" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
@@ -188,10 +158,7 @@ func installationComplete(w http.ResponseWriter, r *http.Request, local *bootstr
 }
 
 type installationData struct {
-	Error         string
-	TokenRequired bool
-	CSRF          string
-	LoginURL      string
+	Error string
 }
 
 func renderInstallation(w http.ResponseWriter, r *http.Request, status int, data installationData) {

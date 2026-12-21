@@ -53,7 +53,7 @@ func runServe(args []string) error {
 
 // A supplied listener lets integration tests exercise the production composition
 // without a port-reservation race. Production passes nil and binds the configured listener.
-func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) (resultErr error) {
+func runApplication(ctx context.Context, cfg config.Config, listener net.Listener) error {
 	startedAt := time.Now()
 	log := newLogger(cfg)
 	slog.SetDefault(log)
@@ -171,11 +171,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	tx := database.NewTransactor(db)
 	admin := administration.New(db)
 	if cfg.OCI {
-		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
-		if cfg.Bootstrap.Local && cfg.PublicURL == "http://"+publicHost {
-			installation.LocalOrigin = cfg.PublicURL
-			installation.Gateway = "http://" + cfg.Bootstrap.Address
-		}
+		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash, Origin: cfg.PublicURL}
+
 	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)
@@ -291,26 +288,6 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	}
 	defer listener.Close()
 	jobs := []func(context.Context){func(ctx context.Context) { maintenanceSvc.Run(ctx, cfg.JanitorInterval) }}
-	if cfg.Bootstrap.Local {
-		bootstrap, lock, err := listenBootstrapUnix(config.BootstrapSocket)
-		if err != nil {
-			return fmt.Errorf("bootstrap ingress: %w", err)
-		}
-		defer func() {
-			resultErr = errors.Join(resultErr, lock.Close())
-		}()
-		defer func() {
-			if err := bootstrap.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				resultErr = errors.Join(resultErr, err)
-			}
-		}()
-		bootstrapRouter := installation.BootstrapHandler(cfg.Bootstrap.Address, cfg.PublicURL)
-		jobs = append(jobs, func(ctx context.Context) {
-			if err := serveManaged(ctx, bootstrap, bootstrapRouter, unixProxyContext(0), nil, func() {}, cfg.ShutdownTimeout, log); err != nil {
-				log.Error("bootstrap ingress stopped", "error", err)
-			}
-		})
-	}
 	if reconciler != nil {
 		jobs = append(jobs, reconciler.Run)
 	}

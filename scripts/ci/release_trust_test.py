@@ -326,7 +326,7 @@ class ReleaseFixtures(unittest.TestCase):
         pins = tuple(self.images[role]["manifest_digest"] for role in ("app", "db"))
         pinned = oci.pinned_compose((self.directory / "compose.yaml").read_bytes(), REL.version, pins)
         app, db = references(REL.version, REPOSITORY)
-        services = dict.fromkeys(("app", "secrets-init", "setup-token", "bootstrap-gateway"), app + "@" + pins[0])
+        services = dict.fromkeys(("app", "secrets-init"), app + "@" + pins[0])
         services.update(dict.fromkeys(("db", "db-bootstrap", "db-grants", "migrate", "backup", "restore"), db + "@" + pins[1]))
         if wrong_role:
             services["migrate"], services["app"] = services["app"], services["migrate"]

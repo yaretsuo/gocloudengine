@@ -29,6 +29,8 @@ func runDeploymentUnpack(args []string) error {
 	return deployment.Unpack(os.Stdin, args[1], args[0] == "bundle")
 }
 
+var errInitialized = errors.New("installation is complete")
+
 func runSetupToken(args []string) (err error) {
 	if len(args) != 0 {
 		return errors.New("setup-token takes no arguments")
@@ -52,7 +54,7 @@ func runSetupToken(args []string) (err error) {
 		return err
 	}
 	if !pending {
-		return errors.New("installation is complete")
+		return errInitialized
 	}
 	token, err := os.ReadFile("/run/gce/setup/private/token")
 	if err != nil {
@@ -62,6 +64,17 @@ func runSetupToken(args []string) (err error) {
 	if hex.EncodeToString(digest[:]) != cfg.SetupTokenHash {
 		return errors.New("setup token digest does not match")
 	}
-	fmt.Println(string(token))
+	fmt.Printf(`GoCloudEngine
+Lightweight. Smooth. Private.
+
+Initial administrator setup
+
+Setup token: %s
+
+Open GoCloudEngine in your browser and enter this token
+to create your administrator account.
+
+The token becomes invalid after successful setup.
+`, token)
 	return nil
 }

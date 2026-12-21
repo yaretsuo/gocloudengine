@@ -35,7 +35,7 @@ def verify(model, version, repository, pins=None):
             raise ValueError("invalid or identical manifest digests")
         app += "@" + app_digest
         db += "@" + db_digest
-    expected = dict.fromkeys(("app", "secrets-init", "setup-token", "bootstrap-gateway"), app)
+    expected = dict.fromkeys(("app", "secrets-init"), app)
     expected.update(dict.fromkeys(("db", "db-bootstrap", "db-grants", "migrate", "backup", "restore"), db))
     actual = {name: service["image"] for name, service in model["services"].items()}
     if actual != expected:
@@ -50,4 +50,4 @@ if __name__ == "__main__":
     parser.add_argument("--db-digest", required=True)
     args = parser.parse_args()
     verify(json.load(sys.stdin), args.version, args.repository, (args.app_digest, args.db_digest))
-    print("PASS: verified all ten service pins")
+    print("PASS: verified all eight service pins")

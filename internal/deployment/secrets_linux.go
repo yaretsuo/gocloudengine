@@ -47,11 +47,6 @@ func InitSecrets() (err error) {
 			return err
 		}
 	}
-	// This volume contains only the transient bootstrap socket. It can be
-	// initialized when upgrading an existing database with older volumes.
-	if err := ensurePrivateDir(root, "bootstrap/private", 65532, true); err != nil {
-		return err
-	}
 	if _, err := ensureRandom(root, "admin", "password", 70, fresh); err != nil {
 		return err
 	}

@@ -29,21 +29,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Stack:
-    def __init__(self, compose, source, directory, offline=False, bootstrap_mode=None):
-        with socket.socket() as listener, socket.socket() as bootstrap:
+    def __init__(self, compose, source, directory, offline=False):
+        with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
-            bootstrap.bind(("127.0.0.1", 0))
-            bootstrap_port = bootstrap.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        self.bootstrap_url = f"http://127.0.0.1:{bootstrap_port}"
-        self.bootstrap_port = bootstrap_port
         self.env = {**os.environ, "GCE_PORT": str(port), "GCE_PUBLIC_URL": self.url,
-                    "GCE_BOOTSTRAP_PORT": str(bootstrap_port),
                     "GCE_TRUST_PROXY": "false", "GCE_TRUSTED_PROXY_CIDRS": ""}
-        self.env.pop("GCE_BOOTSTRAP_MODE", None)
-        if bootstrap_mode is not None:
-            self.env["GCE_BOOTSTRAP_MODE"] = bootstrap_mode
         self.project = "gce-deploy-test-" + secrets.token_hex(6)
         self.command = [*compose, "--env-file", "/dev/null", "-f", source,
                         "-p", self.project]
@@ -128,18 +120,18 @@ class Stack:
     def close(self):
         self.compose("--profile", "ops", "down", "--volumes", "--remove-orphans")
 
-    def wait_bootstrap(self, open_expected):
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", self.bootstrap_port), timeout=.5):
-                    is_open = True
-            except OSError:
-                is_open = False
-            if is_open == open_expected:
-                return
-            time.sleep(.2)
-        raise AssertionError("bootstrap gateway did not reach expected listener state")
+    def setup_token(self, expected=0):
+        result = self.compose("exec", "-T", "app", "/app", "setup-token", check=False,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert result.returncode == expected, f"setup-token exit {result.returncode}"
+        if expected:
+            assert not result.stdout and not re.search(rb"[0-9a-f]{64}", result.stderr)
+            if expected == 2:
+                assert b"GoCloudEngine is already initialized." in result.stderr
+            return None
+        match = re.search(rb"(?m)^Setup token: ([0-9a-f]{64})$", result.stdout)
+        assert match and b"The token becomes invalid after successful setup." in result.stdout
+        return match[1].decode()
 
 
 def start_upload(stack, access, chunk, tail):
@@ -224,17 +216,11 @@ def drill(source, restored, archive):
     status, page = source.request("/setup")
     assert status == 200 and b"Create administrator" in page
     assert source.request("/setup", headers={"Host": "invalid.example"})[0] == 421
-    token_output = source.compose("run", "--rm", "--no-deps", "-T", "setup-token",
-                                  input=b"y\ny\ny\n", stdout=subprocess.PIPE).stdout.decode()
-    match = re.search(r"([a-f0-9]{64})\s*\Z", token_output)
-    assert match, "setup-token did not print a token"
-    token = match[1]
+    token = source.setup_token()
     assert token.encode() not in page
     source.restart_all()
     source.start()
-    token_after_restart = source.compose("run", "--rm", "--no-deps", "-T", "setup-token",
-                                         input=b"y\ny\ny\n", stdout=subprocess.PIPE).stdout.decode()
-    assert re.search(r"([a-f0-9]{64})\s*\Z", token_after_restart)[1] == token
+    assert source.setup_token() == token
     email = "owner@example.invalid"
     password = secrets.token_hex(24)
     assert source.wizard("0" * 64, email, password) == 403
@@ -249,14 +235,10 @@ def drill(source, restored, archive):
     assert source.sql("SELECT quota_bytes FROM users") == b"2147483648"
     assert source.wizard(token, "replay@example.invalid", password) == 404
     assert source.sql("SELECT count(*) FROM gce_deploy.completed") == b"1"
-    source.wait_bootstrap(False)
+    source.setup_token(2)
     assert source.sql("SELECT has_table_privilege('gce_runtime','gce_deploy.completed','INSERT,UPDATE,DELETE')") == b"f"
     logs = source.compose("logs", "--no-color", stdout=subprocess.PIPE).stdout
     assert token.encode() not in logs and password.encode() not in logs
-    denied = source.operations("run", "--rm", "--no-deps", "-T", "setup-token",
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    assert denied.returncode != 0 and token.encode() not in denied.stdout
-
     access = source.login(winner, password)
     payload = b"RC2 round trip\x00\xff"
     multipart = (b'--gce\r\nContent-Disposition: form-data; name="file"; filename="rc2.bin"\r\n'
@@ -312,7 +294,7 @@ def drill(source, restored, archive):
     source.sql(f"UPDATE users SET deletion_next_at=clock_timestamp() WHERE id='{deleting}'")
     with archive.open("xb") as output:
         source.operations("run", "--rm", "--no-deps", "-T", "backup", stdout=output)
-    source.compose("stop", "db", "bootstrap-gateway")
+    source.compose("stop", "db")
     restored.start("db")
     restored.operations("run", "--rm", "--no-deps", "-T", "db-bootstrap")
     bad = restored.operations("run", "--rm", "--no-deps", "-T", "restore",
@@ -321,7 +303,7 @@ def drill(source, restored, archive):
     with archive.open("rb") as input_file:
         restored.operations("run", "--rm", "--no-deps", "-T", "restore", stdin=input_file)
     restored.start()
-    restored.wait_bootstrap(False)
+    restored.setup_token(2)
     assert restored.request("/setup")[0] == 303
     assert restored.request(download, token=access)[0] == 401
     access = restored.login(winner, password)
