@@ -30,7 +30,6 @@
 	const toolbar = get("admin-actions");
 	const access = get("admin-access");
 	const accountLabel = get("admin-account");
-	const fullAccount = get("admin-account-full");
 	const pageStatus = get("admin-status");
 	const drawer = get("admin-drawer");
 	const drawerToggle = get("admin-menu-toggle");
@@ -109,8 +108,7 @@
 		content.replaceChildren();
 		toolbar.replaceChildren();
 		nav.replaceChildren();
-		accountLabel.textContent = fullAccount.textContent = "";
-		accountLabel.parentElement.open = false;
+		accountLabel.textContent = accountLabel.title = "";
 		document.querySelector(".admin-avatar").textContent = "";
 		pageStatus.replaceChildren();
 		for (const el of [content, toolbar, nav, accountLabel, accountLabel.closest(".admin-profile"), drawerToggle, pageStatus, get("admin-description")]) {
@@ -759,7 +757,7 @@
 				nav.append(entry);
 			}
 		}
-		accountLabel.textContent = fullAccount.textContent = me.email;
+		accountLabel.textContent = accountLabel.title = me.email;
 		document.querySelector(".admin-avatar").textContent = Array.from(me.email)[0]?.toUpperCase() ?? "";
 		accountLabel.hidden = accountLabel.closest(".admin-profile").hidden = false;
 		drawerToggle.hidden = nav.hidden = toolbar.hidden = content.hidden = false;
@@ -996,27 +994,12 @@
 		const blocked = select("blocked", [["false", "Active"], ["true", "Blocked"]]);
 		blocked.value = String(Boolean(account?.blocked_at));
 		const temporary = account ? null : temporaryPasswordField();
-		const quotaMode = select("quota_mode", [
-			["", account ? "Keep current · " + quotaLabel(account.quota_bytes) : "Instance default"],
-			["limited", "Set a limit in bytes"], ["unlimited", "Unlimited"],
-		]);
-		const limit = input("quota_bytes", "text", {
-			inputMode: "numeric", pattern: "0|[1-9][0-9]{0,18}", maxLength: 19,
-			value: account?.quota_bytes ?? "", disabled: true,
-		});
-		const limitField = field("Quota in bytes", limit);
-		limitField.hidden = true;
-		quotaMode.addEventListener("change", () => {
-			const limited = quotaMode.value === "limited";
-			limitField.hidden = limit.disabled = !limited;
-			limit.required = limited;
-		});
+		const capacity = get("admin-quota").content.firstElementChild.cloneNode(true);
+		const readQuota = storageQuota(capacity, account?.quota_bytes);
 		const error = formAlert();
 		const identity = node("div", account ? "admin-field-pair" : "");
 		identity.append(field("Role", accessRole));
 		if (account) { identity.append(field("Status", blocked)); }
-		const capacity = node("div", "admin-field-pair");
-		capacity.append(field("Storage quota", quotaMode), limitField);
 		form.append(field("Email", email), identity);
 		if (temporary) { form.append(temporary.group); }
 		if (account?.password_change_required) { form.append(node("p", "field-hint", "Password change required")); }
@@ -1033,15 +1016,8 @@
 			if (!account || email.value.trim() !== account.email) { values.email = email.value.trim(); }
 			if (!account || accessRole.value !== account.role) { values.role = accessRole.value; }
 			if (account && blocked.value !== String(Boolean(account.blocked_at))) { values.blocked = blocked.value === "true"; }
-			if (quotaMode.value === "unlimited") { values.quota_bytes = null; }
-			if (quotaMode.value === "limited") {
-				if (BigInt(limit.value) > 9223372036854775807n) {
-					alertAt(error, "Enter a quota between 0 and 9223372036854775807 bytes.", "error");
-					limit.focus();
-					return;
-				}
-				values.quota_bytes = limit.value;
-			}
+			const quota = readQuota();
+			if (!account || quota !== account.quota_bytes) { values.quota_bytes = quota; }
 			if (temporary) { values.temporary_password = temporary.password.value; }
 			if (!Object.keys(values).length) {
 				alertAt(error, "Change a field before continuing.", "error");
@@ -1276,8 +1252,12 @@
 		if (action === "delete_user") {
             form.append(node("p", "field-hint", "This permanently removes the account’s access, files, trash and shares. Cleanup continues in the background. The email becomes available after cleanup. Historical audit, upload journal and backup records remain."));
         }
-        form.append(field("Current password", password), field("Six-digit authenticator code", otp),
-			error, setup, pending, formActions(back, submit));
+		const passwordOnly = action === "create_user" && values.role === "user" && me.totp_enabled === false;
+		form.append(field("Current password", password));
+		if (!passwordOnly) { form.append(field("Six-digit authenticator code", otp)); }
+		form.append(error);
+		if (!passwordOnly && !me.totp_enabled) { form.append(setup); }
+		form.append(pending, formActions(back, submit));
 
 		form.addEventListener("submit", async event => {
 			event.preventDefault();
@@ -1296,7 +1276,7 @@
 				// reauth 401 may instead indicate a bad password or code.
 				if (!await checkProfile(signal) || editor !== current) { return; }
 				const reauth = await sendOnce("/reauth", "POST", {
-					password: password.value, totp_code: otp.value, operation,
+					password: password.value, operation, ...(passwordOnly ? {} : { totp_code: otp.value }),
 				}, epoch);
 				if (editor !== current || signal.aborted) { return; }
 				otp.value = "";
@@ -1319,7 +1299,7 @@
 				}
 				password.value = "";
 				if (!reauth.data?.confirmation) {
-					alertAt(error, "The server did not return a confirmation. Try again with a fresh code.", "error");
+					alertAt(error, "The server did not return a confirmation. Try again.", "error");
 					return;
 				}
 				if (session.read()?.epoch !== epoch) { signIn(); return; }
@@ -1343,7 +1323,7 @@
 				} else {
 					if (result.status === 401 && !await checkProfile(signal)) { return; }
 					const message = {
-						invalid_confirmation: "The confirmation expired or is no longer valid. Confirm again with a fresh code.",
+						invalid_confirmation: "The confirmation expired or is no longer valid. Confirm again.",
 						last_active_admin: "Keep at least one active administrator. Change the role or status before continuing.",
 					}[errorCode(result)] ?? errorMessage(result.data);
 					alertAt(error, message, "error");
@@ -1353,7 +1333,7 @@
 				if (signal.aborted) { return; }
 				if (editor === current) {
 					if (writing) { showUnknown(null, targetID); }
-					else { alertAt(error, "Confirmation could not complete. Try again with a fresh code.", "error"); }
+					else { alertAt(error, "Confirmation could not complete. Try again.", "error"); }
 				} else if (!editor && me) {
 					alertAt(pageStatus, "Operation completed. Refresh to verify your current access.", "success");
 				}

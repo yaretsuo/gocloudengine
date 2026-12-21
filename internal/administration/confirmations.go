@@ -61,7 +61,7 @@ func (c *Confirmations) Reauthenticate(ctx context.Context, session httpx.Sessio
 		(account.OTPSecret != "") != session.MFA {
 		return Confirmation{}, invalidAdminSession()
 	}
-	if err := requireAdminFactor(string(account.Role), session.MFA); err != nil {
+	if err := requireAdminFactor(string(account.Role), session.MFA, operation); err != nil {
 		return Confirmation{}, err
 	}
 	if err := c.auth.VerifyAccountPassword(ctx, account, password); err != nil {
@@ -81,21 +81,23 @@ func (c *Confirmations) Reauthenticate(ctx context.Context, session httpx.Sessio
 		if err != nil {
 			return nil, sessionAccountError(err)
 		}
-		if err := checkAdminSession(ctx, q, session); err != nil {
+		if err := checkAdminSession(ctx, q, session, operation); err != nil {
 			return nil, err
 		}
 		if fresh.PasswordHash != account.PasswordHash || fresh.OTPSecret != account.OTPSecret {
 			return nil, invalidAdminSession()
 		}
-		step, err := auth.NewTOTP(fresh.OTPSecret).MatchedStep(code)
-		if err != nil {
-			return nil, apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
-		}
-		if fresh.OTPLastStep != nil && step <= *fresh.OTPLastStep {
-			return nil, apperr.New(http.StatusConflict, "totp_already_used", "otp code has already been used")
-		}
-		if err := store.ConsumeOTP(ctx, fresh.ID, step); err != nil {
-			return nil, err
+		if fresh.OTPSecret != "" {
+			step, err := auth.NewTOTP(fresh.OTPSecret).MatchedStep(code)
+			if err != nil {
+				return nil, apperr.New(http.StatusUnauthorized, "invalid_otp", "invalid otp code")
+			}
+			if fresh.OTPLastStep != nil && step <= *fresh.OTPLastStep {
+				return nil, apperr.New(http.StatusConflict, "totp_already_used", "otp code has already been used")
+			}
+			if err := store.ConsumeOTP(ctx, fresh.ID, step); err != nil {
+				return nil, err
+			}
 		}
 		return nil, q.QueryRowContext(ctx, `INSERT INTO admin_confirmations
 			(token_hash, admin_id, family_id, security_version, expires_at, request_hmac)
@@ -128,7 +130,7 @@ func (c *Confirmations) Apply(ctx context.Context, session httpx.SessionIdentity
 		if err != nil {
 			return nil, err
 		}
-		if err := checkAdminSession(ctx, q, session); err != nil {
+		if err := checkAdminSession(ctx, q, session, operation); err != nil {
 			return nil, err
 		}
 		if err := consumeConfirmation(ctx, q, session, hash[:], mac); err != nil {
@@ -223,7 +225,7 @@ func lockOperationAccounts(ctx context.Context, q database.Querier, session http
 	return foundTarget, rows.Err()
 }
 
-func checkAdminSession(ctx context.Context, q database.Querier, session httpx.SessionIdentity) error {
+func checkAdminSession(ctx context.Context, q database.Querier, session httpx.SessionIdentity, operation Operation) error {
 	role, err := auth.CheckSession(ctx, q, session)
 	if errors.Is(err, auth.ErrInvalidToken) {
 		return invalidAdminSession()
@@ -231,14 +233,18 @@ func checkAdminSession(ctx context.Context, q database.Querier, session httpx.Se
 	if err != nil {
 		return err
 	}
-	return requireAdminFactor(role, session.MFA)
+	return requireAdminFactor(role, session.MFA, operation)
 }
 
-func requireAdminFactor(role string, mfa bool) error {
+func requireAdminFactor(role string, mfa bool, operation Operation) error {
 	if role != string(users.RoleAdmin) {
 		return apperr.New(http.StatusForbidden, "forbidden", "administrator role required")
 	}
-	if !mfa {
+	// Only creation of an ordinary user permits a password-only session.
+	// An omitted role defaults to user in createConfirmedAccount.
+	roleField := operation.Values().Role
+	ordinaryCreate := operation.Action() == ActionCreateUser && (!roleField.Present || roleField.Value == users.RoleUser)
+	if !mfa && !ordinaryCreate {
 		return apperr.New(http.StatusForbidden, "totp_required", "administrator two-factor authentication is required")
 	}
 	return nil

@@ -270,14 +270,14 @@ def drill(source, restored, archive):
 
     source.restart_all()
     source.start()
-    assert source.request("/setup")[0] == 404
+    assert source.request("/setup")[0] == 303
     assert source.request(download, token=access) == (200, payload)
 
     source.compose("stop", "app")
     source.compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "60",
                    input=b"y\ny\ny\n")
     assert source.request("/readyz")[0] == 200
-    assert source.request("/setup")[0] == 404
+    assert source.request("/setup")[0] == 303
     assert source.request(download, token=access) == (200, payload)
     assert source.request(download, token=source.login(winner, password)) == (200, payload)
     assert source.sql("SELECT version, dirty FROM schema_migrations") == b"19|f"
@@ -322,7 +322,7 @@ def drill(source, restored, archive):
         restored.operations("run", "--rm", "--no-deps", "-T", "restore", stdin=input_file)
     restored.start()
     restored.wait_bootstrap(False)
-    assert restored.request("/setup")[0] == 404
+    assert restored.request("/setup")[0] == 303
     assert restored.request(download, token=access)[0] == 401
     access = restored.login(winner, password)
     assert restored.request(download, token=access) == (200, payload)

@@ -40,22 +40,13 @@
 	transition: color var(--motion-theme) var(--motion-ease), background-color var(--motion-theme) var(--motion-ease);
 }
 .admin-profile-info { flex: 1; min-inline-size: 0; }
-.admin-profile-email { font-size: 11px; }
+
 #admin-account {
+	display: block;
+	font-size: var(--type-xs);
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
-	cursor: pointer;
-}
-.admin-profile-email > p {
-	position: absolute;
-	inset: auto 0 calc(100% + var(--space-1));
-	z-index: 1;
-	padding: var(--space-2);
-	border: var(--border);
-	border-radius: var(--radius-control);
-	background: var(--panel);
-	box-shadow: var(--shadow-float);
 }
 .admin-workspace, .admin-main { min-width: 0; }
 .admin-workspace { background: linear-gradient(150deg, var(--workspace-depth), var(--bg) 430px); }
@@ -424,9 +415,8 @@
 }
 @media (max-width: 767px), (pointer: coarse), (any-pointer: coarse) {
 	.admin-body :is(.btn, .icon-btn, .input, .sidebar-link, .admin-setup-link),
-	.admin-body .admin-table td .btn, #admin-account { min-height: var(--touch-target); min-width: var(--touch-target); }
+	.admin-body .admin-table td .btn { min-height: var(--touch-target); min-width: var(--touch-target); }
 	.admin-body .input { min-width: 0; font-size: 16px; }
-	#admin-account { align-content: center; }
 }
 @media (prefers-reduced-motion: reduce) {
 	.admin-actions [aria-busy="true"] svg, .admin-drawer-panel, .admin-disclosure[open] > :not(summary),
@@ -440,7 +430,7 @@
 .admin-exact-memory { font-size: var(--type-xs); margin-block-start: var(--space-1); }
 .admin-exact-memory summary { inline-size: fit-content; padding-block: 7px; }
 @media (max-width: 767px), (pointer: coarse) {
-	.admin-exact summary, .admin-exact-memory summary, .admin-cpu-sample summary, #admin-account {
+	.admin-exact summary, .admin-exact-memory summary, .admin-cpu-sample summary {
 		min-block-size: var(--touch-target);
 		min-inline-size: var(--touch-target);
 		align-content: center;

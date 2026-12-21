@@ -26,7 +26,7 @@ var (
 	loginTmpl = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
 	setupTmpl = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
 	indexTmpl = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
-	adminTmpl = template.Must(template.ParseFS(templatesFS, "templates/admin.html"))
+	adminTmpl = template.Must(template.ParseFS(templatesFS, "templates/admin.html", "templates/quota.html"))
 	shareTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-download.html", "templates/share-unavailable.html"))
 )
 

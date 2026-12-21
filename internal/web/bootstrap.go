@@ -110,7 +110,7 @@ func BootstrapRoute(method, path string) bool {
 	switch path {
 	case "/", "/setup":
 		return method == http.MethodGet
-	case "/static/js/theme-init.js", "/static/vendor/tailwind.min.css", "/static/css/app.css",
+	case "/static/js/install.js", "/static/js/quota.js", "/static/js/theme-init.js", "/static/vendor/tailwind.min.css", "/static/css/app.css",
 		"/static/vendor/lucide.svg", "/static/vendor/InterVariable.woff2":
 		return true
 	default:

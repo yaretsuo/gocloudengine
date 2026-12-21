@@ -197,6 +197,15 @@ func TestRC33Setup(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, status, "Use /setup")
 		require.Equal(t, http.StatusForbidden, rc33SetupRequest(t.Context(), setup, email, strings.Repeat("x", 64)))
+		for _, invalid := range []string{"", "-1", "0", "1.5", "1e2", "8589934592", "9223372036854775808"} {
+			form := url.Values{"email": {email}, "password": {testPassword}, "confirm_password": {testPassword},
+				"token": {rc33Token}, "quota_mode": {"limited"}, "quota_gib": {invalid}}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/setup", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			setup.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, invalid)
+		}
 		rc33DenyAudit(t, f.admin)
 		require.Equal(t, http.StatusInternalServerError, rc33SetupRequest(t.Context(), setup, email, rc33Token))
 		pending, err := administration.InstallationPending(t.Context(), db)

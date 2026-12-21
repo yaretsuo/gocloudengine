@@ -1,0 +1,12 @@
+<fieldset class="storage-choice">
+	<legend class="field-label">Storage quota</legend>
+	<div class="quota-options">
+		<label><input name="quota_mode" type="radio" value="unlimited" checked>Unlimited storage</label>
+		<label><input name="quota_mode" type="radio" value="limited">Custom storage limit</label>
+	</div>
+	<div class="quota-limit" hidden>
+		<input class="input" type="text" inputmode="numeric" name="quota_gib" aria-label="Storage limit in GiB" autocomplete="off" disabled>
+		{{if .}}<select class="input" aria-label="Quota unit"><option>GiB</option><option>Bytes</option></select>
+		{{else}}<span aria-hidden="true">GiB</span>{{end}}
+	</div>
+</fieldset>

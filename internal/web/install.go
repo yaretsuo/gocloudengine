@@ -18,18 +18,19 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
-var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install.html"))
+var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install.html", "templates/quota.html"))
 
 // Installation is enabled only by the OCI deployment.
 type Installation struct {
-	DB        database.Querier
-	Admin     *administration.Service
-	Passwords *resource.Pool
-	TokenHash string
+	DB                   database.Querier
+	Admin                *administration.Service
+	Passwords            *resource.Pool
+	TokenHash            string
+	LocalOrigin, Gateway string
 }
 
-// Login redirects to the setup wizard while installation is pending.
-func (i *Installation) Login(next http.HandlerFunc) http.HandlerFunc {
+// Entry redirects the home and login pages while installation is pending.
+func (i *Installation) Entry(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -57,6 +58,7 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		data := installationData{Error: message, TokenRequired: local == nil}
 		if local != nil {
 			var err error
+			data.LoginURL = local.loginURL
 			data.CSRF, err = local.issue(w, r)
 			if err != nil {
 				http.Error(w, "Setup form unavailable. Try again shortly.", http.StatusServiceUnavailable)
@@ -73,10 +75,18 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		return
 	}
 	if !pending {
-		http.NotFound(w, r)
+		installationComplete(w, r, local)
 		return
 	}
 	if r.Method == http.MethodGet {
+		// Only direct address-bar navigations retain Sec-Fetch-Site: none
+		// across ports. Other origins and clients keep the token wizard.
+		if local == nil && i.Gateway != "" && "http://"+r.Host == i.LocalOrigin &&
+			r.Header.Get("Sec-Fetch-Site") == "none" && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+			r.Header.Get("Sec-Fetch-Dest") == "document" && r.Header.Get("Origin") == "" {
+			http.Redirect(w, r, i.Gateway+"/setup", http.StatusSeeOther)
+			return
+		}
 		render(http.StatusOK, "")
 		return
 	}
@@ -113,10 +123,16 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		return
 	}
 	quota := resource.UnlimitedQuota
-	if raw := r.PostForm.Get("quota_gib"); raw != "" {
+	mode, raw := r.PostForm.Get("quota_mode"), r.PostForm.Get("quota_gib")
+	if len(r.PostForm["quota_mode"]) > 1 || len(r.PostForm["quota_gib"]) > 1 ||
+		(mode != "" && mode != "limited" && mode != "unlimited") || (mode == "unlimited" && raw != "") {
+		render(http.StatusBadRequest, "Invalid storage quota.")
+		return
+	}
+	if raw != "" || mode == "limited" {
 		n, err := strconv.ParseInt(raw, 10, 34)
-		if err != nil || n <= 0 {
-			render(http.StatusBadRequest, "Enter a positive quota in GiB or leave it blank for unlimited storage.")
+		if err != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
+			render(http.StatusBadRequest, "Enter a whole number from 1 to 8589934591 GiB.")
 			return
 		}
 		quota = n << 30
@@ -129,6 +145,10 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 		} else {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 		}
+		return
+	}
+	if apperr.IsNotFound(err) {
+		installationComplete(w, r, local)
 		return
 	}
 	var unknown *administration.CommitOutcomeUnknown
@@ -144,10 +164,34 @@ func (i *Installation) serve(w http.ResponseWriter, r *http.Request, local *boot
 	httpx.WriteError(w, r, err)
 }
 
+func installationComplete(w http.ResponseWriter, r *http.Request, local *bootstrapForm) {
+	// Login verifies the browser's bearer session and continues to My Drive.
+	destination := "/login"
+	if local != nil {
+		destination = local.loginURL
+	}
+	if r.Method == http.MethodGet {
+		http.Redirect(w, r, destination, http.StatusSeeOther)
+		return
+	}
+	// A stale browser submission still gets the closed POST status. Never
+	// reissue a form or a CSRF session after losing the bootstrap race.
+	if r.Header.Get("Sec-Fetch-Dest") == "document" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		if err := installTmpl.ExecuteTemplate(w, "complete", destination); err != nil {
+			httpx.LoggerFrom(r.Context()).Error("write setup completion", "error", err)
+		}
+		return
+	}
+	http.NotFound(w, r)
+}
+
 type installationData struct {
 	Error         string
 	TokenRequired bool
 	CSRF          string
+	LoginURL      string
 }
 
 func renderInstallation(w http.ResponseWriter, r *http.Request, status int, data installationData) {

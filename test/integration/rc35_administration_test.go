@@ -327,3 +327,75 @@ func TestRC35AdminResetPreservesTOTPAndReplay(t *testing.T) {
 		require.NotContains(t, f.log.String(), secret)
 	}
 }
+
+func TestRC35CreateFactorPolicy(t *testing.T) {
+	f := newRC34Fixture(t)
+	_, email := f.account(t, users.RoleAdmin, "")
+	access, _ := f.login(t, email, "")
+	id := uuid.New()
+	op, body := rc35Create(id, "ordinary@example.test", `,"role":"user","quota_bytes":null`)
+	create := func(token, payload string) rc35Result {
+		return rc35Send(f.h, rc35Request(t, f.h, http.MethodPost, rc35Users, access, token, payload))
+	}
+	create("", body).check(t, 409, "invalid_confirmation")
+	reauth := func(password string, operation rc34Operation, want int, code string) []byte {
+		status, result := f.h.json(t, http.MethodPost, rc34Path, access,
+			map[string]any{"password": password, "operation": operation})
+		require.Equal(t, want, status)
+		if code != "" {
+			require.Equal(t, code, errorCode(t, result))
+		}
+		return result
+	}
+	reauth("wrong admin password", op, 401, "unauthorized")
+	admin, elevated := rc35Create(id, "ordinary@example.test", `,"role":"admin","quota_bytes":null`)
+	reauth(testPassword, admin, 403, "totp_required")
+	reauth(testPassword, rc34Operation{Action: administration.ActionDeleteUser, TargetID: id, Values: json.RawMessage("{}")}, 403, "totp_required")
+	reauth(testPassword, rc34Update(id, `{"role":"admin"}`), 403, "totp_required")
+	token := decodeJSON[administration.Confirmation](t, reauth(testPassword, op, 200, "")).Token
+	create(token, elevated).check(t, 403, "totp_required")
+	create(token, strings.Replace(body, id.String(), uuid.NewString(), 1)).check(t, 409, "invalid_confirmation")
+	create(token, body).check(t, 201, "")
+	create(token, body).check(t, 409, "invalid_confirmation")
+	require.Equal(t, 1, rc33AuditCount(t, f.admin, "create_user"))
+	for _, secret := range []string{token, testPassword, rc35Temp, "wrong admin password"} {
+		require.NotContains(t, f.log.String(), secret)
+	}
+}
+
+func TestRC35CreateEnrolledFactor(t *testing.T) {
+	f := newRC34Fixture(t)
+	_, email := f.account(t, users.RoleAdmin, b4Secret)
+	access, _ := f.login(t, email, b4Secret)
+	op, body := rc35Create(uuid.New(), "ordinary@example.test", "")
+	for _, code := range []string{"", "badotp"} {
+		request := map[string]any{"password": testPassword, "operation": op}
+		if code != "" {
+			request["totp_code"] = code
+		}
+		status, result := f.h.json(t, http.MethodPost, rc34Path, access, request)
+		require.Equal(t, 401, status)
+		require.Equal(t, "invalid_otp", errorCode(t, result))
+	}
+	token := f.issue(t, access, b4Code(t, b4Secret, 30*time.Second), op).Token
+	rc35Send(f.h, rc35Request(t, f.h, http.MethodPost, rc35Users, access, token, body)).check(t, 201, "")
+}
+
+func TestRC35CreateLosesToFactorActivation(t *testing.T) {
+	f := newRC34Fixture(t)
+	id, email := f.account(t, users.RoleAdmin, "")
+	access, _ := f.login(t, email, "")
+	op, body := rc35Create(uuid.New(), "ordinary@example.test", "")
+	token := f.issue(t, access, "", op).Token
+	tx := f.holdAdminLock(t)
+	result := rc35Async(t, f.h, rc35Request(t, f.h, http.MethodPost, rc35Users, access, token, body))
+	rc33WaitBlocked(t, f.admin, f.tag, rc34AdvisoryLock)
+	_, err := tx.Exec("UPDATE users SET otp_secret=$1 WHERE id=$2", b4Secret, id)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	(<-result).check(t, 401, "unauthorized")
+	require.Equal(t, 0, rc33AuditCount(t, f.admin, "create_user"))
+	var exists bool
+	require.NoError(t, f.admin.QueryRow("SELECT EXISTS(SELECT FROM users WHERE id=$1)", op.TargetID).Scan(&exists))
+	require.False(t, exists)
+}

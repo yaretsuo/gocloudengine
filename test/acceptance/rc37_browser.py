@@ -201,7 +201,8 @@ class Administration(BackendFixture):
         self.page.get_by_role("button", name="Create account").click()
         self.dialog.get_by_label("Email").fill(email)
         self.dialog.get_by_label("Temporary password").fill(TEMPORARY)
-        self.dialog.get_by_label("Storage quota").select_option("limited")
+        self.dialog.get_by_label("Custom storage limit").check()
+        self.dialog.get_by_label("Quota unit").select_option("Bytes")
         self.dialog.get_by_label("Quota in bytes").fill("9223372036854775807")
         self.dialog.get_by_role("button", name="Continue").click()
         expect(self.dialog.get_by_label("Current password")).to_be_focused()
@@ -236,7 +237,8 @@ class Administration(BackendFixture):
         self.dialog.get_by_label("Email").fill(updated)
         self.dialog.get_by_label("Role").select_option("admin")
         self.dialog.get_by_label("Status").select_option("true")
-        self.dialog.get_by_label("Storage quota").select_option("limited")
+        self.dialog.get_by_label("Custom storage limit").check()
+        self.dialog.get_by_label("Quota unit").select_option("Bytes")
         self.dialog.get_by_label("Quota in bytes").fill("0")
         self.dialog.get_by_role("button", name="Continue").click()
         self.confirm("update account", self.code(fresh=True))
@@ -405,6 +407,8 @@ class Administration(BackendFixture):
             self.sql("DROP TRIGGER browser_hold_account_deletion ON users; DROP FUNCTION browser_hold_account_deletion();")
 
     def test_expired_confirmation_last_admin_and_unknown_commit(self):
+        # Exercise an actual transition to unlimited, independent of the instance default.
+        self.sql(f"UPDATE users SET quota_bytes=1073741824 WHERE id='{self.owner}'")
         self.admin(path="/admin/users")
         self.page.get_by_label("Search by email").fill(self.email)
         row = self.page.get_by_role("row").filter(has_text=self.email)
@@ -429,7 +433,7 @@ class Administration(BackendFixture):
         self.dialog.get_by_role("button", name="Back", exact=True).click()
         expect(self.dialog.get_by_label("Status")).to_have_value("true")
         self.dialog.get_by_label("Status").select_option("false")
-        self.dialog.get_by_label("Storage quota").select_option("unlimited")
+        self.dialog.get_by_label("Unlimited storage").check()
         self.dialog.get_by_role("button", name="Continue").click()
         operations = []
 
@@ -487,9 +491,60 @@ class Administration(BackendFixture):
         self.confirm("revoke all sessions", self.code(fresh=True))
         self.page.wait_for_url("**/login?return=%2Fadmin%2Fsecurity")
 
+    def test_password_only_creation_and_profile(self):
+        self.admin(mfa=False, path="/admin/users")
+        page = self.page
+        profile = page.locator(".admin-profile")
+        expect(profile).to_have_attribute("href", "/settings/2fa#general")
+        profile.focus()
+        self.capture("profile-desktop")
+        profile.press("Enter")
+        expect(page.locator("#general")).to_be_visible()
+        page.goto(self.url + "/admin/users")
+        page.set_viewport_size({"width": 360, "height": 800})
+        page.locator("#theme-toggle").click()
+        for choice, expected in (("unlimited", "-1"), ("limited", "5368709120")):
+            email = choice + "@example.invalid"
+            page.get_by_role("button", name="Create account").click()
+            expect(self.dialog.get_by_label("Unlimited storage")).to_be_checked()
+            if choice == "limited":
+                self.dialog.get_by_label("Custom storage limit").check()
+                limit = self.dialog.get_by_label("Storage limit in GiB")
+                for invalid in ("-2", "0", "8589934592", "1.5"):
+                    limit.fill(invalid)
+                    self.assertFalse(limit.evaluate("el => el.checkValidity()"))
+                limit.fill("5")
+                self.assertTrue(self.dialog.evaluate("el => el.scrollWidth <= el.clientWidth"))
+                self.capture("create-mobile-dark")
+            self.dialog.get_by_label("Email").fill(email)
+            self.dialog.get_by_label("Temporary password").fill(TEMPORARY)
+            self.dialog.get_by_role("button", name="Continue").click()
+            expect(self.dialog.locator('[name="totp_code"]')).to_have_count(0)
+            expect(self.dialog.get_by_role("link", name="Set up two-factor authentication")).to_have_count(0)
+            self.capture("password-only-" + choice)
+            self.dialog.get_by_label("Current password").fill(self.password)
+            self.dialog.get_by_role("button", name="Confirm create account").click()
+            self.done()
+            self.assertEqual(self.sql(f"SELECT quota_bytes FROM users WHERE email='{email}' AND role='user'"), expected)
+        page.locator("#admin-menu-toggle").click()
+        self.assertTrue(profile.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        self.capture("profile-mobile-dark")
+        page.locator(".admin-avatar").click()
+        expect(page.locator("#general")).to_be_visible()
+        page.goto(self.url + "/files")
+        page.locator("#sidebar-toggle").click()
+        page.locator("#profile-email").click()
+        expect(page.locator("#general")).to_be_visible()
+        page.goto(self.url + "/files")
+        page.locator("#sidebar-toggle").click()
+        page.get_by_role("button", name="Sign out").click()
+        page.wait_for_url(self.url + "/login")
+        self.assertIsNone(page.evaluate("session.read()"))
+
     def test_totp_required_and_role_loss(self):
         self.admin(mfa=False, path="/admin/users")
         self.page.get_by_role("button", name="Create account").click()
+        self.dialog.get_by_label("Role").select_option("admin")
         self.dialog.get_by_label("Email").fill("needs-totp@example.invalid")
         self.dialog.get_by_label("Temporary password").fill(TEMPORARY)
         self.dialog.get_by_role("button", name="Continue").click()

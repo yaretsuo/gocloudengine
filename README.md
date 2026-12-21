@@ -73,7 +73,7 @@ deployment template with both registry image manifest digests pinned.
 
 1. Complete [Stable release verification](docs/RELEASE_VERIFICATION.md#online-installation-compose) and save the verified Compose in a new `gocloudengine` directory.
 2. Verify its SHA-256 and run `docker compose up -d` (or `docker compose up -d --wait` to wait for readiness).
-3. Open <http://127.0.0.1:8081/> and create the administrator. The gateway closes and the browser opens Login on port 8080.
+3. Enter `http://127.0.0.1:8080/` in the address bar and create the administrator. The local wizard returns to Login in the same tab.
 
 The installation host pulls the two ready-made images from GHCR. Database
 initialization, migrations and persistent secret generation are automatic.
@@ -219,8 +219,10 @@ With a local binary, use `app user reset-password --email you@example.com --pass
 
 ### Administration
 
-On a new OCI installation with the bootstrap gateway, open <http://127.0.0.1:8081/>
-to create the first `admin` with a permanent password. For a host reverse proxy,
+On a new local OCI installation with the bootstrap gateway, enter
+`http://127.0.0.1:8080/` directly in the address bar. If your browser requests
+a token in local gateway mode, enter `http://127.0.0.1:8081/` in the same tab.
+Create the first `admin` with a permanent password. For a host reverse proxy,
 set `GCE_BOOTSTRAP_MODE=token` before enabling public ingress. Run
 `docker compose run --rm --no-deps -T setup-token` and visit `/setup` at the
 configured HTTPS origin. Older OCI installations also use the setup-token flow.
@@ -233,9 +235,10 @@ sessions. On an RC2 upgrade, use the same commands to appoint the first administ
 
 The updated Graphite Glass **Administration** panel gives `admin` accounts access to
 Overview, Users, Storage, Security and Audit log. Overview includes runtime metrics
-for the application and its database pool. File access is scoped to the owner. Enroll TOTP in Settings
-before making changes. Each administrative write requires your current password
-and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
+for the application and its database pool. File access is scoped to the owner. Creating a regular
+user requires the administrator's current password and a fresh TOTP code if
+enrolled. Creating another administrator and all other administrative writes
+in the panel require both the password and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
 password and must choose a permanent password before a session is issued.
 
 With schema 19, **Administration → Users → Delete account** permanently disables another

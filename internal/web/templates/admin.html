@@ -14,6 +14,7 @@
 	<script defer src="/static/js/storage-metrics.js"></script>
 	<script defer src="/static/js/admin-metrics.js"></script>
 	<script defer src="/static/js/admin-runtime.js"></script>
+	<script defer src="/static/js/quota.js"></script>
 	<script defer src="/static/js/admin.js"></script>
 </head>
 <body class="admin-body">
@@ -34,16 +35,13 @@
 				<a href="/files" class="sidebar-link">
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-left"></use></svg> Back to files
 				</a>
-				<div class="admin-profile" hidden>
+				<a class="admin-profile account-link" href="/settings/2fa#general" aria-label="Account settings" aria-describedby="admin-account" hidden>
 					<span class="admin-avatar" aria-hidden="true"></span>
-					<div class="admin-profile-info">
+					<span class="admin-profile-info">
 						<strong>Administrator</strong>
-						<details class="admin-profile-email">
-							<summary id="admin-account" class="muted" tabindex="0" hidden></summary>
-							<p id="admin-account-full" class="muted"></p>
-						</details>
-					</div>
-				</div>
+						<span id="admin-account" class="muted" hidden></span>
+					</span>
+				</a>
 			</div>
 		</aside>
 		<main class="admin-workspace">
@@ -94,5 +92,6 @@
 			<div id="admin-dialog-body"></div>
 		</div>
 	</dialog>
+	<template id="admin-quota">{{template "quota.html" true}}</template>
 </body>
 </html>

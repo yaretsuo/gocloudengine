@@ -109,7 +109,12 @@ func NewRouter(d Deps) http.Handler {
 	// /login when absent. Data routes require bearer authentication.
 	// Enumerate shell routes so API and capability errors retain their contracts.
 	const objectID = "{id:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}}"
-	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares", "/starred"} {
+	index := d.WebHandler.Index
+	if d.Installation != nil {
+		index = d.Installation.Entry(index)
+	}
+	r.Get("/", index)
+	for _, path := range []string{"/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares", "/starred"} {
 		r.Get(path, d.WebHandler.Index)
 	}
 	for _, path := range []string{"/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"} {
@@ -117,7 +122,7 @@ func NewRouter(d Deps) http.Handler {
 	}
 	login := d.WebHandler.Login
 	if d.Installation != nil {
-		login = d.Installation.Login(login)
+		login = d.Installation.Entry(login)
 		r.Get("/setup", d.Installation.ServeHTTP)
 		r.With(httpx.RateLimit(rate.Every(12*time.Second), 5)).Post("/setup", d.Installation.ServeHTTP)
 	}

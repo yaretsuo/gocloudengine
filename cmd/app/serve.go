@@ -172,6 +172,10 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	admin := administration.New(db)
 	if cfg.OCI {
 		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
+		if cfg.Bootstrap.Local && cfg.PublicURL == "http://"+publicHost {
+			installation.LocalOrigin = cfg.PublicURL
+			installation.Gateway = "http://" + cfg.Bootstrap.Address
+		}
 	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)

@@ -11,6 +11,7 @@ import http.cookiejar
 import http.client
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -184,12 +185,12 @@ def local_case(stack):
     assert stack.login(email, password)
     # Direct SQL only in this throwaway project to exercise marker durability.
     stack.sql("UPDATE users SET blocked_at=clock_timestamp()")
-    assert stack.request("/setup")[0] == 404
+    assert stack.request("/setup")[0] == 303
     stack.sql("DELETE FROM users")
     stack.restart_all()
     stack.start()
     wait_port(stack, False)
-    assert stack.request("/setup")[0] == 404
+    assert stack.request("/setup")[0] == 303
     print("PASS: tokenless setup, exact Host/Origin, CSRF, password confirmation, login, marker, restart and recreate", flush=True)
 
 
@@ -225,7 +226,7 @@ def cli_case(stack):
     stack.compose("exec", "-T", "app", "/app", "user", "promote-admin", "--email", "cli@example.invalid", stdout=subprocess.PIPE)
     assert stack.sql("SELECT count(*) FROM users WHERE role='admin'") == b"1"
     wait_port(stack, False)
-    assert stack.request("/setup")[0] == 404
+    assert stack.request("/setup")[0] == 303
     print("PASS: existing CLI creation/promotion closes gateway", flush=True)
 
 
@@ -253,7 +254,9 @@ def token_case(stack):
     host = {"Host": "cloud.example.invalid"}
     assert stack.request("/setup", headers=host)[0] == 403
     forwarded = {**host, "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Proto": "https"}
-    assert stack.request("/setup", headers=forwarded)[0] == 200
+    status, page = stack.request("/setup", headers={**forwarded, "Sec-Fetch-Site":"none", "Sec-Fetch-Mode":"navigate", "Sec-Fetch-Dest":"document"})
+    assert status == 200 and b'name="token"' in page
+    assert stack.request("/setup", headers=forwarded, data=b'email=attacker%40example.invalid&password=never-used-password&confirm_password=never-used-password')[0] == 403
     password = secrets.token_hex(24)
     email = "remote@example.invalid"
     data = urllib.parse.urlencode(dict(token=token(stack), email=email, password=password, confirm_password=password)).encode()
@@ -261,7 +264,7 @@ def token_case(stack):
     status, body = stack.request("/api/v1/auth/login", headers={**forwarded, "Content-Type": "application/json"},
                                  data=json.dumps(dict(email=email, password=password)).encode())
     assert status == 200 and json.loads(body)["access_token"]
-    assert stack.request("/setup", headers=forwarded)[0] == 404
+    assert stack.request("/setup", headers=forwarded)[0] == 303
     print("PASS: token-only profile, no host-loopback listener", flush=True)
 
 
@@ -306,10 +309,23 @@ def browser_case(stack):
     wait_port(stack, True)
     email, password = "browser@example.invalid", secrets.token_hex(24)
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        engine = os.environ.get("GCE_BOOTSTRAP_BROWSER", "chromium")
+        browser = {"chromium": playwright.chromium, "firefox": playwright.firefox}[engine].launch()
         try:
+            # Independent browser session models a pre-existing, stale setup page.
+            stale = browser.new_page()
+            stale.goto(stack.url + "/setup")
+            expect(stale).to_have_url(stack.bootstrap_url + "/setup")
             page = browser.new_page(viewport={"width": 390, "height": 844}, color_scheme="dark")
-            page.goto(stack.bootstrap_url + "/")
+            opened = []
+            page.context.on("page", lambda tab: opened.append(tab))
+            page.goto(stack.url + "/")
+            expect(page).to_have_url(stack.bootstrap_url + "/setup")
+            def capture(name):
+                if output := os.environ.get("GCE_RC37_SCREENSHOTS"):
+                    Path(output).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=Path(output) / (name + ".png"), full_page=True, animations="disabled")
+            capture("setup-dark")
             expect(page.get_by_role("heading", name="Create administrator")).to_be_visible()
             expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
             page.locator("#theme-toggle").click()
@@ -322,6 +338,19 @@ def browser_case(stack):
             expect(page.locator('input[name="password"]')).to_be_focused()
             page.keyboard.press("Tab")
             expect(page.locator('input[name="confirm_password"]')).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(page.get_by_label("Unlimited storage")).to_be_focused()
+            page.keyboard.press("ArrowRight")
+            limit = page.get_by_label("Storage limit in GiB")
+            expect(limit).to_be_visible()
+            for invalid in ("", "0", "-1", "2.5", "1e2", "8589934592", "123456789012345"):
+                limit.fill(invalid)
+                assert not limit.evaluate("el => el.checkValidity()")
+            limit.fill("8589934591")
+            assert limit.evaluate("el => el.checkValidity()")
+            capture("setup-light-custom")
+            page.get_by_label("Unlimited storage").check()
+            expect(limit).to_be_disabled()
             page.get_by_label("Email").fill(email)
             page.locator('input[name="password"]').fill(password)
             page.get_by_label("Confirm password").fill("different-password")
@@ -332,13 +361,32 @@ def browser_case(stack):
             page.get_by_label("Email").fill(email)
             page.locator('input[name="password"]').fill(password)
             page.get_by_label("Confirm password").fill(password)
+            page.get_by_label("Custom storage limit").check()
+            page.get_by_label("Storage limit in GiB").fill("3")
             page.get_by_role("button", name="Create account").click()
             expect(page).to_have_url(stack.url + "/login", timeout=15000)
             expect(page.get_by_label("Email")).to_be_visible()
+            assert not opened
+            assert stack.sql("SELECT quota_bytes FROM users") == b"3221225472"
+            wait_port(stack, False)
+            stale.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(stale).to_have_url(stack.url + "/login")
+            page.goto(stack.url + "/setup")
+            expect(page).to_have_url(stack.url + "/login")
+            page.locator("#email").fill(email)
+            page.locator("#password").fill(password)
+            page.locator("#login-submit").click()
+            expect(page).to_have_url(stack.url + "/files")
+            page.goto(stack.url + "/setup")
+            expect(page).to_have_url(stack.url + "/files")
+            expect(page.locator("#profile-email")).to_have_text(email)
+            assert stack.wizard("0"*64, "another@example.invalid", password) == 404
+            assert stack.sql("SELECT count(*) FROM users") == b"1"
+            assert not opened
         finally:
             browser.close()
     wait_port(stack, False)
-    print("PASS: Chromium Graphite Glass dark/light, mobile viewport, keyboard navigation, validation and cross-origin Login redirect", flush=True)
+    print(f"PASS: {engine} Graphite Glass dark/light, mobile viewport, keyboard navigation, validation and cross-origin Login redirect", flush=True)
 
 
 def main():
