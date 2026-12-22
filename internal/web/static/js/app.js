@@ -413,7 +413,11 @@ async function handleLogin(e) {
 	if (res.ok) {
 		passwordField.value = newPassword.value = totpField.value = "";
 		submit.disabled = back.disabled = true;
-		continueAfterSignIn();
+		if (replacingPassword) {
+			location.replace("/files");
+		} else {
+			continueAfterSignIn();
+		}
 		return;
 	}
 

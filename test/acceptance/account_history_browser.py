@@ -76,20 +76,48 @@ def login_with_fresh_code(page, url, email, password, secret, confirmed_step):
 def run(page, url, scenario, require_bfcache):
     page.goto(url + "/login")
     if scenario == "temporary":
-        # Retain a login history entry before the temporary password flow.
-        page.goto(url + "/login?return=" + quote(SETTINGS + "#general", safe=""))
+        # A protected Settings entry supplies a return path to the login form.
+        page.goto(url + SETTINGS + "#general")
+        login_url = url + "/login?return=" + quote(SETTINGS + "#general", safe="")
+        expect(page).to_have_url(login_url)
         expect(page.locator("#login-form:not([inert])")).to_be_visible()
         page.locator("#email").fill(TEMPORARY)
         page.locator("#password").fill(OLD)
         page.locator("#login-submit").press("Enter")
         expect(page.locator("#login-title")).to_have_text("Change temporary password")
+        assert page.evaluate("session.read() === null")
+        assert page.request.get(url + "/api/v1/files").status == 401
+        page.locator("#new-password").fill(OLD)
+        page.locator("#login-submit").press("Enter")
+        expect(page.locator("#login-error")).to_contain_text("new password must differ")
+        expect(page).to_have_url(login_url)
+        expect(page.locator("#login-title")).to_have_text("Change temporary password")
+        assert page.evaluate("session.read() === null")
         page.locator("#new-password").fill(NEW)
         page.locator("#login-submit").press("Enter")
-        expect_settings(page, url, "#general", False, check_reauthentication=True)
+        expect(page).to_have_url(url + "/files")
+        expect(page.locator("#profile-email")).to_have_text(TEMPORARY)
+        signed_in_epoch = page.evaluate("session.read()?.epoch")
+        assert signed_in_epoch
         page.go_back(wait_until="commit")
         expect(page).to_have_url(url + "/files")
         expect(page.locator("#app")).to_be_visible()
         page.go_forward(wait_until="commit")
+        expect(page).to_have_url(url + "/files")
+        expect(page.locator("#profile-email")).to_have_text(TEMPORARY)
+        assert page.evaluate("session.read()?.epoch") == signed_in_epoch
+
+        # Normal sign-in after the mandatory change still honors the return path.
+        page.locator("#sign-out").click()
+        expect(page).to_have_url(url + "/login")
+        page.goto(url + SETTINGS + "#general")
+        expect(page).to_have_url(login_url)
+        expect(page.locator("#login-form:not([inert])")).to_be_visible()
+        page.locator("#email").fill(TEMPORARY)
+        page.locator("#password").fill(OLD)
+        page.locator("#login-submit").press("Enter")
+        expect(page.locator("#login-error")).to_have_text("Incorrect email or password.")
+        sign_in(page, url, TEMPORARY, NEW, destination=SETTINGS + "#general")
         expect_settings(page, url, "#general", False, check_reauthentication=True)
         return
 

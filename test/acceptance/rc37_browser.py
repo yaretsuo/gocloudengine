@@ -218,6 +218,8 @@ class Administration(BackendFixture):
             other.goto(self.url + "/admin/audit")
             other.wait_for_url("**/login?return=%2Fadmin%2Faudit")
             self.sign_in(other, email, TEMPORARY, new_password=PERMANENT)
+            other.wait_for_url(self.url + "/files")
+            other.goto(self.url + "/admin/audit")
             expect(other.get_by_role("heading", name="Access denied")).to_be_visible()
             expect(other.get_by_role("navigation", name="Administration")).to_be_hidden()
             other.get_by_role("link", name="GoCloudEngine files").click()
@@ -337,7 +339,7 @@ class Administration(BackendFixture):
             expect(page.get_by_text("No active sessions.")).to_be_visible()
             expect(page.get_by_text("Password change required", exact=True)).to_be_visible()
             self.restart_server()
-            other.goto(self.url + "/login")
+            other.goto(self.url + "/login?return=%2Fsettings%2F2fa%23general")
             self.sign_in(other, email, replacement, new_password=PERMANENT + " again")
             other.wait_for_url("**/files")
         # Only the test temporarily retains the detached input to check clearing.
@@ -481,7 +483,7 @@ class Administration(BackendFixture):
             self.done()
             self.restart_server()  # Give this sign-in its own standard rate-limit window.
             self.sql(f"UPDATE users SET otp_last_step=NULL WHERE id='{user_id}';")
-            other.goto(self.url + "/login")
+            other.goto(self.url + "/login?return=%2Fsettings%2F2fa%23general")
             self.sign_in(other, email, TEMPORARY, self.code(), PERMANENT)
             other.wait_for_url("**/files")
             expect(other.locator("#folder-count")).to_have_text("0")
