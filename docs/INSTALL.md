@@ -21,11 +21,18 @@ docker compose up -d
 docker compose exec app /app setup-token
 ```
 
-Введите одноразовый токен, email и пароль с подтверждением на
-`http://127.0.0.1:8080/` на том же хосте. Выберите квоту и создайте
-администратора. Токен перестанет действовать. Для публичного доступа
-настройте [HTTPS через доверенный reverse proxy](DOCKER_DEPLOYMENT.md#публичный-https).
-Оставьте порт приложения на loopback.
+Откройте на Docker-хосте адрес из строки `Setup URL`. По умолчанию это
+`http://127.0.0.1:18473/setup`. До создания администратора `/` и `/login`
+тоже открывают Setup. Введите одноразовый токен, email и пароль с подтверждением.
+Выберите квоту и создайте администратора. Токен перестанет действовать,
+откроется Login. После входа My Drive и Administration доступны на том же порту.
+
+Если порт занят, задайте [свободный GCE_PORT](DOCKER_DEPLOYMENT.md#локальный-доступ)
+в `.env` и повторите `docker compose up -d --wait`. Для сохранения прежнего
+порта при обновлении укажите `GCE_PORT=8080` до запуска нового Compose.
+Для удалённого браузера используйте [SSH-туннель](DOCKER_DEPLOYMENT.md#ssh-туннель)
+или [HTTPS через доверенный reverse proxy](DOCKER_DEPLOYMENT.md#публичный-https).
+В `GCE_PUBLIC_URL` укажите адрес браузера без пути. Оставьте порт приложения на loopback.
 
 - [Online installation](DOCKER_DEPLOYMENT.md#online-installation)
 - [Offline installation](DOCKER_DEPLOYMENT.md#локальный-комплект-без-обращения-к-реестру)

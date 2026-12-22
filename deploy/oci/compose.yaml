@@ -51,7 +51,7 @@ x-db-roles: &db-roles
 
 x-ingress-env: &ingress-env
   APP_ENV: oci
-  PUBLIC_BASE_URL: ${GCE_PUBLIC_URL:-http://127.0.0.1:${GCE_PORT:-8080}}
+  PUBLIC_BASE_URL: ${GCE_PUBLIC_URL:-http://127.0.0.1:${GCE_PORT:-18473}}
   TRUST_PROXY: ${GCE_TRUST_PROXY:-false}
 
 x-runtime-env: &runtime-env
@@ -187,7 +187,7 @@ services:
       - setup:/run/gce/setup:ro
     ports:
       - target: 8080
-        published: "${GCE_PORT:-8080}"
+        published: "${GCE_PORT:-18473}"
         host_ip: 127.0.0.1
         protocol: tcp
     networks: [web, database]

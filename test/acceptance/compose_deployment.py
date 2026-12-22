@@ -129,6 +129,8 @@ class Stack:
             if expected == 2:
                 assert b"GoCloudEngine is already initialized." in result.stderr
             return None
+        origin = self.env.get("GCE_PUBLIC_URL") or self.url
+        assert re.findall(rb"(?m)^Setup URL: (.+)$", result.stdout) == [origin.rstrip("/").encode() + b"/setup"]
         match = re.search(rb"(?m)^Setup token: ([0-9a-f]{64})$", result.stdout)
         assert match and b"The token becomes invalid after successful setup." in result.stdout
         return match[1].decode()

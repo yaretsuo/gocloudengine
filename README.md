@@ -80,19 +80,32 @@ and check its SHA-256 against the verified Stack layer digest. The attached
 version-tagged `compose.yaml` is for offline use. Private GHCR packages require
 an authenticated Docker client.
 
+Check `docker compose ls` before first startup. Both the development and
+release files default to project `gocloudengine`. For a separate instance,
+choose a unique `COMPOSE_PROJECT_NAME` and a free `GCE_PORT` in `.env`.
+
 ```bash
 docker compose up -d
 # Wait until app is healthy in docker compose ps.
 docker compose exec app /app setup-token
 ```
 
-For a fresh install, open `http://127.0.0.1:8080/` on the host or your
-[configured HTTPS address](docs/DOCKER_DEPLOYMENT.md#публичный-https).
+Open the printed **Setup URL** on the Docker host. By default this is
+`http://127.0.0.1:18473/setup`. Until setup finishes, both `/` and `/login`
+redirect to `/setup`. Setup, Login, My Drive and Administration use one origin.
 Enter the one-time token, email and password, confirm the password and choose
 a quota. Creating the administrator invalidates the token and opens Login.
 Keep the token out of URLs and logs. Public access requires a domain, TLS
 certificate and trusted reverse proxy. Keep the app port on loopback.
 GoCloudEngine has no built-in ACME client.
+
+For a different host port, set `GCE_PORT` in the installation directory's
+`.env` and run `docker compose up -d --wait`. **Set `GCE_PORT=8080` before
+upgrading** to keep the previous default. The container still listens on 8080.
+If the browser uses another origin, set `GCE_PUBLIC_URL` to that exact origin.
+See [local access and port conflicts](docs/DOCKER_DEPLOYMENT.md#локальный-доступ),
+[SSH forwarding](docs/DOCKER_DEPLOYMENT.md#ssh-туннель) and
+[HTTPS on a VPS](docs/DOCKER_DEPLOYMENT.md#публичный-https).
 
 Only `app` and `db` stay running. Compose pulls both images, generates
 persistent secrets and prepares PostgreSQL 16.16 with clean schema 19.
@@ -136,6 +149,11 @@ Absence from a live page cannot establish rollback. Never blindly replay a mutat
 
 ## 🚀 Development Quick Start
 
+The repository's `docker-compose.yml` is for development. It uses CLI account
+creation and has no `/setup` route. Use the [release Compose file](#quick-start)
+for browser setup. Keep projects and volumes separate if both run on one host.
+Use a distinct project name (`-p`) and `GCE_PORT` for the second stack.
+
 ### Prerequisites
 
 - **Go 1.27.5**
@@ -152,7 +170,9 @@ cp .env.example .env
 ```
 
 Open `.env` and set a real `JWT_SECRET` (at least 32 bytes). The rest of the defaults work
-with the bundled Compose file.
+with the bundled Compose file. The development web port now binds to loopback
+only. When reusing an old `.env`, remove a stale `PUBLIC_BASE_URL` to derive
+the URL from `GCE_PORT`, or keep the old local address with `GCE_PORT=8080`.
 
 Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLED=false`.
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
@@ -168,7 +188,7 @@ docker compose up -d --build
 ```
 
 This builds the distroless image and starts PostgreSQL, a one-shot `migrate` service and
-the app on <http://localhost:8080>. PostgreSQL is published only on `127.0.0.1:5432`.
+the app on <http://127.0.0.1:18473>. PostgreSQL is published only on `127.0.0.1:5432`.
 
 ### 3. Create your first user
 
@@ -185,10 +205,13 @@ unset gce_password
 The example reads the password without echoing it and sends it through stdin;
 the password itself is absent from shell history and command-line arguments.
 
-Sign in at **http://localhost:8080** and choose a permanent password when prompted.
+Sign in at **http://127.0.0.1:18473** and choose a permanent password when prompted.
 
 <details>
 <summary><b>Local development without the app container</b></summary>
+
+The standalone binary uses `APP_ADDR` and `PUBLIC_BASE_URL` directly.
+Its default address is <http://localhost:8080>.
 
 ```bash
 docker compose up -d db
@@ -285,7 +308,9 @@ The most important ones:
 | `APP_ADDR` | `:8080` | HTTP listen address |
 | `DATABASE_URL` | — | PostgreSQL connection string (required) |
 | `JWT_SECRET` | — | HS256 signing key, **32+ bytes** (required) |
-| `PUBLIC_BASE_URL` | `http://localhost:8080` | Absolute HTTP(S) base URL for share links; HTTPS in production; no credentials/query/fragment |
+| `GCE_PORT` | `18473` | Compose host web port on 127.0.0.1 |
+| `GCE_PUBLIC_URL` | `http://127.0.0.1:$GCE_PORT` | Browser origin for Compose, including the port when nonstandard |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:18473` in Compose | Base for links. Release Compose derives it from the settings above. Development Compose also honors an explicit legacy value when `GCE_PUBLIC_URL` is unset. HTTPS is required in production. |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
 | `MAX_UPLOAD_BYTES` | `0` | No fixed per-file limit at zero. A positive value caps the file in bytes. |
 | `UPLOAD_STAGING_MAX_BYTES` | `0` | Automatic staging budget based on free disk and reserves. A positive value adds a fixed staging cap. |

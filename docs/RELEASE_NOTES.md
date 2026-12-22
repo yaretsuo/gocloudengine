@@ -27,7 +27,12 @@ docker compose up -d
 docker compose exec app /app setup-token
 ```
 
-Open `http://127.0.0.1:8080/` on the host or your configured HTTPS address.
+Open the printed Setup URL (default `http://127.0.0.1:18473/setup`) on the
+host or use the configured HTTPS origin. A fresh installation redirects
+`/` and `/login` to Setup. All web pages share one port. If 18473 is busy,
+set a free `GCE_PORT` in `.env` and rerun `docker compose up -d --wait`.
+For SSH forwarding with a different browser port or a public HTTPS proxy,
+set `GCE_PUBLIC_URL` to the browser origin as described in `docs/DOCKER_DEPLOYMENT.md`.
 Enter the setup token, email and password, confirm the password and choose a
 quota. Creating the first administrator invalidates the token and opens Login.
 Keep the token out of URLs and logs. Existing installations skip setup.
@@ -45,6 +50,11 @@ Keep the token out of URLs and logs. Existing installations skip setup.
   cleanup can safely coordinate with writers.
 
 ### Upgrading from schema 18
+
+The default published port changes from 8080 to 18473. To keep the old port,
+set `GCE_PORT=8080` before starting the new Compose file. Otherwise update
+proxy upstreams, SSH forwarding and any explicit local URL. Keep the public
+HTTPS origin if unchanged. The container still listens on 8080.
 
 The original v1.0.0 tag had a failed release build and no published GitHub
 Release. For a known deployment of that source or v1.0.1, follow

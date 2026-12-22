@@ -230,10 +230,26 @@ class ComposeContracts(unittest.TestCase):
         self.assertEqual(app["environment"]["APP_UNIX_SOCKET"], "/run/gce/backend.sock")
         self.assertFalse(app["volumes"][1]["bind"]["create_host_path"])
 
-    def test_dev_compose_still_renders_with_original_ports(self):
-        services = self.config("docker-compose.yml")["services"]
-        self.assertEqual(services["app"]["ports"][0]["target"], 8080)
-        self.assertEqual(services["db"]["ports"][0]["host_ip"], "127.0.0.1")
+    def test_web_port_and_origin(self):
+        self.env.update(GCE_APP_IMAGE="gocloudengine:b2-test", GCE_DB_IMAGE="gocloudengine-db:b2-test")
+        for key in ("PUBLIC_BASE_URL", "GCE_PORT", "GCE_PUBLIC_URL"):
+            self.env.pop(key, None)
+        for port, origin in (("", ""), ("8080", ""), ("19123", ""),
+                             ("18473", "http://127.0.0.1:19000"), ("19123", "https://cloud.example.org")):
+            self.env.update(GCE_PORT=port, GCE_PUBLIC_URL=origin)
+            published = port or "18473"
+            for filename in ("docker-compose.yml", "deploy/oci/compose.yaml"):
+                with self.subTest(profile=filename, port=port, origin=origin):
+                    services = self.config(filename)["services"]
+                    app = services["app"]
+                    binding, = app["ports"]
+                    self.assertEqual(binding["target"], 8080)
+                    self.assertEqual(binding["host_ip"], "127.0.0.1")
+                    self.assertEqual(binding["published"], published)
+                    self.assertEqual(app["environment"]["PUBLIC_BASE_URL"],
+                                     origin or f"http://127.0.0.1:{published}")
+                    if filename == "docker-compose.yml":
+                        self.assertEqual(services["db"]["ports"][0]["host_ip"], "127.0.0.1")
 
     def test_dev_service_env_file_remains_required(self):
         (self.root / ".env").unlink()

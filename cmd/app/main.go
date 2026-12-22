@@ -32,7 +32,7 @@ Usage:
   app fsck [--batch N] [--samples N] [--metadata-only]  read-only audit
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics
-  app setup-token                   show the pending OCI installation token
+  app setup-token                   show the pending OCI setup URL and token
   app version                       print the build version
 
 Environment is documented in .env.example.

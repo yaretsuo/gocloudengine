@@ -14,6 +14,8 @@ from compose_deployment import Stack
 
 
 def local_case(stack):
+    # Exercise the origin derived from a custom published port.
+    stack.env.pop("GCE_PUBLIC_URL")
     stack.start()
     services = stack.compose("ps", "--services", "--status", "running", stdout=subprocess.PIPE).stdout.split()
     assert sorted(services) == [b"app", b"db"]
@@ -69,6 +71,10 @@ def public_case(stack):
     assert stack.request("/setup", headers=host)[0] == 403
     forwarded = {**host, "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Proto": "https"}
     assert stack.request("/setup", headers={**forwarded, "X-Forwarded-Proto":"http"})[0] == 403
+    status, message = stack.request("/setup", headers={
+        **forwarded, "Host": "untrusted.invalid", "X-Forwarded-Host": host["Host"]})
+    assert status == 421 and b"GCE_PORT" in message and b"GCE_PUBLIC_URL" in message
+    assert b"untrusted.invalid" not in message
     status, page = stack.request("/setup", headers=forwarded)
     assert status == 200 and b'name="token"' in page
     token = stack.setup_token()
@@ -94,7 +100,7 @@ def browser_case(stack):
         try:
             # Independent browser session models a pre-existing, stale setup page.
             stale = browser.new_page()
-            stale.goto(stack.url + "/setup")
+            stale.goto(stack.url + "/login")
             expect(stale).to_have_url(stack.url + "/setup")
             page = browser.new_page(viewport={"width": 390, "height": 844}, color_scheme="dark")
             opened, urls = [], []
@@ -159,6 +165,8 @@ def browser_case(stack):
             expect(stale).to_have_url(stack.url + "/login")
             page.goto(stack.url + "/setup")
             expect(page).to_have_url(stack.url + "/login")
+            stale.goto(stack.url + "/")
+            expect(stale).to_have_url(stack.url + "/login?return=%2F")
             page.locator("#email").fill(email)
             page.locator("#password").fill(password)
             page.locator("#login-submit").click()
@@ -166,7 +174,12 @@ def browser_case(stack):
             page.goto(stack.url + "/setup")
             expect(page).to_have_url(stack.url + "/files")
             expect(page.locator("#profile-email")).to_have_text(email)
-            assert stack.wizard("0"*64, "another@example.invalid", password) == 404
+            page.goto(stack.url + "/admin")
+            expect(page.locator("#admin-title")).to_have_text("Overview")
+            expect(page.locator("#admin-account")).to_have_text(email)
+            expect(page.locator("#admin-content")).to_be_visible()
+            expect(page).to_have_url(stack.url + "/admin")
+            assert stack.wizard(token, "another@example.invalid", password) == 404
             assert stack.sql("SELECT count(*) FROM users") == b"1"
             assert not opened and all(token not in url and url.startswith(stack.url + "/") for url in urls)
         finally:

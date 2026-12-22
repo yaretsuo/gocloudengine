@@ -86,7 +86,9 @@ func NewRouter(d Deps) http.Handler {
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && !strings.EqualFold(r.Host, d.PublicHost) {
-					http.Error(w, "unexpected host", http.StatusMisdirectedRequest)
+					http.Error(w, "Unexpected host. Open the configured GoCloudEngine URL.\n"+
+						"Check GCE_PORT for the Docker host port and GCE_PUBLIC_URL for the exact browser origin (scheme, host and port).\n"+
+						"After changes, run docker compose up -d.", http.StatusMisdirectedRequest)
 					return
 				}
 				next.ServeHTTP(w, r)

@@ -3,7 +3,8 @@
 ## v1.1.0
 
 - Install from a verified standalone Compose file with two long-lived services, App and PostgreSQL. The release page includes the digest-pinned online configuration. The signed kit retains version tags for offline loading.
-- Require a one-time token for first administrator setup. Run `docker compose exec app /app setup-token` after startup. The separate token service and experimental bootstrap gateway are gone.
+- Publish one web port on `127.0.0.1:18473` by default. Set `GCE_PORT=8080` before upgrading to retain the old binding.
+- Require a one-time token for first administrator setup. Run `docker compose exec app /app setup-token` after startup for the configured Setup URL and token. The separate token service and experimental bootstrap gateway are gone.
 - Simplify quota selection and temporary password generation. Administrators can permanently delete another account with password and TOTP confirmation. Cleanup resumes after restart or paired restore.
 - Coordinate upload and copy writes with cleanup using storage locks and a fresh check of the pending operation. Preserve the upload journal and cleanup confirmations.
 - Migrate clean schema 18 to 19 on PostgreSQL 16.16. Verify a paired backup with the source tools first. Restore it on fresh volumes for rollback. See the [v1.0.0 upgrade caveat](docs/UPGRADE.md).

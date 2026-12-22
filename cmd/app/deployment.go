@@ -69,12 +69,13 @@ Lightweight. Smooth. Private.
 
 Initial administrator setup
 
+Setup URL: %s/setup
 Setup token: %s
 
-Open GoCloudEngine in your browser and enter this token
+Open the setup URL in your browser
 to create your administrator account.
 
 The token becomes invalid after successful setup.
-`, token)
+`, cfg.PublicURL, token)
 	return nil
 }
