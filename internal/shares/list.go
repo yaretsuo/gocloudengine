@@ -20,26 +20,27 @@ type ActiveShare struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-type activePage struct {
+// ActivePage holds a page of active links and an optional continuation cursor.
+type ActivePage struct {
 	Items      []ActiveShare `json:"items"`
 	NextCursor string        `json:"next_cursor,omitempty"`
 }
 
 // List returns active links and a cursor for the next page.
-func (s *Service) List(ctx context.Context, owner uuid.UUID, cursor string) (activePage, error) {
+func (s *Service) List(ctx context.Context, owner uuid.UUID, cursor string) (ActivePage, error) {
 	var after *uuid.UUID
 	if cursor != "" {
 		id, err := uuid.Parse(cursor)
 		if err != nil {
-			return activePage{}, apperr.Validation("invalid cursor")
+			return ActivePage{}, apperr.Validation("invalid cursor")
 		}
 		after = &id
 	}
 	items, err := s.repo.ListActive(ctx, owner, s.now(), after, sharePageSize+1)
 	if err != nil {
-		return activePage{}, err
+		return ActivePage{}, err
 	}
-	page := activePage{Items: items}
+	page := ActivePage{Items: items}
 	if len(items) > sharePageSize {
 		page.Items, page.NextCursor = items[:sharePageSize], items[sharePageSize-1].ID.String()
 	}

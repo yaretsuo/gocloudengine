@@ -23,7 +23,7 @@ type Repository interface {
 	ListStarred(context.Context, uuid.UUID, objectCursor, int) ([]StarredItem, error)
 	SetStarred(context.Context, uuid.UUID, []StarTarget, bool) error
 	ListTrash(context.Context, uuid.UUID, objectCursor, int) ([]TrashItem, error)
-	TrashRecord(context.Context, uuid.UUID, uuid.UUID, string) (trashRecord, error)
+	TrashRecord(context.Context, uuid.UUID, uuid.UUID, string) (TrashRecord, error)
 	RestoreTrash(ctx context.Context, owner, id uuid.UUID, kind string, dest, root *uuid.UUID) error
 	QueueTrashPurge(context.Context, uuid.UUID, []TrashTarget) (int64, error)
 	TrashPurgePending(context.Context, uuid.UUID) (bool, error)

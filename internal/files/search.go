@@ -75,7 +75,8 @@ type SearchResult struct {
 	DuplicateName bool            `json:"duplicate_name,omitempty"`
 }
 
-type objectPage[T any] struct {
+// ObjectPage holds a page of catalog items and an optional continuation cursor.
+type ObjectPage[T any] struct {
 	Items      []T    `json:"items"`
 	NextCursor string `json:"next_cursor,omitempty"`
 }
@@ -83,27 +84,27 @@ type objectPage[T any] struct {
 var escapeSearch = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
 // Search finds active names across all directories belonging to the owner.
-func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limit int, cursor string) (objectPage[SearchResult], error) {
+func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limit int, cursor string) (ObjectPage[SearchResult], error) {
 	term = strings.TrimSpace(term)
 	if term == "" || !utf8.ValidString(term) || utf8.RuneCountInString(term) > 255 || strings.ContainsRune(term, 0) {
-		return objectPage[SearchResult]{}, apperr.Validation("q must contain 1 to 255 characters")
+		return ObjectPage[SearchResult]{}, apperr.Validation("q must contain 1 to 255 characters")
 	}
 	limit, err := catalogLimit(limit)
 	if err != nil {
-		return objectPage[SearchResult]{}, err
+		return ObjectPage[SearchResult]{}, err
 	}
 	after, err := decodeObjectCursor(cursor)
 	if err != nil {
-		return objectPage[SearchResult]{}, err
+		return ObjectPage[SearchResult]{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, catalogReadTimeout)
 	defer cancel()
 	pattern := "%" + escapeSearch.Replace(norm.NFC.String(term)) + "%"
 	items, err := s.repo.Search(ctx, owner, pattern, after, limit+1)
 	if err != nil {
-		return objectPage[SearchResult]{}, err
+		return ObjectPage[SearchResult]{}, err
 	}
-	page := objectPage[SearchResult]{Items: items}
+	page := ObjectPage[SearchResult]{Items: items}
 	if len(items) > limit {
 		last := items[limit-1]
 		page.Items, page.NextCursor = items[:limit], (objectCursor{last.CreatedAt, last.ID, last.Kind}).encode()

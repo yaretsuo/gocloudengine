@@ -80,8 +80,8 @@ func (h *Handler) SetStarred(w http.ResponseWriter, r *http.Request) {
 }
 
 // Starred validates the owner-specific cursor and builds the next page.
-func (s *Service) Starred(ctx context.Context, owner uuid.UUID, limit int, raw string) (objectPage[StarredItem], error) {
-	var page objectPage[StarredItem]
+func (s *Service) Starred(ctx context.Context, owner uuid.UUID, limit int, raw string) (ObjectPage[StarredItem], error) {
+	var page ObjectPage[StarredItem]
 	limit, err := catalogLimit(limit)
 	if err != nil {
 		return page, err
