@@ -55,10 +55,11 @@
 			return Response.json(file);
 		}
 		content++;
-		if (file !== b) { return new Response(png); }
+		const headers = { "Content-Type": file.mime, "X-Content-SHA256": file.sha256 };
+		if (file !== b) { return new Response(png, { headers }); }
 		ranges++;
 		assert(request.headers.get("Range") === "bytes=0-" + (b.size - 1), "PDF Range");
-		return new Response(await pdfBytes, { status: 206, headers: { "Content-Range": "bytes 0-" + (b.size - 1) + "/" + b.size } });
+		return new Response(await pdfBytes, { status: 206, headers: { ...headers, "Content-Range": "bytes 0-" + (b.size - 1) + "/" + b.size } });
 	};
 
 	const urls = new Set();

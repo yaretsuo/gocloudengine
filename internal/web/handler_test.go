@@ -70,6 +70,7 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `id="preview-modal"`)
 	require.Contains(t, body, `id="preview-image"`)
 	require.Contains(t, body, `id="preview-pdf-wrap"`)
+	require.Contains(t, body, `src="/static/js/preview-transport.js"`)
 	require.Contains(t, body, `id="pdf-canvas"`)
 	require.Contains(t, body, `id="pdf-prev"`)
 	require.Contains(t, body, `id="pdf-next"`)
@@ -106,7 +107,11 @@ func TestAppJSWiresPreviewFlow(t *testing.T) {
 	require.Contains(t, body, `mime.startsWith("image/")`)
 	require.Contains(t, body, `await import("/static/vendor/pdfjs/pdf.min.mjs")`)
 	require.Contains(t, body, "getDocument")
-	require.Contains(t, body, "pdf.worker.min.mjs")
+	require.Contains(t, body, `workerSrc = "/static/js/preview-pdf-worker.mjs"`)
+	worker, err := StaticFS.ReadFile("static/js/preview-pdf-worker.mjs")
+	require.NoError(t, err)
+	require.Contains(t, string(worker), `export * from "/static/vendor/pdfjs/pdf.worker.min.mjs"`)
+	require.Contains(t, body, "createPreviewTransport(")
 	require.Contains(t, body, "isEvalSupported: false")
 	require.Contains(t, body, "useWasm: false")
 	require.Contains(t, body, "destroyPDFTask(pdfLoadingTask)")
@@ -136,6 +141,7 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 		"/static/vendor/InterVariable.woff2",
 		"/static/vendor/pdfjs/pdf.min.mjs",
 		"/static/vendor/pdfjs/pdf.worker.min.mjs",
+		"/static/js/preview-pdf-worker.mjs",
 		"/static/vendor/pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap",
 		"/static/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf",
 		"/static/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js",

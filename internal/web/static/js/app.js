@@ -222,7 +222,7 @@ function awaitAbortable(work, signal) {
     });
 }
 
-async function fetchWithAuth(input, init = {}) {
+async function fetchWithAuth(input, init = {}, checkOwner) {
     const {bodyFactory: suppliedFactory, ...options} = init;
     let bodyFactory = suppliedFactory;
     if (!bodyFactory && options.body instanceof FormData) {
@@ -245,9 +245,16 @@ async function fetchWithAuth(input, init = {}) {
     const replayable = bodyFactory || bodyless || typeof options.body === "string" ||
         options.body instanceof Blob || options.body instanceof URLSearchParams;
     return authenticatedRequest(request.url, request.signal, replayable, (access, retry) => {
+        checkOwner?.();
         const attempt = retry ? make() : request;
         if (access) { attempt.headers.set("Authorization", `Bearer ${access}`); }
-        return fetch(attempt);
+        const pending = fetch(attempt);
+        if (!checkOwner || retry) { return pending; }
+        // Preview never consumes a challenge body, including during shared refresh.
+        return pending.then(response => {
+            if (response.status === 401) { void response.body?.cancel().catch(() => {}); }
+            return response;
+        });
     });
 }
 
@@ -1079,7 +1086,7 @@ async function getPDFJS(signal) {
 		throw new Error("PDF viewer is not available. Reload the page and try again.");
 	}
 	checkAbort(signal);
-	lib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
+	lib.GlobalWorkerOptions.workerSrc = "/static/js/preview-pdf-worker.mjs";
 	return lib;
 }
 
@@ -1286,68 +1293,9 @@ function updatePDFControls(pdf) {
 	if (next) { next.disabled = !doc || pageNumber >= total; }
 }
 
-async function readPreviewBytes(response, max, signal) {
-    if (signal.aborted) { await response.body?.cancel(); throw abortError(); }
-    const length = response.headers.get("Content-Length");
-    if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) {
-        await response.body?.cancel(); throw new Error("Preview response exceeds its size limit");
-    }
-    if (!response.body) { throw new Error("Streaming preview is not available"); }
-    const reader = response.body.getReader(), chunks = [];
-    let size = 0;
-    const abort = () => { void reader.cancel().catch(() => {}); };
-    signal.addEventListener("abort", abort, {once:true});
-    try {
-        while (true) {
-            checkAbort(signal);
-            const {done,value} = await reader.read();
-            checkAbort(signal);
-            if (done) { break; }
-            size += value.byteLength;
-            if (size > max) { await reader.cancel(); throw new Error("Preview response exceeds its size limit"); }
-            chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) { bytes.set(chunk,offset); offset += chunk.byteLength; }
-        return bytes;
-    } catch (error) { await reader.cancel().catch(()=>{}); throw error; }
-    finally { signal.removeEventListener("abort",abort); reader.releaseLock(); }
-}
-
-async function pdfRange(file, begin, end, controller, epoch) {
-    if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin || end > file.size || end-begin > PDF_RANGE_BYTES) {
-        throw new Error("Invalid PDF range");
-    }
-    return readFileRange(file, begin, end, controller.signal, epoch);
-}
-
-async function readFileRange(file, begin, end, signal, epoch) {
-    checkAbort(signal);
-    if (session.read()?.epoch !== epoch) { throw abortError(); }
-    const response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
-        headers: { Range: `bytes=${begin}-${end-1}` }, signal, cache: "no-store",
-    });
-    if (signal.aborted || session.read()?.epoch !== epoch) {
-        await response.body?.cancel();
-        throw abortError();
-    }
-    const expected = `bytes ${begin}-${end-1}/${file.size}`;
-    if (response.status !== 206 || response.headers.get("Content-Range") !== expected) {
-        await response.body?.cancel();
-        const error = new Error(response.status === 416 ? "File range is no longer available" : "Server did not honor the requested file range");
-        error.status = response.status;
-        throw error;
-    }
-    const bytes = await readPreviewBytes(response, end - begin, signal);
-    if (bytes.length !== end - begin) { throw new Error("Truncated file range"); }
-    if (session.read()?.epoch !== epoch) { throw abortError(); }
-    return bytes;
-}
-
-async function loadPDF(view) {
-	const { file, controller, epoch } = view;
-	const { signal } = controller;
+async function loadPDF(view, transport) {
+	const { file } = view;
+	const { signal } = view.controller;
 	const pdf = view.adapter = {
 		kind: "pdf", canvas: document.getElementById("pdf-canvas"),
 		pdfLoadingTask: null, doc: null, renderTask: null, renderId: 0, pageNumber: 1, scale: 1,
@@ -1355,7 +1303,7 @@ async function loadPDF(view) {
 	updatePDFControls();
 	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
 	if (!canUsePreview(view)) { return; }
-	const first = await pdfRange(file, 0, Math.min(file.size, PDF_RANGE_BYTES), controller, epoch);
+	const first = await transport.range(0, Math.min(file.size, PDF_RANGE_BYTES));
 	if (!canUsePreview(view)) { return; }
 	class Ranges extends pdfjs.PDFDataRangeTransport {
 		constructor() { super(file.size, first); this.queue = []; this.running = false; }
@@ -1376,11 +1324,13 @@ async function loadPDF(view) {
 			try {
 				while (this.queue.length && canUsePreview(view)) {
 					const [begin, end] = this.queue.shift();
-					const combined = new Uint8Array(end - begin);
+					// A single HTTP chunk can go straight to PDF.js.
+					let combined = end - begin > PDF_RANGE_BYTES ? new Uint8Array(end - begin) : null;
 					for (let pos = begin; pos < end; pos += PDF_RANGE_BYTES) {
-						const bytes = await pdfRange(file, pos, Math.min(end, pos + PDF_RANGE_BYTES), controller, epoch);
+						const bytes = await transport.range(pos, Math.min(end, pos + PDF_RANGE_BYTES));
 						if (!canUsePreview(view)) { return; }
-						combined.set(bytes, pos - begin);
+						if (combined) { combined.set(bytes, pos - begin); }
+						else { combined = bytes; }
 					}
 					// PDF.js 6 completes its range reader on one onDataRange.
 					this.onDataRange(begin, combined);
@@ -1392,6 +1342,7 @@ async function loadPDF(view) {
 		abort() { this.queue = []; }
 	}
 	const ranges = new Ranges();
+	signal.addEventListener("abort", () => ranges.abort(), { once: true });
 
 	const wrap = document.getElementById("preview-pdf-wrap");
 	// Unhide before measuring: the scroll container has no width while hidden.
@@ -1446,19 +1397,11 @@ async function changePDFPage(delta, factor) {
 function goToPDFPage(delta) { return changePDFPage(delta, 1); }
 function changePDFZoom(factor) { return changePDFPage(0, factor); }
 
-async function loadPreviewImage(view, mime) {
-	const { file, controller } = view;
-	const { signal } = controller;
+async function loadPreviewImage(view, mime, transport) {
+	const { file } = view;
 	const img = document.getElementById("preview-image");
 	const image = view.adapter = { kind: "image", img, url: null };
-	const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, { signal, cache: "no-store" });
-	if (!canUsePreview(view) || !res.ok) {
-		await res.body?.cancel();
-		const error = new Error(`Preview failed (${res.status})`);
-		error.status = res.status;
-		throw error;
-	}
-	const bytes = await readPreviewBytes(res, IMAGE_PREVIEW_BYTES, signal);
+	const bytes = await transport.full();
 	if (!canUsePreview(view)) { return; }
 	image.url = URL.createObjectURL(new Blob([bytes], { type: mime }));
 	img.onerror = () => failPreview(view, new Error("This image could not be displayed."));
@@ -1512,8 +1455,13 @@ async function openPreview(file, trigger, view = beginPreview(file.id, trigger))
 		checkPreviewSize(file, isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES);
 		if (preview.retiring) { await waitForPDFRelease(view.controller.signal); }
 		if (!canUsePreview(view)) { return; }
-		if (isPDF) { await loadPDF(view); }
-		else { await loadPreviewImage(view, mime); }
+		const transport = createPreviewTransport({
+			file, epoch: view.epoch, signal: view.controller.signal,
+			current: () => preview.active === view,
+			limit: isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES,
+		});
+		if (isPDF) { await loadPDF(view, transport); }
+		else { await loadPreviewImage(view, mime, transport); }
 	} catch (error) {
 		failPreview(view, error);
 	}

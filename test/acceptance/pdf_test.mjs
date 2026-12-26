@@ -11,6 +11,8 @@ const root = new URL("../../", import.meta.url);
 const vendor = new URL("internal/web/static/vendor/pdfjs/", root);
 const fixture = await readFile(new URL("fixtures/preview.pdf", import.meta.url));
 const app = await readFile(new URL("internal/web/static/js/app.js", root), "utf8");
+const transport = await readFile(new URL("internal/web/static/js/preview-transport.js", root), "utf8");
+const pdfHeaders = { "Content-Type": "application/pdf", "X-Content-SHA256": "a".repeat(64) };
 
 // Only required by the display module's top-level constants. The parser tests
 // never render or use matrix methods; this is not a canvas polyfill.
@@ -70,6 +72,7 @@ function ui() {
 		Uint8Array, AbortController, Blob, DOMException, setTimeout, clearTimeout,
 	});
 	vm.runInContext(app, context);
+	vm.runInContext(transport, context);
 	const elements = previewFixture(context);
 	const canvas = elements.get("pdf-canvas");
 	context.startPDF = file => {
@@ -78,7 +81,7 @@ function ui() {
 		context.startedPDF = context.startedView.adapter;
 		return pending;
 	};
-    context.fetchWithAuth = async () => new Response(fixture,{status:206,headers:{"Content-Range":`bytes 0-${fixture.length-1}/${fixture.length}`,"Content-Length":String(fixture.length)}});
+    context.fetchWithAuth = async () => new Response(fixture,{status:206,headers:{...pdfHeaders,"Content-Range":`bytes 0-${fixture.length-1}/${fixture.length}`,"Content-Length":String(fixture.length)}});
 	return { context, canvas, elements, session(value) { credentials = value; }, active: () => vm.runInContext("preview.active", context) };
 }
 
@@ -215,7 +218,7 @@ test("shipped PDF.js parses app range transport beyond its initial chunk", {time
         const [,begin,end]=options.headers.Range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
         requests.push([begin,end]);
         assert.ok(end-begin+1<=64*1024);
-        return new Response(bytes.subarray(begin,end+1),{status:206,headers:{
+        return new Response(bytes.subarray(begin,end+1),{status:206,headers:{...pdfHeaders,
             'Content-Range':`bytes ${begin}-${end}/${bytes.length}`,
             'Content-Length':String(end-begin+1),
         }});
@@ -258,7 +261,7 @@ test("valid multi-megabyte PDF stream keeps bounded HTTP ranges", {timeout:10000
     context.fetchWithAuth=async(_url,options)=>{
         const [,begin,end]=options.headers.Range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
         assert.ok(end-begin+1<=64*1024); chunks++;
-        return new Response(bytes.subarray(begin,end+1),{status:206,headers:{
+        return new Response(bytes.subarray(begin,end+1),{status:206,headers:{...pdfHeaders,
             'Content-Range':`bytes ${begin}-${end}/${bytes.length}`, 'Content-Length':String(end-begin+1),
         }});
     };
@@ -329,7 +332,7 @@ test("close cancels streaming PDF Range, ignores queued and late range requests"
 	const body = new ReadableStream({ pull() { entered.resolve(); }, cancel() { cancelled++; } }, { highWaterMark: 0 });
 	h.context.fetchWithAuth = async () => {
 		requests++;
-		return new Response(body, { status: 206, headers: { "Content-Range": "bytes 0-3/" + fixture.length } });
+		return new Response(body, { status: 206, headers: { ...pdfHeaders, "Content-Range": "bytes 0-3/" + fixture.length } });
 	};
 	const ranges = mock.init.range;
 	ranges.requestDataRange(0, 4);

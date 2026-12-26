@@ -25,6 +25,7 @@ function ui(){
         setTimeout:()=>1,clearTimeout(){},
     });
     vm.runInContext(app,context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/preview-transport.js"),"utf8"),context);
     return {context,session,clicks,status,announcement,setSession(v){value=v},getSession:()=>value,
         storageChange(){events.get('storage')({key:'gce.session.epoch'})}};
 }
@@ -202,14 +203,24 @@ test("account switch while refreshing cannot replay the previous account's reque
 });
 
 test("bounded preview cancels excess data and releases its reader",async()=>{
-    const h=ui();let cancelled=false;
+    const h=ui(), controller=new AbortController();
+    const file={id:fileID,size:3,mime:"image/png",sha256:"a".repeat(64)};
+    const transport=h.context.createPreviewTransport({
+        file,signal:controller.signal,epoch:"one",current:()=>true,limit:3,
+    });
+    let cancelled=false, calls=0;
     const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array(4));},cancel(){cancelled=true;}});
-    await assert.rejects(h.context.readPreviewBytes(new Response(stream),3,new AbortController().signal),/size limit/);
+    const headers={"Content-Type":file.mime,"X-Content-SHA256":file.sha256};
+    h.context.fetch=async()=>{calls++;return new Response(stream,{headers});};
+    await assert.rejects(transport.full(),/size limit/);
     assert.equal(cancelled,true);assert.equal(stream.locked,false);
-    const controller=new AbortController();controller.abort();
-    const aborted=new ReadableStream({cancel(){cancelled=true}});
-    await assert.rejects(h.context.readPreviewBytes(new Response(aborted),3,controller.signal),{name:'AbortError'});
-    assert.equal(aborted.locked,false);
+    cancelled=false;
+    const aborted=new ReadableStream({cancel(){cancelled=true;}});
+    h.context.fetch=async()=>{calls++;controller.abort();return new Response(aborted,{headers});};
+    await assert.rejects(transport.full(),{name:"AbortError"});
+    assert.equal(cancelled,true);assert.equal(aborted.locked,false);
+    await assert.rejects(transport.full(),{name:"AbortError"});
+    assert.equal(calls,2);
 });
 
 test("PDF accepts exact 206 and rejects 200, 416, bad Content-Range and truncation",async()=>{
@@ -219,9 +230,12 @@ test("PDF accepts exact 206 and rejects 200, 416, bad Content-Range and truncati
     ]){
         const h=ui();h.context.fetch=async req=>{
             assert.equal(req.headers.get('Range'),'bytes=0-3');
-            return new Response(body,{status,headers:range?{'Content-Range':range}:{}});
+            return new Response(body,{status,headers:range?{'Content-Range':range,'Content-Type':'application/pdf','X-Content-SHA256':'a'.repeat(64)}:{}});
         };
-        const pending=h.context.pdfRange({id:fileID,size:4},0,4,new AbortController(),'one');
+        const pending=h.context.createPreviewTransport({
+            file:{id:fileID,size:4,mime:'application/pdf'},signal:new AbortController().signal,
+            epoch:'one',current:()=>true,limit:32*1024*1024,
+        }).range(0,4);
         if(ok){assert.equal(Buffer.from(await pending).toString(),'pdf!');}
         else{await assert.rejects(pending);}
     }
@@ -245,7 +259,7 @@ function imageFixture() {
         static createObjectURL() { issued.push("blob:" + issued.length); return issued.at(-1); }
         static revokeObjectURL(url) { revoked.push(url); }
     };
-    h.context.fetch = async () => new Response("png");
+    h.context.fetch = async () => new Response("png",{headers:{"Content-Type":"image/png","X-Content-SHA256":"a".repeat(64)}});
     const file = { id: fileID, mime: "image/png", name: "test.png", size: 3, sha256: "a".repeat(64) };
     return { ...h, elements, issued, revoked, file, active: () => vm.runInContext("preview.active", h.context) };
 }
@@ -298,7 +312,7 @@ test("same-session refresh keeps the viewer, account change during decode retire
     h.context.fetch = async request => {
         if (++sends === 1) { return new Response(null, {status: 401}); }
         assert.equal(request.headers.get("Authorization"), "Bearer new-access");
-        return new Response("png");
+        return new Response("png",{headers:{"Content-Type":"image/png","X-Content-SHA256":"a".repeat(64)}});
     };
     await h.context.openPreview(h.file);
     assert.equal(sends, 2);
