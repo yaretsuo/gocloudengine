@@ -95,13 +95,10 @@ test("logout during ticket issuance cannot start a late native download",async()
 
 test("closing PDF preview destroys only its task, not an independent native download",async()=>{
     const h=ui(),entered=deferred(),reply=deferred();let ticketSignal,destroyed=0,requests=0;
-    const get=h.context.document.getElementById;
-    const attributes = new Map();
-    const dialog = { hidden: false, setAttribute(name, value) { attributes.set(name, value); } };
-    h.context.document.getElementById=id=>id==='preview-modal'?dialog:get(id);
-    h.context.document.body.classList={remove(){}};
+    const elements=require("./preview_fixture.cjs")(h.context);
+    const dialog=elements.get("preview-modal"), attributes=dialog.attributes;
     h.context.previewTask={destroyed:false,destroy(){this.destroyed=true;destroyed++;return Promise.resolve();}};
-    vm.runInContext('previewRequest=new AbortController();activeTransfers.add(previewRequest);pdfLoadingTask=previewTask;pdfDoc={};',h.context);
+    vm.runInContext('const owner=beginPreview("fixture"); const adapter=owner.adapter={kind:"pdf",canvas:document.getElementById("pdf-canvas"),pdfLoadingTask:previewTask,doc:{}};',h.context);
     h.context.fetch=async request=>{requests++;ticketSignal=request.signal;entered.resolve();return reply.promise;};
     const pending=h.context.downloadFile({id:fileID,name:'preview.pdf'});
     await entered.promise;
@@ -113,7 +110,7 @@ test("closing PDF preview destroys only its task, not an independent native down
     reply.resolve(Response.json({url:`/dl/${fileID}/${'A'.repeat(43)}`}));
     await pending;
     assert.equal(requests,1);assert.equal(h.clicks.length,1);
-    assert.equal(vm.runInContext('pdfDoc===null && pdfLoadingTask===null && previewRequest===null',h.context),true);
+    assert.equal(vm.runInContext('adapter.doc===null && adapter.pdfLoadingTask===null && owner.controller.signal.aborted && preview.active===null',h.context),true);
 });
 
 test("foreign/JWT download URLs are rejected without leaking their value",async()=>{
@@ -232,8 +229,160 @@ test("PDF accepts exact 206 and rejects 200, 416, bad Content-Range and truncati
 
  test("oversize PDF is rejected before module/network work",async()=>{
     const h=ui();let calls=0;h.context.getPDFJS=async()=>{calls++;throw Error('must not load')};
-    await assert.rejects(h.context.loadPDF({id:fileID,size:32*1024*1024+1},new AbortController()),/too large/);
+    const elements=require("./preview_fixture.cjs")(h.context);
+    await h.context.openPreview({id:fileID,mime:"application/pdf",size:32*1024*1024+1});
+    assert.match(elements.get("preview-error").textContent,/too large/);
     assert.equal(calls,0);
     h.context.checkPreviewSize({size:16*1024*1024},16*1024*1024);
     assert.throws(()=>h.context.checkPreviewSize({size:16*1024*1024+1},16*1024*1024),/too large/);
+});
+
+function imageFixture() {
+    const h = ui();
+    const elements = require("./preview_fixture.cjs")(h.context);
+    const issued = [], revoked = [];
+    h.context.URL = class extends URL {
+        static createObjectURL() { issued.push("blob:" + issued.length); return issued.at(-1); }
+        static revokeObjectURL(url) { revoked.push(url); }
+    };
+    h.context.fetch = async () => new Response("png");
+    const file = { id: fileID, mime: "image/png", name: "test.png", size: 3, sha256: "a".repeat(64) };
+    return { ...h, elements, issued, revoked, file, active: () => vm.runInContext("preview.active", h.context) };
+}
+
+test("reopening during image decode rejects stale load and error, revokes each URL once", async () => {
+    const h = imageFixture();
+    await h.context.openPreview(h.file);
+    const old = h.active(), image = h.elements.get("preview-image");
+    const lateLoad = image.onload, lateError = image.onerror;
+    h.context.closePreview();
+    h.context.closePreview();
+    assert.equal(old.state, "closed");
+    assert.equal(old.adapter, null);
+    assert.equal(image.src, undefined);
+    assert.equal(image.onload, null);
+    assert.equal(image.onerror, null);
+    await h.context.openPreview(h.file);
+    const current = h.elements.get("preview-image");
+    assert.notEqual(current, image);
+    lateLoad();
+    lateError();
+    assert.equal(h.active().state, "loading");
+    assert.equal(current.hidden, true);
+    assert.equal(h.elements.get("preview-error").hidden, true);
+    assert.deepEqual(h.revoked, ["blob:0"]);
+    current.onload();
+    assert.equal(h.active().state, "ready");
+    assert.equal(current.hidden, false);
+    h.context.closePreview();
+    assert.deepEqual(h.revoked, h.issued);
+});
+
+test("late image fetch after close cancels unread body without creating an object URL", async () => {
+    const h = imageFixture(), response = deferred();
+    let cancelled = 0, signal;
+    h.context.fetch = request => { signal = request.signal; return response.promise; };
+    const pending = h.context.openPreview(h.file);
+    h.context.closePreview();
+    assert.ok(signal.aborted);
+    response.resolve(new Response(new ReadableStream({ cancel() { cancelled++; } })));
+    await pending;
+    assert.equal(cancelled, 1);
+    assert.equal(h.issued.length, 0);
+    assert.equal(h.active(), null);
+});
+
+test("same-session refresh keeps the viewer, account change during decode retires it", async () => {
+    const h = imageFixture();
+    let sends = 0;
+    h.context.fetch = async request => {
+        if (++sends === 1) { return new Response(null, {status: 401}); }
+        assert.equal(request.headers.get("Authorization"), "Bearer new-access");
+        return new Response("png");
+    };
+    await h.context.openPreview(h.file);
+    assert.equal(sends, 2);
+    assert.equal(h.active().epoch, "one");
+    h.elements.get("preview-image").onload();
+    assert.equal(h.active().state, "ready");
+    await h.context.openPreview(h.file);
+    h.setSession({epoch:"two",access:"other"});
+    h.elements.get("preview-image").onload();
+    assert.equal(h.active(), null);
+    assert.equal(h.elements.get("preview-file-name").textContent, "");
+    assert.deepEqual(h.issued, h.revoked);
+});
+
+test("a confirmed 401 after refresh closes the image preview", async () => {
+    const h = imageFixture();
+    let sends = 0;
+    h.context.fetch = async () => { sends++; return new Response(null, {status:401}); };
+    await h.context.openPreview(h.file);
+    assert.equal(sends, 2);
+    assert.equal(h.active(), null);
+    assert.equal(h.issued.length, 0);
+});
+
+test("switch and close do not cancel the upload queue's in-flight operation", async () => {
+    const h = imageFixture(), part = deferred();
+    vm.runInContext(transfers, h.context);
+    let upload;
+    h.context.runTransfer = async (transfer, signal) => {
+        upload = signal;
+        transfer.phase = "working";
+        await part.promise;
+        transfer.phase = "complete";
+    };
+    vm.runInContext('transfers.push({phase:"queued",epoch:"one"}); pumpTransfers()', h.context);
+    await h.context.openPreview(h.file);
+    await h.context.openPreview(h.file);
+    h.context.closePreview();
+    assert.equal(upload.aborted, false);
+    assert.equal(vm.runInContext("activeTransfers.size", h.context), 1);
+    part.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(vm.runInContext("transfers[0].phase", h.context), "complete");
+    assert.equal(vm.runInContext("activeTransfers.size", h.context), 0);
+});
+
+test("close during shared refresh suppresses preview retry without cancelling token rotation", async () => {
+    const h = imageFixture(), rotating = deferred(), entered = deferred();
+    let sends = 0;
+    h.context.fetch = async () => { sends++; return new Response(null, {status:401}); };
+    h.session.refresh = async () => {
+        entered.resolve();
+        await rotating.promise;
+        h.setSession({epoch:"one",access:"rotated"});
+        return h.getSession();
+    };
+    const pending = h.context.openPreview(h.file);
+    await entered.promise;
+    h.context.closePreview();
+    await pending;
+    rotating.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.getSession().access, "rotated");
+    assert.equal(sends, 1);
+    assert.equal(h.active(), null);
+    assert.equal(h.elements.get("preview-error").hidden, true);
+});
+
+test("storage epoch change clears visible bytes before a session reload", async () => {
+    const h = imageFixture();
+    vm.runInContext('observedEpoch = "one"', h.context);
+    h.session.epoch = () => h.getSession()?.epoch;
+    let reloaded = 0;
+    h.context.location.reload = () => {
+        reloaded++;
+        assert.equal(h.active(), null);
+        assert.equal(h.elements.get("preview-modal").open, false);
+        assert.deepEqual(h.revoked, h.issued);
+    };
+    await h.context.openPreview(h.file);
+    h.elements.get("preview-image").onload();
+    h.storageChange();
+    assert.equal(h.active().state, "ready");
+    h.setSession({epoch:"two",access:"other"});
+    h.storageChange();
+    assert.equal(reloaded, 1);
 });

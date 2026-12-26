@@ -36,9 +36,11 @@ function navigateTo(path, { trigger, replace = false } = {}) {
 		else if (!document.getElementById("preview-modal").open) { return renderRoute(trigger); }
 		return;
 	}
-	const from = route.view === "file" && !replace && renderedEntry === entry?.key ? entry.key : null;
+	const switching = route.view === "file" && parseFileRoute(entry?.path)?.view === "file";
+	const from = switching ? entry.from :
+		route.view === "file" && !replace && renderedEntry === entry?.key ? entry.key : null;
 	const next = newRouteEntry(route.path, from);
-	if (replace) { history.replaceState(next, "", route.path); }
+	if (replace || switching) { history.replaceState(next, "", route.path); }
 	else { history.pushState(next, "", route.path); }
 	return renderRoute(trigger);
 }
@@ -118,8 +120,9 @@ async function routeMetadata(path, read) {
 	return res.data;
 }
 
-function routeIsCurrent(read) {
-	return read === routeRead && !read.controller.signal.aborted && getToken() && session.read()?.epoch === read.epoch;
+function routeIsCurrent(read, view) {
+	if (read !== routeRead || read.controller.signal.aborted) { return false; }
+	return view ? canUsePreview(view) : getToken() && session.read()?.epoch === read.epoch;
 }
 
 async function renderRoute(trigger, focus = true) {
@@ -128,8 +131,6 @@ async function renderRoute(trigger, focus = true) {
 	cancelRouteMotion();
 	cancelDirectoryDrag();
 	if (!getToken()) { redirectToLogin(); return; }
-	const read = { controller: new AbortController(), epoch: session.read()?.epoch };
-	routeRead = read;
 	const route = parseFileRoute(location.pathname);
 	const entry = history.state;
 	closeItemMenu();
@@ -137,7 +138,10 @@ async function renderRoute(trigger, focus = true) {
 	closeItemDialog();
 	closeTrashDialog();
 	closeShareModal();
-	closePreview();
+	const view = route?.view === "file" ? beginPreview(route.id, trigger) : null;
+	if (!view) { closePreview(); }
+	const read = { controller: view?.controller ?? new AbortController(), epoch: session.read()?.epoch };
+	routeRead = read;
 
 	// The catalog under a preview remains current. Back can restore focus and
 	// pagination without fetching the same catalog again.
@@ -149,11 +153,12 @@ async function renderRoute(trigger, focus = true) {
 	}
 	try {
 		const file = route.view === "file" ? await routeMetadata(`/api/v1/files/${route.id}`, read) : null;
-		if (!routeIsCurrent(read)) { return; }
+		if (!routeIsCurrent(read, view)) { return; }
+		if (view && file?.id !== view.id) { throw new Error("Invalid file metadata"); }
 		if (!overlay) {
 			const folder = file ? file.folder_id : route.view === "folder" ? route.id : null;
 			const crumbs = folder ? await routeMetadata(`/api/v1/folders/${folder}/path`, read) : [];
-			if (!routeIsCurrent(read)) { return; }
+			if (!routeIsCurrent(read, view)) { return; }
 
 			baseView = file || route.view === "folder" ? "files" : route.view;
 			directFileParent = file ? folder : null;
@@ -182,10 +187,11 @@ async function renderRoute(trigger, focus = true) {
 			const control = trigger || document.querySelector(
 				`[data-object-path="${path}"], #file-list [data-id="${route.id}"] .card-open`
 			);
-			await openPreview(file, control);
+			await openPreview(file, control, view);
 		}
 	} catch (error) {
-		if (!routeIsCurrent(read)) { return; }
+		if (!routeIsCurrent(read, view)) { return; }
+		if (view) { closePreview(); }
 		resetRouteView();
 		const item = route?.view === "file" ? "file" : "folder";
 		const missing = error.status === 404;
@@ -209,6 +215,7 @@ function initNavigation() {
 		if (current.epoch !== observedEpoch) {
 			document.getElementById("app").hidden = true;
 			routeRead?.controller.abort();
+			closePreview();
 			cancelTransfers();
 			// A restored document can receive queued events from the preceding
 			// sign-in. Boot with the current credentials at this same URL.

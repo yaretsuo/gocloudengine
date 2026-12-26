@@ -8,16 +8,6 @@ let statusTimer = null;
 let menuSelection = null;
 let fileDetailsTrigger = null;
 let shareTrigger = null;
-let previewUrl = null;
-let previewRequest = null;
-let previewFile = null;
-let previewTrigger = null;
-let pdfDoc = null;
-let pdfLoadingTask = null;
-let pdfRenderTask = null;
-let pdfRenderId = 0;
-let pdfPageNumber = 1;
-let pdfScale = 1;
 const activeTransfers = new Set();
 const IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_BYTES = 32 * 1024 * 1024;
@@ -150,6 +140,7 @@ let reloadingSessionPage = false;
 function reloadSessionPage() {
 	if (pageParked || reloadingSessionPage) { return; }
 	if (document.getElementById("file-browser")) { resetSelectionWorkspace(null); }
+	closePreview();
 	reloadingSessionPage = true;
 	document.body.hidden = true;
 	location.reload();
@@ -164,7 +155,7 @@ function reloadIfSessionChanged() {
 window.addEventListener("storage", event => {
 	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
 });
-window.addEventListener("pagehide", () => { pageParked = true; cancelRouteMotion(); });
+window.addEventListener("pagehide", () => { pageParked = true; closePreview(); cancelRouteMotion(); });
 window.addEventListener("pageshow", event => {
 	if (!event.persisted) { return; }
 	pageParked = reloadingSessionPage = false;
@@ -1080,13 +1071,14 @@ function isPreviewable(file) {
 	return mime.startsWith("image/") || mime === "application/pdf";
 }
 
-async function getPDFJS() {
+async function getPDFJS(signal) {
 	let lib;
 	try {
 		lib = await import("/static/vendor/pdfjs/pdf.min.mjs");
 	} catch {
 		throw new Error("PDF viewer is not available. Reload the page and try again.");
 	}
+	checkAbort(signal);
 	lib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 	return lib;
 }
@@ -1105,75 +1097,128 @@ function showPreviewError(message) {
 	}
 }
 
-function destroyPDFTask(task) {
-	// PDF.js 6 owns the document/worker through its loading task, even after
-	// task.promise resolves. PDFDocumentProxy no longer has destroy().
-	if (task && !task.destroyed) { void task.destroy().catch(() => { /* already closing */ }); }
+// The route, dialog and content callbacks share one owner from metadata
+// through close. A retiring PDF owns only its worker slot, never the dialog.
+const preview = { active: null, generation: 0, retiring: null, bound: false };
+
+function currentPreview(view) {
+	if (!view || preview.active !== view) { return false; }
+	if (session.read()?.epoch !== view.epoch || !getToken()) {
+		closePreview();
+		return false;
+	}
+	return true;
 }
 
-function clearPDFViewer() {
-	if (pdfRenderTask) {
-		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
-		pdfRenderTask = null;
-	}
-	if (pdfLoadingTask) {
-		destroyPDFTask(pdfLoadingTask);
-		pdfLoadingTask = null;
-	}
-	pdfDoc = null;
-	pdfRenderId++;
-	pdfPageNumber = 1;
-	pdfScale = 1;
-
-	const canvas = document.getElementById("pdf-canvas");
-	if (canvas && (canvas.width || canvas.height)) {
-		canvas.width = 0;
-		canvas.height = 0;
-		canvas.style.width = "";
-		canvas.style.height = "";
-	}
-
-	const wrap = document.getElementById("preview-pdf-wrap");
-	if (wrap) { wrap.hidden = true; }
+function canUsePreview(view) {
+	return currentPreview(view) && !view.controller.signal.aborted;
 }
 
-function closePreview() {
-	if (previewRequest) {
-		previewRequest.abort();
-        activeTransfers.delete(previewRequest);
-		previewRequest = null;
-	}
-
+function beginPreview(id, trigger) {
+	const switching = !!preview.active;
+	const focus = preview.active?.trigger || trigger || null;
+	if (switching) { closePreview(true); }
+	const view = {
+		generation: ++preview.generation, epoch: session.read()?.epoch, id,
+		file: null, sha256: null, controller: new AbortController(),
+		adapter: null, trigger: focus, state: switching ? "switching" : "opening",
+	};
+	preview.active = view;
 	const modal = document.getElementById("preview-modal");
-	if (!modal) { return; }
+	document.getElementById("preview-spinner").hidden = false;
+	document.getElementById("preview-download").hidden = true;
+	document.getElementById("pdf-download").hidden = true;
+	showDialog(modal);
+	document.getElementById("preview-close").focus({ preventScroll: true });
+	return view;
+}
 
-	hideDialog(modal, previewTrigger);
+// PDF.js 6 owns both document and worker through the loading task. A timeout
+// ends the *wait*, never grants a second slot. Unconfirmed teardown fails closed.
+async function destroyPDFTask(task) {
+	const slot = new AbortController();
+	preview.retiring = slot;
+	try {
+		await task.destroy();
+		preview.retiring = null;
+	} catch {
+		// Keep the failed slot until reload.
+	} finally {
+		slot.abort();
+	}
+}
 
-	const img = document.getElementById("preview-image");
-	if (img) {
+function waitForPDFRelease(signal) {
+	const slot = preview.retiring;
+	return new Promise((resolve, reject) => {
+		const finish = () => {
+			clearTimeout(timer);
+			slot.signal.removeEventListener("abort", finish);
+			signal.removeEventListener("abort", finish);
+			if (signal.aborted) { reject(abortError()); }
+			else if (preview.retiring) { reject(new Error("Could not finish closing the previous PDF. Retry or reload the page.")); }
+			else { resolve(); }
+		};
+		const timer = setTimeout(finish, 5000);
+		slot.signal.addEventListener("abort", finish);
+		signal.addEventListener("abort", finish);
+		if (slot.signal.aborted || signal.aborted) { finish(); }
+	});
+}
+
+function releasePreviewResources(view) {
+	const adapter = view.adapter;
+	view.adapter = null;
+	view.controller.abort();
+	if (!adapter) { return; }
+	if (adapter.kind === "image") {
+		const { img, url } = adapter;
+		img.onload = img.onerror = null;
 		img.hidden = true;
 		img.removeAttribute("src");
 		img.alt = "";
-		img.onerror = null;
-        img.onload = null;
+		img.replaceWith(img.cloneNode(false));
+		if (url) { URL.revokeObjectURL(url); }
+	} else if (adapter.kind === "pdf") {
+		const { canvas, renderTask, pdfLoadingTask } = adapter;
+		adapter.doc = adapter.pdfLoadingTask = adapter.renderTask = null;
+		try { renderTask?.cancel(); } catch { /* already finished */ }
+		if (pdfLoadingTask) { void destroyPDFTask(pdfLoadingTask); }
+		canvas.width = canvas.height = 0;
+		canvas.style.width = canvas.style.height = "";
+		// Queued draws from a cancelled render cannot reach the next canvas.
+		canvas.replaceWith(canvas.cloneNode(false));
+		document.getElementById("preview-pdf-wrap").hidden = true;
+		updatePDFControls();
 	}
+}
 
-	clearPDFViewer();
+function failPreview(view, error) {
+	if (!canUsePreview(view)) { return; }
+	if (error?.status === 401) { closePreview(); return; }
+	view.state = "error";
+	releasePreviewResources(view);
+	showPreviewError(errorMessage(error));
+}
 
-	if (previewUrl) {
-		URL.revokeObjectURL(previewUrl);
-		previewUrl = null;
+function closePreview(switching = false) {
+	const view = preview.active;
+	if (!view) { return; }
+	preview.active = null;
+	view.state = "closing";
+	releasePreviewResources(view);
+	for (const id of ["preview-error", "preview-meta", "preview-details"]) {
+		const el = document.getElementById(id);
+		el.hidden = true;
+		el.textContent = el.title = "";
 	}
-
-	const spinner = document.getElementById("preview-spinner");
-	if (spinner) { spinner.hidden = true; }
-	const errorEl = document.getElementById("preview-error");
-	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
-	const fileName = document.getElementById("preview-file-name");
-	if (fileName) { fileName.textContent = ""; }
-
-	previewTrigger = null;
-	previewFile = null;
+	const name = document.getElementById("preview-file-name");
+	name.textContent = name.title = "";
+	document.getElementById("preview-title").textContent = "Preview";
+	document.getElementById("preview-spinner").hidden = true;
+	if (!switching) { hideDialog(document.getElementById("preview-modal"), view.trigger); }
+	view.trigger = view.file = view.sha256 = null;
+	view.state = "closed";
 }
 
 function fitPDFScale(page) {
@@ -1184,34 +1229,28 @@ function fitPDFScale(page) {
 	return Math.min(3, Math.max(0.5, width / base.width));
 }
 
-async function renderPDFPage(pageNumber, signal = previewRequest?.signal) {
-	const doc = pdfDoc;
-	if (!doc) { return; }
-	checkAbort(signal);
-	const renderId = ++pdfRenderId;
-
-	if (pdfRenderTask) {
-		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
-		pdfRenderTask = null;
-	}
-
+async function renderPDFPage(view) {
+	if (!canUsePreview(view)) { return; }
+	const pdf = view.adapter;
+	const { doc, canvas, pageNumber, scale } = pdf;
+	const { signal } = view.controller;
+	const renderId = ++pdf.renderId;
+	pdf.renderTask?.cancel();
+	pdf.renderTask = null;
 	const page = await awaitAbortable(doc.getPage(pageNumber), signal);
-	checkAbort(signal);
-	if (!pdfDoc || pdfDoc !== doc || renderId !== pdfRenderId) { return; }
+	if (!canUsePreview(view) || renderId !== pdf.renderId) { return; }
 
-	const viewport = page.getViewport({ scale: pdfScale });
-	const canvas = document.getElementById("pdf-canvas");
-	if (!canvas) { return; }
+	const viewport = page.getViewport({ scale });
 	const ctx = canvas.getContext("2d");
 	if (!ctx) { throw new Error("Canvas is not supported in this browser."); }
 
 	const outputScale = Math.min(window.devicePixelRatio || 1, 2);
 	const width = Math.floor(viewport.width * outputScale), height = Math.floor(viewport.height * outputScale);
-    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width<1 || height<1 || width*height>PREVIEW_PIXELS) {
-        throw new Error("PDF page exceeds the preview pixel limit");
-    }
-    canvas.width = width;
-	canvas.height = Math.floor(viewport.height * outputScale);
+	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width * height > PREVIEW_PIXELS) {
+		throw new Error("PDF page exceeds the preview pixel limit");
+	}
+	canvas.width = width;
+	canvas.height = height;
 	canvas.style.width = `${Math.floor(viewport.width)}px`;
 	canvas.style.height = `${Math.floor(viewport.height)}px`;
 
@@ -1222,31 +1261,33 @@ async function renderPDFPage(pageNumber, signal = previewRequest?.signal) {
 		viewport,
 		transform: [outputScale, 0, 0, outputScale, 0, 0],
 	});
-	pdfRenderTask = task;
+	pdf.renderTask = task;
 	try {
 		await awaitAbortable(task.promise, signal);
 	} catch (err) {
 		if (!err || err.name !== "RenderingCancelledException") { throw err; }
 	} finally {
-		if (pdfRenderTask === task) { pdfRenderTask = null; }
+		if (pdf.renderTask === task) { pdf.renderTask = null; }
 	}
 }
 
-function updatePDFControls() {
+function updatePDFControls(pdf) {
+	const { doc, pageNumber, scale = 1 } = pdf || {};
 	const pageInfo = document.getElementById("pdf-page-info");
 	const zoomInfo = document.getElementById("pdf-zoom-info");
 	const prev = document.getElementById("pdf-prev");
 	const next = document.getElementById("pdf-next");
-	const total = pdfDoc ? pdfDoc.numPages : 0;
+	const total = doc ? doc.numPages : 0;
 	if (pageInfo) {
-		pageInfo.textContent = `Page ${pdfDoc ? pdfPageNumber : 0} of ${total}`;
+		pageInfo.textContent = `Page ${doc ? pageNumber : 0} of ${total}`;
 	}
-	if (zoomInfo) { zoomInfo.textContent = `${Math.round(pdfScale * 100)}%`; }
-	if (prev) { prev.disabled = !pdfDoc || pdfPageNumber <= 1; }
-	if (next) { next.disabled = !pdfDoc || pdfPageNumber >= total; }
+	if (zoomInfo) { zoomInfo.textContent = `${Math.round(scale * 100)}%`; }
+	if (prev) { prev.disabled = !doc || pageNumber <= 1; }
+	if (next) { next.disabled = !doc || pageNumber >= total; }
 }
 
 async function readPreviewBytes(response, max, signal) {
+    if (signal.aborted) { await response.body?.cancel(); throw abortError(); }
     const length = response.headers.get("Content-Length");
     if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) {
         await response.body?.cancel(); throw new Error("Preview response exceeds its size limit");
@@ -1287,10 +1328,16 @@ async function readFileRange(file, begin, end, signal, epoch) {
     const response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
         headers: { Range: `bytes=${begin}-${end-1}` }, signal, cache: "no-store",
     });
+    if (signal.aborted || session.read()?.epoch !== epoch) {
+        await response.body?.cancel();
+        throw abortError();
+    }
     const expected = `bytes ${begin}-${end-1}/${file.size}`;
     if (response.status !== 206 || response.headers.get("Content-Range") !== expected) {
         await response.body?.cancel();
-        throw new Error(response.status === 416 ? "File range is no longer available" : "Server did not honor the requested file range");
+        const error = new Error(response.status === 416 ? "File range is no longer available" : "Server did not honor the requested file range");
+        error.status = response.status;
+        throw error;
     }
     const bytes = await readPreviewBytes(response, end - begin, signal);
     if (bytes.length !== end - begin) { throw new Error("Truncated file range"); }
@@ -1298,59 +1345,61 @@ async function readFileRange(file, begin, end, signal, epoch) {
     return bytes;
 }
 
-async function loadPDF(file, controller) {
-    checkPreviewSize(file,PDF_PREVIEW_BYTES);
-    if (controller.signal.aborted) { return; }
-    let pdfjs;
-    try { pdfjs = await awaitAbortable(getPDFJS(),controller.signal); }
-    catch(error) { if(controller.signal.aborted){return;} throw error; }
-    if (controller.signal.aborted) { return; }
-    const epoch = session.read()?.epoch;
-    const first = await pdfRange(file,0,Math.min(file.size,PDF_RANGE_BYTES),controller,epoch);
-    if (controller.signal.aborted) { return; }
-    let loadingTask;
-    class Ranges extends pdfjs.PDFDataRangeTransport {
-        constructor() { super(file.size,first); this.queue=[]; this.running=false; }
-        requestDataRange(begin,end) {
-            // A valid image/content stream can span most of this capped PDF.
-            // Allocate only the active range; HTTP reads still stay at 64 KiB.
-            if (this.queue.length >= 16 || !Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
-                begin<0 || end<=begin || end>file.size || end-begin>PDF_PREVIEW_BYTES) {
-                showPreviewError("PDF requested an excessive range");
-                controller.abort(); destroyPDFTask(loadingTask); return;
-            }
-            this.queue.push([begin,end]); void this.pump();
-        }
-        async pump() {
-            if (this.running) { return; }
-            this.running=true;
-            try {
-                while (this.queue.length && !controller.signal.aborted) {
-                    const [begin,end] = this.queue.shift();
-                    const combined=new Uint8Array(end-begin);
-                    for (let pos=begin; pos<end; pos+=PDF_RANGE_BYTES) {
-                        const bytes=await pdfRange(file,pos,Math.min(end,pos+PDF_RANGE_BYTES),controller,epoch);
-                        combined.set(bytes,pos-begin);
-                    }
-                    // PDF.js 6 completes its range reader on one onDataRange.
-                    this.onDataRange(begin,combined);
-                }
-            } catch (error) {
-                if (!controller.signal.aborted) { showPreviewError(errorMessage(error)); }
-                controller.abort(); destroyPDFTask(loadingTask);
-            } finally { this.running=false; }
-        }
-        abort() { this.queue=[]; controller.abort(); }
-    }
-    const ranges = new Ranges();
+async function loadPDF(view) {
+	const { file, controller, epoch } = view;
+	const { signal } = controller;
+	const pdf = view.adapter = {
+		kind: "pdf", canvas: document.getElementById("pdf-canvas"),
+		pdfLoadingTask: null, doc: null, renderTask: null, renderId: 0, pageNumber: 1, scale: 1,
+	};
+	updatePDFControls();
+	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
+	if (!canUsePreview(view)) { return; }
+	const first = await pdfRange(file, 0, Math.min(file.size, PDF_RANGE_BYTES), controller, epoch);
+	if (!canUsePreview(view)) { return; }
+	class Ranges extends pdfjs.PDFDataRangeTransport {
+		constructor() { super(file.size, first); this.queue = []; this.running = false; }
+		requestDataRange(begin, end) {
+			if (!canUsePreview(view)) { return; }
+			// A valid image/content stream can span most of this capped PDF.
+			// Allocate only the active range; HTTP reads still stay at 64 KiB.
+			if (this.queue.length >= 16 || !Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
+				begin < 0 || end <= begin || end > file.size || end - begin > PDF_PREVIEW_BYTES) {
+				failPreview(view, new Error("PDF requested an excessive range"));
+				return;
+			}
+			this.queue.push([begin, end]); void this.pump();
+		}
+		async pump() {
+			if (this.running) { return; }
+			this.running = true;
+			try {
+				while (this.queue.length && canUsePreview(view)) {
+					const [begin, end] = this.queue.shift();
+					const combined = new Uint8Array(end - begin);
+					for (let pos = begin; pos < end; pos += PDF_RANGE_BYTES) {
+						const bytes = await pdfRange(file, pos, Math.min(end, pos + PDF_RANGE_BYTES), controller, epoch);
+						if (!canUsePreview(view)) { return; }
+						combined.set(bytes, pos - begin);
+					}
+					// PDF.js 6 completes its range reader on one onDataRange.
+					this.onDataRange(begin, combined);
+				}
+			} catch (error) {
+				failPreview(view, error);
+			} finally { this.running = false; }
+		}
+		abort() { this.queue = []; }
+	}
+	const ranges = new Ranges();
 
 	const wrap = document.getElementById("preview-pdf-wrap");
 	// Unhide before measuring: the scroll container has no width while hidden.
 	if (wrap) { wrap.hidden = false; }
 
-	loadingTask = pdfjs.getDocument({
-        range:ranges, length:file.size, rangeChunkSize:PDF_RANGE_BYTES,
-        disableAutoFetch:true, disableStream:true,
+	pdf.pdfLoadingTask = pdfjs.getDocument({
+		range: ranges, length: file.size, rangeChunkSize: PDF_RANGE_BYTES,
+		disableAutoFetch: true, disableStream: true,
 		// Defense in depth; the shipped version fixes CVE-2024-4367 itself.
 		isEvalSupported: false,
 		// Keep script-src 'self' without unsafe-eval/wasm-unsafe-eval.
@@ -1361,95 +1410,86 @@ async function loadPDF(file, controller) {
 		standardFontDataUrl: "/static/vendor/pdfjs/standard_fonts/",
 		wasmUrl: "/static/vendor/pdfjs/wasm/",
 	});
-	pdfLoadingTask = loadingTask;
-	let doc;
-	try {
-		doc = await awaitAbortable(loadingTask.promise,controller.signal);
-	} catch (err) {
-		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
-		destroyPDFTask(loadingTask);
-		if (controller.signal.aborted) { return; }
-		throw err;
-	}
 
-	if (controller.signal.aborted) {
-		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
-		destroyPDFTask(loadingTask);
-		return;
-	}
-
-	pdfDoc = doc;
-	pdfPageNumber = 1;
-	try {
-		const firstPage = await awaitAbortable(doc.getPage(1),controller.signal);
-		checkAbort(controller.signal);
-		pdfScale = fitPDFScale(firstPage);
-		await renderPDFPage(1,controller.signal);
-	} catch(error) {
-		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
-		if (pdfDoc === doc) { pdfDoc = null; }
-		destroyPDFTask(loadingTask);
-		if (!controller.signal.aborted) { throw error; }
-		return;
-	}
-	if (controller.signal.aborted) { return; }
-	updatePDFControls();
-
-	const spinner = document.getElementById("preview-spinner");
-	if (spinner) { spinner.hidden = true; }
+	const doc = await awaitAbortable(pdf.pdfLoadingTask.promise, signal);
+	if (!canUsePreview(view)) { return; }
+	pdf.doc = doc;
+	const firstPage = await awaitAbortable(doc.getPage(1), signal);
+	if (!canUsePreview(view)) { return; }
+	pdf.scale = fitPDFScale(firstPage);
+	await renderPDFPage(view);
+	if (!canUsePreview(view)) { return; }
+	updatePDFControls(pdf);
+	document.getElementById("preview-spinner").hidden = true;
+	view.state = "ready";
 }
 
-async function goToPDFPage(delta) {
-	if (!pdfDoc) { return; }
-	const next = Math.min(Math.max(1, pdfPageNumber + delta), pdfDoc.numPages);
-	if (next === pdfPageNumber) { return; }
-	pdfPageNumber = next;
-	updatePDFControls();
+async function changePDFPage(delta, factor) {
+	const view = preview.active;
+	if (!canUsePreview(view) || view.state !== "ready" || view.adapter.kind !== "pdf") { return; }
+	const pdf = view.adapter;
+	const page = Math.min(Math.max(1, pdf.pageNumber + delta), pdf.doc.numPages);
+	const scale = Math.min(4, Math.max(0.25, pdf.scale * factor));
+	if (page === pdf.pageNumber && scale === pdf.scale) { return; }
+	pdf.pageNumber = page;
+	pdf.scale = scale;
+	updatePDFControls(pdf);
+	const pending = renderPDFPage(view);
+	const renderId = pdf.renderId;
 	try {
-		await renderPDFPage(pdfPageNumber);
-	} catch (err) {
-		if (pdfDoc && err && err.name !== "RenderingCancelledException" && err.name !== "AbortError") {
-			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
+		await pending;
+	} catch (error) {
+		if (pdf.renderId === renderId) { failPreview(view, error); }
+	}
+}
+
+function goToPDFPage(delta) { return changePDFPage(delta, 1); }
+function changePDFZoom(factor) { return changePDFPage(0, factor); }
+
+async function loadPreviewImage(view, mime) {
+	const { file, controller } = view;
+	const { signal } = controller;
+	const img = document.getElementById("preview-image");
+	const image = view.adapter = { kind: "image", img, url: null };
+	const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, { signal, cache: "no-store" });
+	if (!canUsePreview(view) || !res.ok) {
+		await res.body?.cancel();
+		const error = new Error(`Preview failed (${res.status})`);
+		error.status = res.status;
+		throw error;
+	}
+	const bytes = await readPreviewBytes(res, IMAGE_PREVIEW_BYTES, signal);
+	if (!canUsePreview(view)) { return; }
+	image.url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+	img.onerror = () => failPreview(view, new Error("This image could not be displayed."));
+	img.onload = () => {
+		if (!canUsePreview(view)) { return; }
+		if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
+			failPreview(view, new Error("Image exceeds the preview pixel limit"));
+			return;
 		}
-	}
-	updatePDFControls();
+		img.onload = img.onerror = null;
+		document.getElementById("preview-spinner").hidden = true;
+		img.hidden = false;
+		view.state = "ready";
+	};
+	img.alt = file.name;
+	img.src = image.url;
 }
 
-async function changePDFZoom(factor) {
-	if (!pdfDoc) { return; }
-	const next = Math.min(4, Math.max(0.25, pdfScale * factor));
-	if (next === pdfScale) { return; }
-	pdfScale = next;
-	updatePDFControls();
-	try {
-		await renderPDFPage(pdfPageNumber);
-	} catch (err) {
-		if (pdfDoc && err && err.name !== "RenderingCancelledException" && err.name !== "AbortError") {
-			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
-		}
-	}
-	updatePDFControls();
-}
-
-async function openPreview(file, trigger) {
+async function openPreview(file, trigger, view = beginPreview(file.id, trigger)) {
+	if (!canUsePreview(view) || view.file) { return; }
+	if (file.id !== view.id) { failPreview(view, new Error("File metadata does not match the preview.")); return; }
+	file = Object.freeze({ ...file });
+	view.file = file;
+	view.sha256 = file.sha256 || null;
+	view.trigger ||= trigger;
 	const previewable = isPreviewable(file);
-	closePreview();
-
-	const modal = document.getElementById("preview-modal");
-	if (!modal) { return; }
-
 	const mime = String(file.mime || "").toLowerCase();
 	const isPDF = mime === "application/pdf";
-	previewFile = file;
-	previewTrigger = trigger || null;
-
 	const nameEl = document.getElementById("preview-file-name");
 	if (nameEl) { nameEl.textContent = nameEl.title = file.name; }
-	const img = document.getElementById("preview-image");
-	const spinner = document.getElementById("preview-spinner");
-	const errorEl = document.getElementById("preview-error");
-	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
-	if (spinner) { spinner.hidden = !previewable; }
+	document.getElementById("preview-spinner").hidden = !previewable;
 	document.getElementById("preview-download").hidden = isPDF;
 	document.getElementById("pdf-download").hidden = !isPDF;
 	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File information";
@@ -1461,75 +1501,33 @@ async function openPreview(file, trigger) {
 	headerMeta.hidden = !previewable;
 	headerMeta.textContent = metadata;
 	headerMeta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
-	if (!previewable) { renderFileInformation(details, file, trigger?.dataset.fileLocation); }
-	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
-	updatePDFControls();
-	showDialog(modal);
-
-	const closeBtn = document.getElementById("preview-close");
-	if (closeBtn) { closeBtn.focus({ preventScroll: true }); }
-	if (!previewable) { return; }
-
-	const controller = new AbortController();
-	previewRequest = controller;
-    activeTransfers.add(controller);
-
+	if (!previewable) {
+		renderFileInformation(details, file, trigger?.dataset.fileLocation);
+		view.adapter = { kind: "information" };
+		view.state = "unsupported";
+		return;
+	}
+	view.state = "loading";
 	try {
-        const cap = isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES;
-        checkPreviewSize(file,cap);
-        if (isPDF) { await loadPDF(file,controller); }
-        else if (img) {
-            const epoch=session.read()?.epoch;
-            const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`,{signal:controller.signal,cache:"no-store"});
-            if (!res.ok) { await res.body?.cancel(); throw new Error(`Preview failed (${res.status})`); }
-            const bytes=await readPreviewBytes(res,cap,controller.signal);
-            if (session.read()?.epoch!==epoch) { throw abortError(); }
-            previewUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
-            const imageError = message => {
-                if (controller.signal.aborted || previewRequest !== controller) { return; }
-                img.removeAttribute("src");
-                URL.revokeObjectURL(previewUrl);
-                previewUrl = null;
-                showPreviewError(message);
-            };
-            img.onerror = () => imageError("This image could not be displayed.");
-            img.onload = () => {
-                if (controller.signal.aborted || previewRequest !== controller) { return; }
-                if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
-                    imageError("Image exceeds the preview pixel limit");
-                } else {
-                    spinner.hidden = true;
-                    img.hidden = false;
-                }
-            };
-            img.alt = file.name;
-            img.src = previewUrl;
-        }
-	} catch (err) {
-		if (controller.signal.aborted) { return; }
-		if (err && err.name === "AbortError") { return; }
-		showPreviewError(errorMessage(err) || "Could not load this preview.");
+		checkPreviewSize(file, isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES);
+		if (preview.retiring) { await waitForPDFRelease(view.controller.signal); }
+		if (!canUsePreview(view)) { return; }
+		if (isPDF) { await loadPDF(view); }
+		else { await loadPreviewImage(view, mime); }
+	} catch (error) {
+		failPreview(view, error);
 	}
 }
 
 function bindPreview() {
 	const modal = document.getElementById("preview-modal");
-	if (!modal) { return; }
-
-	const closeBtn = document.getElementById("preview-close");
-	if (closeBtn) { closeBtn.addEventListener("click", dismissPreview); }
-
-	const downloadBtn = document.getElementById("preview-download");
-	if (downloadBtn) {
-		downloadBtn.addEventListener("click", () => {
-			if (previewFile) { downloadFile(previewFile); }
-		});
-	}
-
-	const pdfDownload = document.getElementById("pdf-download");
-	if (pdfDownload) {
-		pdfDownload.addEventListener("click", () => {
-			if (previewFile) { downloadFile(previewFile); }
+	if (!modal || preview.bound) { return; }
+	preview.bound = true;
+	document.getElementById("preview-close").addEventListener("click", dismissPreview);
+	for (const id of ["preview-download", "pdf-download"]) {
+		document.getElementById(id).addEventListener("click", () => {
+			const view = preview.active;
+			if (currentPreview(view) && view.file) { void downloadFile(view.file); }
 		});
 	}
 
