@@ -7,11 +7,12 @@ module.exports = function previewFixture(context) {
 	context.document.querySelector = () => null;
 	context.document.body = { ...context.document.body, classList: { add() {}, remove() {} } };
 	context.fileSize = file => ({ text: String(file.size), exact: String(file.size) });
-	for (const id of ["preview-modal", "preview-close", "preview-download", "pdf-download", "preview-file-name",
+	for (const id of ["preview-modal", "preview-close", "preview-panel", "preview-facts", "preview-full-name", "preview-info", "preview-download", "pdf-download", "preview-file-name",
 		"preview-title", "preview-meta", "preview-details", "preview-error", "preview-pdf-wrap", "preview-spinner",
 		"pdf-page-info", "pdf-zoom-info", "pdf-prev", "pdf-next"]) {
 		elements.set(id, { hidden: true, textContent: "", focus() {} });
 	}
+	elements.get("preview-info").setAttribute = function(key, value) { this[key] = value; };
 	const attributes = new Map();
 	Object.assign(elements.get("preview-modal"), {
 		attributes, showModal() { this.open = true; }, close() { this.open = false; },

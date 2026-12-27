@@ -400,3 +400,53 @@ test("session changes during PDF import prevent even the initial range", async (
 	assert.equal(requests, 0);
 	assert.equal(mock.calls, 0);
 });
+
+test("initial PDF fit measures both paddings once and preserves sub-25% zoom across pages", async () => {
+	const h = ui(), fake = library();
+	const scroll = { clientWidth: 296 };
+	h.elements.set("pdf-scroll", scroll);
+	h.context.getComputedStyle = element => {
+		assert.equal(element, scroll);
+		return { paddingLeft: "8px", paddingRight: "12px" };
+	};
+	let draws = 0;
+	fake.doc.getPage = async () => ({
+		getViewport: ({ scale }) => ({ width: 2400 * scale, height: 900 * scale }),
+		render: () => { draws++; return { promise: Promise.resolve(), cancel() {} }; },
+	});
+	h.context.getPDFJS = async () => fake.lib;
+	await h.context.startPDF({ id: "wide", size: fixture.length });
+	assert.equal(h.active().state, "ready");
+	assert.equal(h.canvas.style.width, "276px");
+	assert.equal(h.active().adapter.scale, 276 / 2400);
+	assert.equal(draws, 1);
+	await h.context.goToPDFPage(1);
+	assert.equal(h.canvas.style.width, "276px");
+	await h.context.changePDFZoom(1.2);
+	const chosen = h.active().adapter.scale;
+	assert.equal(chosen, (276 / 2400) * 1.2);
+	scroll.clientWidth = 480;
+	await h.context.goToPDFPage(-1);
+	assert.equal(h.active().adapter.scale, chosen);
+	await h.context.changePDFZoom(1 / 1.2);
+	assert.equal(h.canvas.style.width, "276px");
+	assert.equal(draws, 5);
+	h.context.closePreview();
+	await drainPDF(h.context);
+	assert.equal(fake.destroys, 1);
+});
+
+test("initial PDF fit rejects invalid page widths without allocating a canvas", async () => {
+	for (const width of [NaN, Infinity, 0, -1]) {
+		const h = ui(), fake = library();
+		h.elements.set("pdf-scroll", { clientWidth: 300 });
+		h.context.getComputedStyle = () => ({ paddingLeft: "8px", paddingRight: "8px" });
+		fake.doc.getPage = async () => ({ getViewport: () => ({ width, height: 500 }) });
+		h.context.getPDFJS = async () => fake.lib;
+		await h.context.startPDF({ id: "invalid", size: fixture.length });
+		assert.equal(h.active().state, "error");
+		assert.match(h.elements.get("preview-error").textContent, /dimensions/);
+		assert.equal(h.canvas.width, 0);
+		assert.equal(fake.destroys, 1);
+	}
+});

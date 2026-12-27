@@ -1067,9 +1067,11 @@ function fileVisual(f) {
 
 /* ---------------- preview ---------------- */
 
+class PreviewDisplayError extends Error {}
+
 function checkPreviewSize(file, cap) {
     if (!Number.isSafeInteger(file.size) || file.size<1 || file.size>cap) {
-        throw new Error("This file is too large to preview. Use Download instead.");
+        throw new PreviewDisplayError("This file is too large to preview. Use Download instead.");
     }
 }
 
@@ -1083,7 +1085,7 @@ async function getPDFJS(signal) {
 	try {
 		lib = await import("/static/vendor/pdfjs/pdf.min.mjs");
 	} catch {
-		throw new Error("PDF viewer is not available. Reload the page and try again.");
+		throw new PreviewDisplayError("PDF viewer is not available. Reload the page and try again.");
 	}
 	checkAbort(signal);
 	lib.GlobalWorkerOptions.workerSrc = "/static/js/preview-pdf-worker.mjs";
@@ -1163,7 +1165,7 @@ function waitForPDFRelease(signal) {
 			slot.signal.removeEventListener("abort", finish);
 			signal.removeEventListener("abort", finish);
 			if (signal.aborted) { reject(abortError()); }
-			else if (preview.retiring) { reject(new Error("Could not finish closing the previous PDF. Retry or reload the page.")); }
+			else if (preview.retiring) { reject(new PreviewDisplayError("Could not finish closing the previous PDF. Retry or reload the page.")); }
 			else { resolve(); }
 		};
 		const timer = setTimeout(finish, 5000);
@@ -1204,8 +1206,15 @@ function failPreview(view, error) {
 	if (!canUsePreview(view)) { return; }
 	if (error?.status === 401) { closePreview(); return; }
 	view.state = "error";
+	if (document.activeElement?.closest("#preview-pdf-wrap")) {
+		document.getElementById("preview-close").focus({ preventScroll: true });
+	}
 	releasePreviewResources(view);
-	showPreviewError(errorMessage(error));
+	// Do not expose parser diagnostics, internal URLs or stack traces.
+	const known = error instanceof PreviewDisplayError || error instanceof PreviewTransportError;
+	const fallback = error?.name === "InvalidPDFException" || error?.message === "invalid PDF"
+		? "This is an invalid PDF." : "This file could not be displayed.";
+	showPreviewError(known ? error.message : fallback);
 }
 
 function closePreview(switching = false) {
@@ -1214,6 +1223,14 @@ function closePreview(switching = false) {
 	preview.active = null;
 	view.state = "closing";
 	releasePreviewResources(view);
+	const modal = document.getElementById("preview-modal");
+	modal.removeAttribute("data-viewer");
+	const info = document.getElementById("preview-info");
+	info.hidden = true;
+	info.setAttribute("aria-expanded", "false");
+	document.getElementById("preview-panel").hidden = true;
+	document.getElementById("preview-full-name").textContent = "";
+	document.getElementById("preview-facts").textContent = "";
 	for (const id of ["preview-error", "preview-meta", "preview-details"]) {
 		const el = document.getElementById(id);
 		el.hidden = true;
@@ -1223,17 +1240,24 @@ function closePreview(switching = false) {
 	name.textContent = name.title = "";
 	document.getElementById("preview-title").textContent = "Preview";
 	document.getElementById("preview-spinner").hidden = true;
-	if (!switching) { hideDialog(document.getElementById("preview-modal"), view.trigger); }
+	if (!switching) { hideDialog(modal, view.trigger); }
 	view.trigger = view.file = view.sha256 = null;
 	view.state = "closed";
 }
 
 function fitPDFScale(page) {
 	const scroll = document.getElementById("pdf-scroll");
-	const width = scroll ? Math.max(0, scroll.clientWidth - 32) : 0;
 	const base = page.getViewport({ scale: 1 });
-	if (!width || !base.width) { return 1; }
-	return Math.min(3, Math.max(0.5, width / base.width));
+	if (!Number.isFinite(base.width) || base.width <= 0) {
+		throw new PreviewDisplayError("Invalid PDF page dimensions.");
+	}
+	if (!scroll) { return 1; }
+	const style = getComputedStyle(scroll);
+	const width = scroll.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+	if (!Number.isFinite(width) || width <= 0) {
+		throw new PreviewDisplayError("PDF preview has no available width.");
+	}
+	return Math.min(3, width / base.width);
 }
 
 async function renderPDFPage(view) {
@@ -1249,12 +1273,12 @@ async function renderPDFPage(view) {
 
 	const viewport = page.getViewport({ scale });
 	const ctx = canvas.getContext("2d");
-	if (!ctx) { throw new Error("Canvas is not supported in this browser."); }
+	if (!ctx) { throw new PreviewDisplayError("Canvas is not supported in this browser."); }
 
 	const outputScale = Math.min(window.devicePixelRatio || 1, 2);
 	const width = Math.floor(viewport.width * outputScale), height = Math.floor(viewport.height * outputScale);
-	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width * height > PREVIEW_PIXELS) {
-		throw new Error("PDF page exceeds the preview pixel limit");
+	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width > PREVIEW_PIXELS / height) {
+		throw new PreviewDisplayError("PDF page exceeds the preview pixel limit");
 	}
 	canvas.width = width;
 	canvas.height = height;
@@ -1285,12 +1309,20 @@ function updatePDFControls(pdf) {
 	const prev = document.getElementById("pdf-prev");
 	const next = document.getElementById("pdf-next");
 	const total = doc ? doc.numPages : 0;
+	const focused = document.activeElement;
 	if (pageInfo) {
 		pageInfo.textContent = `Page ${doc ? pageNumber : 0} of ${total}`;
 	}
-	if (zoomInfo) { zoomInfo.textContent = `${Math.round(scale * 100)}%`; }
+	if (zoomInfo) {
+		const percent = Math.round(scale * 100);
+		zoomInfo.textContent = percent ? String(percent) + "%" : "<1%";
+	}
 	if (prev) { prev.disabled = !doc || pageNumber <= 1; }
 	if (next) { next.disabled = !doc || pageNumber >= total; }
+	// Keep keyboard focus inside the modal when a page button becomes disabled.
+	if (doc && (focused === prev || focused === next) && focused?.disabled) {
+		document.getElementById("pdf-scroll").focus({ preventScroll: true });
+	}
 }
 
 async function loadPDF(view, transport) {
@@ -1313,7 +1345,7 @@ async function loadPDF(view, transport) {
 			// Allocate only the active range; HTTP reads still stay at 64 KiB.
 			if (this.queue.length >= 16 || !Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
 				begin < 0 || end <= begin || end > file.size || end - begin > PDF_PREVIEW_BYTES) {
-				failPreview(view, new Error("PDF requested an excessive range"));
+				failPreview(view, new PreviewDisplayError("PDF requested an excessive range"));
 				return;
 			}
 			this.queue.push([begin, end]); void this.pump();
@@ -1346,7 +1378,12 @@ async function loadPDF(view, transport) {
 
 	const wrap = document.getElementById("preview-pdf-wrap");
 	// Unhide before measuring: the scroll container has no width while hidden.
+	const scroll = document.getElementById("pdf-scroll");
 	if (wrap) { wrap.hidden = false; }
+	if (scroll) {
+		scroll.tabIndex = -1;
+		scroll.scrollTop = scroll.scrollLeft = 0;
+	}
 
 	pdf.pdfLoadingTask = pdfjs.getDocument({
 		range: ranges, length: file.size, rangeChunkSize: PDF_RANGE_BYTES,
@@ -1368,11 +1405,16 @@ async function loadPDF(view, transport) {
 	const firstPage = await awaitAbortable(doc.getPage(1), signal);
 	if (!canUsePreview(view)) { return; }
 	pdf.scale = fitPDFScale(firstPage);
+	// A wide document can start below the manual zoom floor. Page changes
+	// and returning from Zoom in must not force it back up to 25%.
+	pdf.minScale = Math.min(0.25, pdf.scale);
 	await renderPDFPage(view);
 	if (!canUsePreview(view)) { return; }
 	updatePDFControls(pdf);
+	if (scroll) { scroll.tabIndex = 0; }
 	document.getElementById("preview-spinner").hidden = true;
 	view.state = "ready";
+	updatePreviewSummary(view);
 }
 
 async function changePDFPage(delta, factor) {
@@ -1380,7 +1422,7 @@ async function changePDFPage(delta, factor) {
 	if (!canUsePreview(view) || view.state !== "ready" || view.adapter.kind !== "pdf") { return; }
 	const pdf = view.adapter;
 	const page = Math.min(Math.max(1, pdf.pageNumber + delta), pdf.doc.numPages);
-	const scale = Math.min(4, Math.max(0.25, pdf.scale * factor));
+	const scale = Math.min(4, Math.max(pdf.minScale, pdf.scale * factor));
 	if (page === pdf.pageNumber && scale === pdf.scale) { return; }
 	pdf.pageNumber = page;
 	pdf.scale = scale;
@@ -1404,25 +1446,66 @@ async function loadPreviewImage(view, mime, transport) {
 	const bytes = await transport.full();
 	if (!canUsePreview(view)) { return; }
 	image.url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-	img.onerror = () => failPreview(view, new Error("This image could not be displayed."));
+	img.onerror = () => failPreview(view, new PreviewDisplayError("This image could not be displayed."));
 	img.onload = () => {
 		if (!canUsePreview(view)) { return; }
 		if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
-			failPreview(view, new Error("Image exceeds the preview pixel limit"));
+			failPreview(view, new PreviewDisplayError("Image exceeds the preview pixel limit"));
 			return;
 		}
 		img.onload = img.onerror = null;
 		document.getElementById("preview-spinner").hidden = true;
 		img.hidden = false;
 		view.state = "ready";
+		updatePreviewSummary(view);
 	};
 	img.alt = file.name;
 	img.src = image.url;
 }
 
+// The dialog owns no content resources. Read only the current adapter's
+// already decoded dimensions/page count, including when a panel opens early.
+function updatePreviewSummary(view) {
+	const { file, adapter } = view;
+	const size = fileSize(file);
+	const extra = [];
+	let summary;
+	if (view.state === "ready" && adapter.kind === "image") {
+		summary = `${adapter.img.naturalWidth} × ${adapter.img.naturalHeight}`;
+		extra.push(["Dimensions", summary + " px"]);
+	} else if (view.state === "ready" && adapter.kind === "pdf") {
+		const pages = adapter.doc.numPages;
+		summary = `${pages} ${pages === 1 ? "page" : "pages"}`;
+		extra.push(["Pages", pages]);
+	}
+	const meta = document.getElementById("preview-meta");
+	meta.hidden = false;
+	meta.textContent = [summary, size.text].filter(Boolean).join(" · ");
+	meta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+
+	if (!document.getElementById("preview-panel").hidden) {
+		renderFileInformation(document.getElementById("preview-facts"), file, view.trigger?.dataset.fileLocation, extra);
+	}
+}
+
+function togglePreviewInfo() {
+	const view = preview.active;
+	if (!currentPreview(view) || !view.file || view.state === "unsupported") { return; }
+	const panel = document.getElementById("preview-panel");
+	const toggle = document.getElementById("preview-info");
+	panel.hidden = !panel.hidden;
+	toggle.setAttribute("aria-expanded", String(!panel.hidden));
+	if (!panel.hidden) {
+		document.getElementById("preview-full-name").textContent = view.file.name;
+		updatePreviewSummary(view);
+		panel.scrollTop = 0;
+		panel.focus({ preventScroll: true });
+	}
+}
+
 async function openPreview(file, trigger, view = beginPreview(file.id, trigger)) {
 	if (!canUsePreview(view) || view.file) { return; }
-	if (file.id !== view.id) { failPreview(view, new Error("File metadata does not match the preview.")); return; }
+	if (file.id !== view.id) { failPreview(view, new PreviewDisplayError("File metadata does not match the preview.")); return; }
 	file = Object.freeze({ ...file });
 	view.file = file;
 	view.sha256 = file.sha256 || null;
@@ -1435,17 +1518,15 @@ async function openPreview(file, trigger, view = beginPreview(file.id, trigger))
 	document.getElementById("preview-spinner").hidden = !previewable;
 	document.getElementById("preview-download").hidden = isPDF;
 	document.getElementById("pdf-download").hidden = !isPDF;
-	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File information";
+	const kind = !previewable ? "information" : isPDF ? "pdf" : "image";
+	document.getElementById("preview-modal").setAttribute("data-viewer", kind);
+	document.getElementById("preview-title").textContent = !previewable ? "File information" : isPDF ? "PDF Preview" : "Image Preview";
+	document.getElementById("preview-info").hidden = !previewable;
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
-	const size = fileSize(file);
-	const metadata = [size.text, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
-	const headerMeta = document.getElementById("preview-meta");
-	headerMeta.hidden = !previewable;
-	headerMeta.textContent = metadata;
-	headerMeta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+	updatePreviewSummary(view);
 	if (!previewable) {
-		renderFileInformation(details, file, trigger?.dataset.fileLocation);
+		renderFileInformation(details, file, trigger?.dataset.fileLocation, [["Name", file.name]]);
 		view.adapter = { kind: "information" };
 		view.state = "unsupported";
 		return;
@@ -1471,6 +1552,7 @@ function bindPreview() {
 	const modal = document.getElementById("preview-modal");
 	if (!modal || preview.bound) { return; }
 	preview.bound = true;
+	document.getElementById("preview-info").addEventListener("click", togglePreviewInfo);
 	document.getElementById("preview-close").addEventListener("click", dismissPreview);
 	for (const id of ["preview-download", "pdf-download"]) {
 		document.getElementById(id).addEventListener("click", () => {
@@ -1658,7 +1740,7 @@ const fileFormatNames = new Map([
 	["video/mp4", "MP4 video"], ["video/webm", "WebM video"], ["video/quicktime", "QuickTime video"],
 ]);
 
-function renderFileInformation(list, file, location) {
+function renderFileInformation(list, file, location, extra = []) {
 	const mime = (file.mime || "").split(";", 1)[0].trim().toLowerCase();
 	if (!location) {
 		if (file.folder_id === null) { location = driveTitle; }
@@ -1669,6 +1751,7 @@ function renderFileInformation(list, file, location) {
 	const facts = [
 		["Type", fileFormatNames.get(mime) ?? fileVisual(file).label],
 		["Size", fileSize(file).text],
+		...extra,
 		["Location", location],
 		["Created", formatDate(file.created_at)],
 	];

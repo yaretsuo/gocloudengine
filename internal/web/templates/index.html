@@ -476,60 +476,78 @@
 					</div>
 				</dialog>
 
-				<dialog id="preview-modal" class="app-dialog modal-backdrop" aria-labelledby="preview-title" aria-describedby="preview-file-name" hidden>
+				<dialog id="preview-modal" class="app-dialog modal-backdrop" aria-labelledby="preview-title" aria-describedby="preview-file-name preview-meta" hidden>
 					<div class="preview-card">
 						<header class="preview-head">
+							<div class="brand"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span><span>GoCloudEngine</span></div>
 							<div class="preview-identity">
-								<h2 id="preview-title" class="modal-title">Preview</h2>
-								<p id="preview-file-name" class="modal-subtitle"></p>
-							</div>
-							<div class="flex flex-none items-center gap-2">
-								<button id="preview-download" type="button" aria-label="Download file" class="btn btn-secondary">
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
-									<span class="hidden sm:inline">Download</span>
-								</button>
-								<button id="pdf-download" type="button" aria-label="Download PDF" class="btn btn-secondary" hidden>
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
-									<span class="hidden sm:inline">Download</span>
-								</button>
-								<button id="preview-close" type="button" class="icon-btn" aria-label="Close preview">
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
-								</button>
-							</div>
-							<p id="preview-meta" class="muted" hidden></p>
-						</header>
-
-						<div class="preview-stage">
-							<div id="preview-spinner" class="preview-loading" role="status" hidden>
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#loader-circle"></use></svg>
-								<p>Loading preview…</p>
-							</div>
-							<div id="preview-error" class="alert alert-error preview-error" role="alert" hidden></div>
-							<dl id="preview-details" class="preview-details file-details-facts" hidden></dl>
-							<img id="preview-image" class="preview-image" alt="" hidden>
-							<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
-								<div class="pdf-toolbar">
-									<div class="pdf-controls">
-										<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg>
-										</button>
-										<span id="pdf-page-info" class="pdf-page-info" aria-live="polite">Page 0 of 0</span>
-										<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg>
-										</button>
-									</div>
-									<div class="pdf-controls">
-										<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-out"></use></svg>
-										</button>
-										<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
-										<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-in"></use></svg>
-										</button>
+								<span class="preview-badge relative end-1" aria-hidden="true">PDF</span>
+								<div>
+									<p id="preview-file-name" dir="auto"></p>
+									<div class="preview-caption">
+										<h2 id="preview-title">Preview</h2>
+										<span id="preview-meta" hidden></span>
 									</div>
 								</div>
-								<div id="pdf-scroll" class="pdf-scroll" tabindex="0" role="region" aria-label="PDF page scroll area">
-									<canvas id="pdf-canvas" width="0" height="0" aria-label="PDF page"></canvas>
+							</div>
+							<div class="preview-actions flex flex-none items-center gap-2" role="group" aria-label="File actions">
+								<button id="preview-download" type="button" class="icon-btn" aria-label="Download file" title="Download file" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
+									<span class="hidden sm:inline">Download</span>
+								</button>
+								<button id="preview-info" type="button" class="icon-btn" aria-label="File information" title="File information" aria-expanded="false" aria-controls="preview-panel" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#info"></use></svg>
+								</button>
+								<button id="pdf-download" type="button" class="icon-btn" aria-label="Download PDF" title="Download PDF" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
+								</button>
+							</div>
+							<button id="preview-close" type="button" class="icon-btn" aria-label="Close preview" title="Close preview" autofocus>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
+							</button>
+						</header>
+
+						<div class="preview-body">
+							<section id="preview-panel" aria-labelledby="preview-panel-title" tabindex="0" hidden>
+								<h3 id="preview-panel-title">File information</h3>
+								<p id="preview-full-name" dir="auto"></p>
+								<dl id="preview-facts" class="file-details-facts"></dl>
+							</section>
+							<div class="preview-stage">
+								<div id="preview-spinner" class="preview-loading" role="status" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#loader-circle"></use></svg>
+									<p>Loading preview…</p>
+								</div>
+								<div id="preview-error" class="alert alert-error preview-error" role="alert" hidden></div>
+								<div class="preview-fallback" tabindex="0" role="region" aria-label="File information">
+									<p>Preview is unavailable for this file type. Download the file to open it.</p>
+									<dl id="preview-details" class="preview-details file-details-facts" hidden></dl>
+								</div>
+								<img id="preview-image" class="preview-image" alt="" hidden>
+								<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
+									<div id="pdf-scroll" class="pdf-scroll" tabindex="0" role="region" aria-label="PDF page scroll area">
+										<canvas id="pdf-canvas" width="0" height="0" aria-label="PDF page"></canvas>
+									</div>
+									<div class="pdf-toolbar" role="group" aria-label="PDF controls">
+										<div class="pdf-controls">
+											<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out">
+												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-out"></use></svg>
+											</button>
+											<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
+											<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in">
+												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-in"></use></svg>
+											</button>
+										</div>
+										<div class="pdf-controls">
+											<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page">
+												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg>
+											</button>
+											<span id="pdf-page-info" class="pdf-page-info" aria-live="polite">Page 0 of 0</span>
+											<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page">
+												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg>
+											</button>
+										</div>
+									</div>
 								</div>
 							</div>
 						</div>
