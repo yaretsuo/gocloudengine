@@ -330,4 +330,3 @@ if __name__ == "__main__":
                 exercise(engine, f"http://127.0.0.1:{server.server_port}", args)
         finally:
             server.shutdown()
-

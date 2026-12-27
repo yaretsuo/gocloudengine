@@ -71,6 +71,7 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `id="preview-image"`)
 	require.Contains(t, body, `id="preview-pdf-wrap"`)
 	require.Contains(t, body, `src="/static/js/preview-transport.js"`)
+	require.Contains(t, body, `src="/static/js/preview-image.js"`)
 	require.Contains(t, body, `id="pdf-canvas"`)
 	require.Contains(t, body, `id="pdf-prev"`)
 	require.Contains(t, body, `id="pdf-next"`)
@@ -104,7 +105,9 @@ func TestAppJSWiresPreviewFlow(t *testing.T) {
 	require.Contains(t, body, "URL.createObjectURL")
 	require.Contains(t, body, "URL.revokeObjectURL")
 	require.Contains(t, body, "application/pdf")
-	require.Contains(t, body, `mime.startsWith("image/")`)
+	require.Contains(t, body, `mime.startsWith("image/")`) // Workspace icon only.
+	require.Contains(t, body, "PreviewImage.supports(mime)")
+	require.Contains(t, body, "PreviewImage.inspect(bytes, mime,")
 	require.Contains(t, body, `await import("/static/vendor/pdfjs/pdf.min.mjs")`)
 	require.Contains(t, body, "getDocument")
 	require.Contains(t, body, `workerSrc = "/static/js/preview-pdf-worker.mjs"`)
@@ -142,6 +145,7 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 		"/static/vendor/pdfjs/pdf.min.mjs",
 		"/static/vendor/pdfjs/pdf.worker.min.mjs",
 		"/static/js/preview-pdf-worker.mjs",
+		"/static/js/preview-image.js",
 		"/static/vendor/pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap",
 		"/static/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf",
 		"/static/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js",

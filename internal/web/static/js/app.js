@@ -1077,7 +1077,7 @@ function checkPreviewSize(file, cap) {
 
 function isPreviewable(file) {
 	const mime = String((file && file.mime) || "").toLowerCase();
-	return mime.startsWith("image/") || mime === "application/pdf";
+	return mime === "application/pdf" || (typeof PreviewImage !== "undefined" && PreviewImage.supports(mime));
 }
 
 async function getPDFJS(signal) {
@@ -1211,7 +1211,8 @@ function failPreview(view, error) {
 	}
 	releasePreviewResources(view);
 	// Do not expose parser diagnostics, internal URLs or stack traces.
-	const known = error instanceof PreviewDisplayError || error instanceof PreviewTransportError;
+	const known = error instanceof PreviewDisplayError || error instanceof PreviewTransportError ||
+		(typeof PreviewImage !== "undefined" && error instanceof PreviewImage.Failure);
 	const fallback = error?.name === "InvalidPDFException" || error?.message === "invalid PDF"
 		? "This is an invalid PDF." : "This file could not be displayed.";
 	showPreviewError(known ? error.message : fallback);
@@ -1439,18 +1440,60 @@ async function changePDFPage(delta, factor) {
 function goToPDFPage(delta) { return changePDFPage(delta, 1); }
 function changePDFZoom(factor) { return changePDFPage(0, factor); }
 
+// A narrow layout or a coarse primary pointer is a conservative policy
+// signal, not a memory estimate. Never raise the cap in this document,
+// including a reopen after rotation or a BFCache restoration.
+const constrainedLayout = typeof PreviewImage !== "undefined" ?
+	window.matchMedia?.("(max-width: 760px), (pointer: coarse)") : null;
+let constrainedImages = !!constrainedLayout?.matches;
+
+function imageBudgetConstrained() {
+	constrainedImages ||= !!constrainedLayout?.matches;
+	return constrainedImages;
+}
+
+constrainedLayout?.addEventListener("change", event => {
+	if (!event.matches || constrainedImages) { return; }
+	constrainedImages = true;
+	const view = preview.active;
+	if (view?.adapter?.kind !== "image" || !view.adapter.info || !canUsePreview(view)) { return; }
+	const { info } = view.adapter;
+	try {
+		PreviewImage.dimensions(info.width, info.height, true);
+	} catch (error) {
+		failPreview(view, error);
+	}
+});
+
 async function loadPreviewImage(view, mime, transport) {
-	const { file } = view;
 	const img = document.getElementById("preview-image");
 	const image = view.adapter = { kind: "image", img, url: null };
 	const bytes = await transport.full();
 	if (!canUsePreview(view)) { return; }
-	image.url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-	img.onerror = () => failPreview(view, new PreviewDisplayError("This image could not be displayed."));
+	const info = PreviewImage.inspect(bytes, mime, imageBudgetConstrained());
+	// Layout may already match a lower cap before its change event arrives.
+	if (!canUsePreview(view)) { return; }
+	PreviewImage.dimensions(info.width, info.height, imageBudgetConstrained());
+	image.info = info;
+	const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+	if (!canUsePreview(view)) {
+		URL.revokeObjectURL(url);
+		return;
+	}
+	image.url = url;
+	bindPreviewImage(view);
+}
+
+// Keep the transport buffer out of the image event handlers' scope.
+function bindPreviewImage(view) {
+	const { img, info, url } = view.adapter;
+	img.onerror = () => failPreview(view, new PreviewDisplayError("This image is invalid or incomplete."));
 	img.onload = () => {
 		if (!canUsePreview(view)) { return; }
-		if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
-			failPreview(view, new PreviewDisplayError("Image exceeds the preview pixel limit"));
+		try {
+			PreviewImage.verifyDecoded(info, img.naturalWidth, img.naturalHeight, imageBudgetConstrained());
+		} catch (error) {
+			failPreview(view, error);
 			return;
 		}
 		img.onload = img.onerror = null;
@@ -1459,8 +1502,9 @@ async function loadPreviewImage(view, mime, transport) {
 		view.state = "ready";
 		updatePreviewSummary(view);
 	};
-	img.alt = file.name;
-	img.src = image.url;
+	img.alt = view.file.name;
+	PreviewImage.dimensions(info.width, info.height, imageBudgetConstrained());
+	img.src = url;
 }
 
 // The dialog owns no content resources. Read only the current adapter's
@@ -1533,6 +1577,7 @@ async function openPreview(file, trigger, view = beginPreview(file.id, trigger))
 	}
 	view.state = "loading";
 	try {
+		if (!isPDF && file.size === 0) { throw new PreviewImage.Failure("invalid"); }
 		checkPreviewSize(file, isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES);
 		if (preview.retiring) { await waitForPDFRelease(view.controller.signal); }
 		if (!canUsePreview(view)) { return; }
