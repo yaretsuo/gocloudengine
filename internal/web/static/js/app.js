@@ -1126,11 +1126,12 @@ function canUsePreview(view) {
 function beginPreview(id, trigger) {
 	const switching = !!preview.active;
 	const focus = preview.active?.trigger || trigger || null;
+	const scrollTop = preview.active?.scrollTop ?? document.getElementById("drop-zone")?.scrollTop;
 	if (switching) { closePreview(true); }
 	const view = {
 		generation: ++preview.generation, epoch: session.read()?.epoch, id,
 		file: null, sha256: null, controller: new AbortController(),
-		adapter: null, trigger: focus, state: switching ? "switching" : "opening",
+		adapter: null, gallery: null, trigger: focus, scrollTop, state: switching ? "switching" : "opening",
 	};
 	preview.active = view;
 	const modal = document.getElementById("preview-modal");
@@ -1206,6 +1207,7 @@ function failPreview(view, error) {
 	if (!canUsePreview(view)) { return; }
 	if (error?.status === 401) { closePreview(); return; }
 	view.state = "error";
+	imageControls?.ready(false);
 	if (document.activeElement?.closest("#preview-pdf-wrap")) {
 		document.getElementById("preview-close").focus({ preventScroll: true });
 	}
@@ -1223,6 +1225,8 @@ function closePreview(switching = false) {
 	if (!view) { return; }
 	preview.active = null;
 	view.state = "closing";
+	imageControls?.clear();
+	view.gallery = null;
 	releasePreviewResources(view);
 	const modal = document.getElementById("preview-modal");
 	modal.removeAttribute("data-viewer");
@@ -1241,7 +1245,16 @@ function closePreview(switching = false) {
 	name.textContent = name.title = "";
 	document.getElementById("preview-title").textContent = "Preview";
 	document.getElementById("preview-spinner").hidden = true;
-	if (!switching) { hideDialog(modal, view.trigger); }
+	if (!switching) {
+		// Firefox may complete native focus scrolling after dialog.close().
+		const workspace = document.getElementById("drop-zone");
+		if (workspace && modal.open) {
+			modal.addEventListener("close", () => {
+				if (!preview.active && preview.generation === view.generation) { workspace.scrollTop = view.scrollTop; }
+			}, { once: true });
+		}
+		hideDialog(modal, view.trigger);
+	}
 	view.trigger = view.file = view.sha256 = null;
 	view.state = "closed";
 }
@@ -1499,6 +1512,10 @@ function bindPreviewImage(view) {
 		img.onload = img.onerror = null;
 		document.getElementById("preview-spinner").hidden = true;
 		img.hidden = false;
+		if (imageControls) {
+			view.adapter.viewer = ImageViewer.mount(img, view.controller.signal);
+			imageControls.ready(true);
+		}
 		view.state = "ready";
 		updatePreviewSummary(view);
 	};
@@ -1528,7 +1545,8 @@ function updatePreviewSummary(view) {
 	meta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
 
 	if (!document.getElementById("preview-panel").hidden) {
-		renderFileInformation(document.getElementById("preview-facts"), file, view.trigger?.dataset.fileLocation, extra);
+		const location = view.gallery ? view.gallery.candidates[view.gallery.index].location : view.trigger?.dataset.fileLocation;
+		renderFileInformation(document.getElementById("preview-facts"), file, location, extra);
 	}
 }
 
@@ -1563,9 +1581,15 @@ async function openPreview(file, trigger, view = beginPreview(file.id, trigger))
 	document.getElementById("preview-download").hidden = isPDF;
 	document.getElementById("pdf-download").hidden = !isPDF;
 	const kind = !previewable ? "information" : isPDF ? "pdf" : "image";
+	if (kind !== "image" && view.gallery) {
+		// Metadata may have changed since the catalog snapshot.
+		failPreview(view, new PreviewDisplayError("This image is no longer available for preview."));
+		return;
+	}
 	document.getElementById("preview-modal").setAttribute("data-viewer", kind);
 	document.getElementById("preview-title").textContent = !previewable ? "File information" : isPDF ? "PDF Preview" : "Image Preview";
 	document.getElementById("preview-info").hidden = !previewable;
+	if (kind === "image") { imageControls?.show(); }
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
 	updatePreviewSummary(view);
@@ -1593,6 +1617,14 @@ async function openPreview(file, trigger, view = beginPreview(file.id, trigger))
 	}
 }
 
+let imageControls;
+
+function showGallery(view) {
+	document.getElementById("preview-modal").setAttribute("data-viewer", "image");
+	document.getElementById("preview-title").textContent = "Image Preview";
+	imageControls.gallery(view.gallery);
+}
+
 function bindPreview() {
 	const modal = document.getElementById("preview-modal");
 	if (!modal || preview.bound) { return; }
@@ -1615,7 +1647,14 @@ function bindPreview() {
 	const zoomIn = document.getElementById("pdf-zoom-in");
 	if (zoomIn) { zoomIn.addEventListener("click", () => { void changePDFZoom(1.2); }); }
 
-	bindDialog(modal, dismissPreview);
+	imageControls = ImageViewer.bind(modal, {
+		active: () => currentPreview(preview.active) ? preview.active : null,
+		navigate: changeGalleryImage,
+		info: togglePreviewInfo,
+	});
+	bindDialog(modal, () => {
+		if (!imageControls.exitFullscreen()) { dismissPreview(); }
+	});
 }
 
 let profileRequest = 0;

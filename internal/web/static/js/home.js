@@ -1,6 +1,7 @@
 "use strict";
 
 let homeFilesRead;
+let homeImagesSource = [];
 let homeTransfersState = "loading";
 
 function stopHomeFiles() {
@@ -21,6 +22,7 @@ async function loadHomeFiles() {
 	status.hidden = false;
 	status.classList.remove("error");
 	status.textContent = "Loading files…";
+	homeImagesSource = [];
 	list.replaceChildren();
 	try {
 		const res = await api("/api/v1/files?limit=5", { signal: read.signal });
@@ -44,6 +46,7 @@ async function loadHomeFiles() {
 			date.className = "home-file-date";
 			date.textContent = formatDate(file.created_at);
 			link.append(icon, name, date);
+			homeImagesSource.push({ kind: "file", item: file, control: link });
 			row.append(link);
 			list.append(row);
 		}

@@ -22,7 +22,7 @@ function newRouteEntry(path, from) {
 	return { key, path, from };
 }
 
-function navigateTo(path, { trigger, replace = false } = {}) {
+function navigateTo(path, { trigger, replace = false, gallery } = {}) {
 	const route = parseFileRoute(path);
 	if (!route) { return; }
 	const entry = history.state;
@@ -42,7 +42,7 @@ function navigateTo(path, { trigger, replace = false } = {}) {
 	const next = newRouteEntry(route.path, from);
 	if (replace || switching) { history.replaceState(next, "", route.path); }
 	else { history.pushState(next, "", route.path); }
-	return renderRoute(trigger);
+	return renderRoute(trigger, true, gallery);
 }
 
 function showRouteSearch(term, debounce = false) {
@@ -125,7 +125,20 @@ function routeIsCurrent(read, view) {
 	return view ? canUsePreview(view) : getToken() && session.read()?.epoch === read.epoch;
 }
 
-async function renderRoute(trigger, focus = true) {
+function workspaceGallery(id) {
+	if (explorer.view === "home") { return ImageViewer.snapshot(homeImagesSource, id, true); }
+	const page = explorer.view === "files" ? listings.file : catalog;
+	if (!page || page.epoch !== session.read()?.epoch || page.controller.signal.aborted) { return null; }
+	return ImageViewer.snapshot(explorer.loadedOrder, id, !page.loaded || page.loading || !!page.cursor);
+}
+
+function changeGalleryImage(view, direction) {
+	if (!currentPreview(view) || !view.gallery) { return; }
+	const gallery = ImageViewer.adjacent(view.gallery, direction);
+	if (gallery) { return navigateTo("/files/" + gallery.candidates[gallery.index].id, { gallery }); }
+}
+
+async function renderRoute(trigger, focus = true, gallery) {
 	cancelMarquee();
 	routeRead?.controller.abort();
 	cancelRouteMotion();
@@ -146,7 +159,11 @@ async function renderRoute(trigger, focus = true) {
 	// The catalog under a preview remains current. Back can restore focus and
 	// pagination without fetching the same catalog again.
 	if (entry?.key && entry.key === renderedEntry) { return; }
-	const overlay = route?.view === "file" && entry?.from && entry.from === renderedEntry;
+	const overlay = gallery || (route?.view === "file" && entry?.from && entry.from === renderedEntry);
+	if (view && overlay) {
+		view.gallery = gallery || workspaceGallery(view.id);
+		if (view.gallery) { showGallery(view); }
+	}
 	if (!overlay) {
 		resetRouteView();
 		setRoutePanel("Loading…");
@@ -172,7 +189,14 @@ async function renderRoute(trigger, focus = true) {
 
 			if (baseView === "files") {
 				folderPath = crumbs;
-				void loadFolder(folder);
+				const loading = loadFolder(folder);
+				if (view) {
+					void loading.then(() => {
+						if (!currentPreview(view) || !view.file || !PreviewImage.supports(view.file.mime?.toLowerCase())) { return; }
+						view.gallery = workspaceGallery(view.id);
+						if (view.gallery) { showGallery(view); }
+					});
+				}
 			} else if (baseView === "home") {
 				void loadHomeFiles();
 			}
@@ -191,6 +215,10 @@ async function renderRoute(trigger, focus = true) {
 		}
 	} catch (error) {
 		if (!routeIsCurrent(read, view)) { return; }
+		if (view?.gallery) {
+			failPreview(view, error.status === 404 ? new PreviewDisplayError("This image is unavailable.") : error);
+			return;
+		}
 		if (view) { closePreview(); }
 		resetRouteView();
 		const item = route?.view === "file" ? "file" : "folder";

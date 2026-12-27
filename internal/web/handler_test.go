@@ -72,6 +72,7 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `id="preview-pdf-wrap"`)
 	require.Contains(t, body, `src="/static/js/preview-transport.js"`)
 	require.Contains(t, body, `src="/static/js/preview-image.js"`)
+	require.Contains(t, body, `src="/static/js/image-viewer.js"`)
 	require.Contains(t, body, `id="pdf-canvas"`)
 	require.Contains(t, body, `id="pdf-prev"`)
 	require.Contains(t, body, `id="pdf-next"`)
@@ -146,6 +147,7 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 		"/static/vendor/pdfjs/pdf.worker.min.mjs",
 		"/static/js/preview-pdf-worker.mjs",
 		"/static/js/preview-image.js",
+		"/static/js/image-viewer.js",
 		"/static/vendor/pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap",
 		"/static/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf",
 		"/static/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js",
