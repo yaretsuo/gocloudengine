@@ -475,9 +475,20 @@ class Beta7(BackendFixture):
         self.page.wait_for_function("() => document.querySelector('.file-thumbnail').naturalWidth === 40")
         self.assertEqual(requests, ["bytes=0-65535"])
         url = image.get_attribute("src")
+        # connect-src can reject fetch(blob:) even before revocation.
+        self.page.evaluate("""url => {
+            const revoke = URL.revokeObjectURL;
+            window.previousReleases = 0;
+            URL.revokeObjectURL = value => {
+                if (value === url) { previousReleases++; }
+                revoke(value);
+            };
+        }""", url)
         self.page.get_by_role("button", name="List view").click()
-        expect(image).to_have_count(0)
-        self.assertTrue(self.page.evaluate("url => fetch(url).then(()=>false,()=>true)", url))
+        expect(image).to_be_visible()
+        self.assertLessEqual(image.bounding_box()["height"], 28)
+        self.assertEqual(self.page.evaluate("previousReleases"), 1)
+        self.assertNotEqual(image.get_attribute("src"), url)
         grid = self.page.get_by_role("button", name="Grid view")
         grid.click()
         expect(grid).to_have_attribute("aria-pressed", "true")

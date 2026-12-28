@@ -65,127 +65,271 @@ function readEXIFThumbnail(bytes) {
 	});
 }
 
+const thumbnailSourceLimit = 1024 * 1024;
+
+function thumbnailKey(file, epoch) {
+	return JSON.stringify([epoch, file.id, file.sha256, file.mime, file.size, "contain-256", 1]);
+}
+
+function thumbnailCache() {
+	const entries = new Map();
+	let bytes = 0;
+	function remove(key) {
+		const value = entries.get(key);
+		if (value) { entries.delete(key); bytes -= value.size; }
+	}
+	return {
+		get(key) {
+			const value = entries.get(key);
+			if (value) { entries.delete(key); entries.set(key, value); }
+			return value;
+		},
+		put(key, blob) {
+			if (!blob?.size || blob.size > 256 * 1024) { return; }
+			remove(key);
+			entries.set(key, blob);
+			bytes += blob.size;
+			while (entries.size > 48 || bytes > 3 * thumbnailSourceLimit) { remove(entries.keys().next().value); }
+		},
+		remove,
+		hasPDF(epoch, id) {
+			return [...entries.keys()].some(key => {
+				const [owner, file, , mime] = JSON.parse(key);
+				return epoch === owner && file === id && mime === "application/pdf";
+			});
+		},
+		clear() { entries.clear(); bytes = 0; },
+		stats: () => ({ entries: entries.size, bytes }),
+	};
+}
+
+async function generateThumbnail(file, epoch, signal, reserve) {
+	const { size, mime } = file;
+	const jpeg = mime === "image/jpeg";
+	if (!PreviewImage.supports(mime) || (!jpeg && size > thumbnailSourceLimit)) { return; }
+	const transport = createPreviewTransport({
+		file, epoch, signal, current: () => !signal.aborted, limit: Number.MAX_SAFE_INTEGER,
+	});
+	let bytes;
+	if (jpeg && size > thumbnailPrefix) {
+		if (!reserve(thumbnailPrefix)) { return; }
+		const prefix = await transport.range(0, thumbnailPrefix);
+		const embedded = readEXIFThumbnail(prefix);
+		if (embedded) {
+			PreviewImage.inspect(embedded, mime, true);
+			return new Blob([embedded], { type: mime });
+		}
+		if (size > thumbnailSourceLimit || !reserve(size - thumbnailPrefix)) { return; }
+		bytes = new Uint8Array(size);
+		bytes.set(prefix);
+		for (let i = thumbnailPrefix; i < size; i += thumbnailPrefix) {
+			const end = Math.min(size, i + thumbnailPrefix);
+			await transport.range(i, end, bytes.subarray(i, end));
+		}
+	} else {
+		if (!reserve(size)) { return; }
+		bytes = await transport.full();
+	}
+	const info = PreviewImage.inspect(bytes, mime, true);
+	if (info.width * info.height * info.frames > 4 * thumbnailSourceLimit || signal.aborted) { return; }
+	// ImageBitmap snapshots the default frame without starting an animation.
+	const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }));
+	try {
+		if (signal.aborted) { return; }
+		const { width, height } = bitmap;
+		PreviewImage.verifyDecoded(info, width, height, true);
+		const scale = Math.min(1, 256 / Math.max(width, height));
+		const canvas = document.createElement("canvas");
+		try {
+			canvas.width = Math.max(1, Math.round(width * scale));
+			canvas.height = Math.max(1, Math.round(height * scale));
+			canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+			return await new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.8));
+		} finally { canvas.width = canvas.height = 0; }
+	} finally { bitmap.close(); }
+}
+
 function makeThumbnailObserver() {
 	if (typeof IntersectionObserver !== "function") { return null; }
-	const records = new Map(), waiting = new Set(), cache = new Map();
-	let shown = 0, running = 0, visible = true, grid = true;
+	const records = new Map(), visible = new Set(), jobs = new Map(), cache = thumbnailCache();
+	let revision = 0, scope, observer, shown = 0, traffic = 0, encoding = false;
+	// Session epochs are unique per sign-in and survive only same-session refresh.
+	const owner = epoch => {
+		const credentials = session.read();
+		return credentials?.access && credentials.epoch === epoch;
+	};
+	const current = r => visible.has(r) && r.card.isConnected && owner(r.epoch) &&
+		thumbnailKey(r.file, r.epoch) === r.original;
 
-	function clearImage(record) {
-		if (!record.url) { return; }
-		URL.revokeObjectURL(record.url);
-		record.url = null;
-		record.image.remove();
-		record.icon.hidden = false;
+	function release(r) {
+		visible.delete(r);
+		r.controller?.abort();
+		if (!r.url) { return; }
+		r.image.onerror = null;
+		r.image.removeAttribute("src");
+		r.image.remove();
+		r.icon.removeAttribute("hidden");
+		URL.revokeObjectURL(r.url);
+		r.image = r.url = null;
 		shown--;
 	}
 
-	function showImage(record, blob) {
+	function bind(r, blob, key) {
+		if (!current(r) || shown >= thumbnailLimit || r.url) { return; }
 		const image = new Image();
 		image.alt = "";
+		image.draggable = false;
 		image.decoding = "async";
 		image.className = "file-thumbnail";
-		record.url = URL.createObjectURL(blob);
-		record.image = image;
-		record.icon.hidden = true;
-		record.icon.after(image);
-		image.src = record.url;
+		r.url = URL.createObjectURL(blob);
+		r.image = image;
 		shown++;
 		image.onerror = () => {
-			if (record.image !== image || !record.url) { return; }
-			record.unavailable = true;
-			cache.delete(record.card);
-			clearImage(record);
+			if (r.image !== image) { return; }
+			cache.remove(key);
+			release(r);
 			pump();
 		};
+		r.icon.setAttribute("hidden", "");
+		r.icon.after(image);
+		image.src = r.url;
 	}
 
-	async function readThumbnail(record) {
-		const controller = new AbortController();
-		record.controller = controller;
-		activeTransfers.add(controller);
-		running++;
+	async function run(r, controller) {
+		const { signal } = controller;
+		const id = r.file.id;
 		try {
-			const bytes = await readFileRange(record.file, 0, thumbnailPrefix, controller.signal, session.read()?.epoch);
-			const jpeg = readEXIFThumbnail(bytes);
-			if (!jpeg) { record.unavailable = true; return; }
-			const blob = new Blob([jpeg], { type: "image/jpeg" });
-			if (!controller.signal.aborted && record.intersecting && record.card.isConnected) {
-				cache.set(record.card, blob);
-				if (cache.size > thumbnailLimit) { cache.delete(cache.keys().next().value); }
-				showImage(record, blob);
+			let file = r.file;
+			// A cached raster cannot authorize a new binding. Search and
+			// starred responses also omit the digest needed for the key.
+			if (!file.sha256 || cache.get(r.original)) {
+				const result = await api("/api/v1/files/" + encodeURIComponent(file.id), { signal, cache: "no-store" });
+				const fresh = result.data;
+				if (!result.ok || fresh?.id !== file.id || fresh.mime !== file.mime || fresh.size !== file.size ||
+					(file.sha256 && file.sha256 !== fresh.sha256)) { cache.remove(r.original); return; }
+				file = fresh;
 			}
-		} catch {
-			if (!controller.signal.aborted) { record.unavailable = true; }
-		} finally {
-			running--;
-			activeTransfers.delete(controller);
-			record.controller = null;
-			if (controller.signal.aborted && record.intersecting && records.has(record.card)) { waiting.add(record); }
+			if (signal.aborted || !current(r) || !/^[a-f0-9]{64}$/.test(file.sha256)) { return; }
+			const key = thumbnailKey(file, r.epoch);
+			let blob = cache.get(key);
+			if (!blob && file.mime !== "application/pdf") {
+				blob = await generateThumbnail(file, r.epoch, signal, bytes => {
+					if (signal.aborted || traffic + bytes > 2 * thumbnailSourceLimit) { return false; }
+					traffic += bytes;
+					return true;
+				});
+				if (!blob || signal.aborted || !current(r)) { return; }
+				cache.put(key, blob);
+			}
+			if (blob && blob.size <= 256 * 1024 && !signal.aborted) { bind(r, blob, key); }
+		} catch { /* The original icon is the fallback. */ }
+		finally {
+			jobs.delete(id);
+			r.controller = null;
+			if (!signal.aborted) { r.tried = true; }
 			pump();
 		}
 	}
 
 	function pump() {
-		while (visible && grid && running < thumbnailRequests && shown + running < thumbnailLimit && waiting.size) {
-			const record = waiting.values().next().value;
-			waiting.delete(record);
-			if (record.unavailable || !record.intersecting || record.url || record.controller || !record.card.isConnected) { continue; }
-			const cached = cache.get(record.card);
-			if (cached) { showImage(record, cached); }
-			else { void readThumbnail(record); }
+		for (const r of visible) {
+			if (jobs.size + Number(encoding) >= thumbnailRequests || shown + jobs.size >= thumbnailLimit) { break; }
+			if (r.tried || r.url || jobs.has(r.file.id) || !current(r)) { continue; }
+			if (r.file.mime === "application/pdf" && !cache.hasPDF(r.epoch, r.file.id)) { continue; }
+			const controller = new AbortController();
+			jobs.set(r.file.id, controller);
+			r.controller = controller;
+			void run(r, controller);
 		}
 	}
-
-	const observer = new IntersectionObserver(entries => {
-		for (const { target, isIntersecting } of entries) {
-			const record = records.get(target);
-			if (!record || !visible || !grid) { continue; }
-			record.intersecting = isIntersecting;
-			if (isIntersecting) { waiting.add(record); }
-			else {
-				waiting.delete(record);
-				record.controller?.abort();
-				clearImage(record);
-			}
-		}
-		pump();
-	});
 
 	function stop() {
-		observer.disconnect();
-		waiting.clear();
-		for (const record of records.values()) {
-			record.intersecting = false;
-			record.controller?.abort();
-			clearImage(record);
+		observer?.disconnect();
+		observer = null;
+		for (const r of visible) { release(r); }
+	}
+
+	function observe() {
+		stop();
+		traffic = 0;
+		const next = new IntersectionObserver(entries => {
+			if (observer !== next) { return; }
+			// A fast scroll may cross both edges before the callback runs.
+			// Release exits first and admit only the final state of each card.
+			for (const { target, isIntersecting } of entries) {
+				const r = records.get(target);
+				if (!r || r.scope !== scope) { continue; }
+				r.intersecting = isIntersecting;
+				if (!isIntersecting) { release(r); }
+			}
+			for (const { target } of entries) {
+				const r = records.get(target);
+				if (visible.size === thumbnailLimit) { break; }
+				if (r && r.scope === scope && r.intersecting && !visible.has(r)) {
+					r.tried = false;
+					visible.add(r);
+				}
+			}
+			pump();
+		});
+		observer = next;
+		for (const r of records.values()) {
+			if (r.scope === scope) { observer.observe(r.card); }
 		}
 	}
 
-	function update() {
-		if (visible && grid) {
-			for (const card of records.keys()) { observer.observe(card); }
-		} else { stop(); }
+	function clear(group) {
+		for (const [card, r] of records) {
+			if (group && r.scope !== group) { continue; }
+			observer?.unobserve(card);
+			release(r);
+			records.delete(card);
+		}
+		if (!group || scope === group) { traffic = 0; }
 	}
-
-	function clear() {
-		stop();
-		records.clear();
+	function invalidate() {
+		revision++;
+		clear();
 		cache.clear();
 	}
+	function reset() { stop(); invalidate(); }
+	document.getElementById("drop-zone").addEventListener("scroll", () => { traffic = 0; }, { passive: true });
 
-	window.addEventListener("pagehide", clear);
 	return {
-		clear,
-		watch(card, file) {
-			if (file.mime?.toLowerCase() !== "image/jpeg" || !Number.isSafeInteger(file.size) || file.size <= thumbnailPrefix) { return; }
-			records.set(card, { card, file, icon: card.querySelector(".file-icon svg") });
-			if (visible && grid) { observer.observe(card); }
+		clear, reset, invalidate,
+		watch(card, file, group = "files") {
+			if (!Number.isSafeInteger(file.size) || file.size <= 0 ||
+				!(PreviewImage.supports(file.mime) || file.mime === "application/pdf") ||
+				(file.mime !== "image/jpeg" && file.mime !== "application/pdf" && file.size > thumbnailSourceLimit)) { return; }
+			const epoch = session.read()?.epoch;
+			const original = thumbnailKey(file, epoch);
+			const icon = card.querySelector(".file-icon svg, .catalog-icon svg");
+			if (!icon || !owner(epoch)) { return; }
+			records.set(card, { card, file, scope: group, icon, epoch, original });
+			if (scope === group) { observer?.observe(card); }
 		},
-		setLayout(value) {
-			if (grid !== value) { grid = value; update(); }
+		setLayout() { observe(); },
+		setVisible(value) { scope = value; observe(); },
+		rememberPDF(file, epoch, signal, canvas) {
+			if (!file || signal.aborted || encoding || jobs.size >= thumbnailRequests || !owner(epoch) || !file.sha256 ||
+				!canvas.width || !canvas.height || Math.max(canvas.width, canvas.height) > 256) { return; }
+			const key = thumbnailKey(file, epoch);
+			if (cache.get(key)) { return; }
+			const generation = revision;
+			encoding = true;
+			try {
+				canvas.toBlob(blob => {
+					encoding = false;
+					if (blob && generation === revision && !signal.aborted && owner(epoch)) {
+						cache.put(key, blob);
+						for (const r of records.values()) {
+							if (r.file.id === file.id && r.epoch === epoch) { r.tried = false; }
+						}
+					}
+					pump();
+				}, "image/png");
+			} catch { encoding = false; }
 		},
-		setVisible(value) {
-			if (visible !== value) { visible = value; update(); }
-		},
+		stats: () => ({ ...cache.stats(), shown, jobs: jobs.size + Number(encoding), queued: visible.size, traffic }),
 	};
 }

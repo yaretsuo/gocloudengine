@@ -7,7 +7,7 @@
       "source": "https://github.com/tailwindlabs/tailwindcss/releases/tag/v3.4.17",
       "purl": "pkg:npm/tailwindcss@3.4.17",
       "files": {
-        "tailwind.min.css": "609ede691e8baa855ec8f0b6a9f5e4cff4861015bc0e5b0c375a99d3f8f80c95",
+        "tailwind.min.css": "ef6c70606d0cd7c04a9c0bfb2ea9dcf47285330cf1d555c3b3ea71533d306fbd",
         "TAILWIND-LICENSE.txt": "60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985"
       },
       "transform": "make assets; standalone CLI is checksum-pinned in scripts/ci/tools.lock.json."

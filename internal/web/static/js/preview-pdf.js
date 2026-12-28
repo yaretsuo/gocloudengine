@@ -183,6 +183,9 @@ const PDFViewer = (() => {
 						await pdf.paint(page, row.canvas, viewport, signal, true);
 						if (signal.aborted || !pdf.current() || this.rows.get(n) !== row) { return; }
 						row.ready = true;
+						if (n === 1 && !pdf.protectedDocument && typeof thumbnailObserver !== "undefined") {
+							thumbnailObserver?.rememberPDF(pdf.view.file, pdf.view.epoch, pdf.signal, row.canvas);
+						}
 						if (n !== pdf.pageNumber) { page.cleanup?.(); }
 					} catch {
 						clearCanvas(row.canvas);
@@ -285,6 +288,7 @@ const PDFViewer = (() => {
 
 		challenge(callback, incorrect) {
 			if (!this.current()) { return; }
+			this.protectedDocument = true;
 			this.unlock = callback;
 			const form = element("challenge");
 			const input = element("password");

@@ -140,6 +140,7 @@ function reloadSessionPage() {
 	if (pageParked || reloadingSessionPage) { return; }
 	if (document.getElementById("file-browser")) { resetSelectionWorkspace(null); }
 	closePreview();
+	thumbnailObserver?.reset();
 	reloadingSessionPage = true;
 	document.body.hidden = true;
 	location.reload();
@@ -154,7 +155,7 @@ function reloadIfSessionChanged() {
 window.addEventListener("storage", event => {
 	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
 });
-window.addEventListener("pagehide", () => { pageParked = true; closePreview(); cancelRouteMotion(); });
+window.addEventListener("pagehide", () => { pageParked = true; thumbnailObserver?.reset(); closePreview(); cancelRouteMotion(); });
 window.addEventListener("pageshow", event => {
 	if (!event.persisted) { return; }
 	pageParked = reloadingSessionPage = false;
@@ -208,7 +209,7 @@ function redirectToLogin(preserve = true) {
 
 function abortError() { return new DOMException("Operation cancelled", "AbortError"); }
 function checkAbort(signal) { if (signal?.aborted) { throw abortError(); } }
-function cancelTransfers() { for (const controller of activeTransfers) { controller.abort(); } }
+function cancelTransfers() { thumbnailObserver?.reset(); for (const controller of activeTransfers) { controller.abort(); } }
 function awaitAbortable(work, signal) {
     if (!signal) { return work; }
     return new Promise((resolve, reject) => {
@@ -908,7 +909,7 @@ function reloadListing(kind, folderId, preserveFocus = false) {
 		document.getElementById(`${kind}s-heading`)?.focus({ preventScroll: true });
 	}
 	listings[kind]?.controller.abort();
-	if (kind === "file") { thumbnailObserver?.clear(); }
+	if (kind === "file") { thumbnailObserver?.clear("files"); }
 	list?.classList.remove("dense-grid");
 	const page = { folderId, epoch: session.read()?.epoch, controller: new AbortController(), ids: new Set(),
 		entries: [], cursor: null, loaded: false, loading: false, error: "" };
@@ -2246,6 +2247,7 @@ async function submitItemAction(event) {
 		return;
 	}
 	if (session.read()?.epoch !== epoch) { return; }
+	if (mode === "delete" || mode === "restore") { thumbnailObserver?.invalidate(); }
 	const dialogStillOpen = itemAction === action;
 	if (dialogStillOpen) { closeItemDialog(); }
 	if (mode === "share") {

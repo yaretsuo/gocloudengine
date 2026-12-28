@@ -394,6 +394,7 @@ async function submitDirectoryBatch(action) {
 		if (itemAction === action) { closeItemDialog(); }
 		showStatus(summary, Boolean(rejected || unknown || skipped));
 	}
+	if (mode === "delete" || mode === "restore") { thumbnailObserver?.invalidate(); }
 	if (mode === "restore" && catalog?.view === "trash") { showCatalog("trash"); }
 	if (mode === "copy" || mode === "delete") { void loadProfile(); }
 	if (mode === "copy" && catalog?.view === "search") { showCatalog("search", catalog.query); }

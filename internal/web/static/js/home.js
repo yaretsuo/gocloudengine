@@ -23,6 +23,7 @@ async function loadHomeFiles() {
 	status.classList.remove("error");
 	status.textContent = "Loading files…";
 	homeImagesSource = [];
+	thumbnailObserver?.clear("home");
 	list.replaceChildren();
 	try {
 		const res = await api("/api/v1/files?limit=5", { signal: read.signal });
@@ -49,6 +50,7 @@ async function loadHomeFiles() {
 			homeImagesSource.push({ kind: "file", item: file, control: link });
 			row.append(link);
 			list.append(row);
+			thumbnailObserver?.watch(link, file, "home");
 		}
 		status.hidden = list.childElementCount > 0;
 		if (!status.hidden) { status.textContent = "No files in My Drive root yet."; }

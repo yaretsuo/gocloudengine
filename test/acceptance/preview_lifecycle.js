@@ -33,6 +33,22 @@
 	localStorage.setItem("gce.session.epoch", "fixture");
 	localStorage.setItem("gce.session.v2", JSON.stringify({ epoch: "fixture", access: "synthetic", refresh: "fixture", status: "ready" }));
 	let hold, ranges = 0, content = 0, stale = 0;
+	// Mark only the catalog's own signals in this synthetic network. The
+	// foreground preview must still satisfy the strict active-file checks.
+	const thumbnailSignals = new WeakSet();
+	const generate = generateThumbnail, send = fetchWithAuth;
+	generateThumbnail = (file, epoch, signal, reserve) => {
+		thumbnailSignals.add(signal);
+		return generate(file, epoch, signal, reserve);
+	};
+	fetchWithAuth = (input, options, check) => {
+		if (thumbnailSignals.has(options.signal) || (options.cache === "no-store" && !check && /^\/api\/v1\/files\/[^/]+$/.test(input))) {
+			const headers = new Headers(options.headers);
+			headers.set("X-Fixture-Thumbnail", "1");
+			return send(input, { ...options, headers }, check);
+		}
+		return send(input, options, check);
+	};
 	window.fetch = async request => {
 		const url = new URL(request.url || request, location.origin);
 		if (!url.pathname.startsWith("/api/v1/")) { return nativeFetch(request); }
@@ -43,6 +59,13 @@
 		if (endpoint === "/files") { return Response.json({ items }); }
 		const file = items.find(item => path(item) === endpoint || path(item) + "/content" === endpoint);
 		assert(file, "unexpected API request");
+		if (request.headers.has("X-Fixture-Thumbnail")) {
+			if (!session.read()?.access || request.signal.aborted || !document.querySelector('[data-id="' + file.id + '"]')) { stale++; }
+			if (endpoint === path(file)) { return Response.json(file); }
+			assert(file === a || file === c, "unexpected thumbnail content");
+			content++;
+			return new Response(png, { headers: { "Content-Type": file.mime, "X-Content-SHA256": file.sha256 } });
+		}
 		if (!preview.active || preview.active.id !== file.id || request.signal.aborted) { stale++; }
 		if (file === b) { b.size = (await pdfBytes).byteLength; }
 		if (endpoint === path(file)) {
@@ -62,12 +85,13 @@
 		return new Response(await pdfBytes, { status: 206, headers: { ...headers, "Content-Range": "bytes 0-" + (b.size - 1) + "/" + b.size } });
 	};
 
-	const urls = new Set();
+	const urls = new Set(), thumbnails = new Set();
 	let issued = 0, revoked = 0, documents = 0, peak = 0, created = 0, destroyed = 0;
 	const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
 	URL.createObjectURL = blob => {
 		const url = create(blob);
-		if (blob.type === "image/png") {
+		if (blob.type === "image/webp" || (blob.type === "image/png" && blob.size !== png.length)) { thumbnails.add(url); }
+		else if (blob.type === "image/png") {
 			assert(!urls.size, "overlapping image URLs");
 			issued++;
 			urls.add(url);
@@ -75,6 +99,7 @@
 		return url;
 	};
 	URL.revokeObjectURL = url => {
+		thumbnails.delete(url);
 		if (urls.delete(url)) { revoked++; }
 		revoke(url);
 	};
@@ -196,6 +221,7 @@
 		const count = content;
 		await delay(100);
 		assert(!session.read() && !preview.active && last.controller.signal.aborted, "logout cleanup");
+		assert(!thumbnails.size && !thumbnailObserver.stats().entries && !thumbnailObserver.stats().jobs, "thumbnail leak");
 		assert(content === count && !stale && !urls.size && issued === revoked, "stale request or URL leak");
 		assert(peak === 1 && created === destroyed && !documents && ranges >= iterations, "document overlap");
 		assert(!errors.length, errors.join(", "));

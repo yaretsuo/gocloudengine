@@ -26,7 +26,8 @@ function showCatalog(view, query = "", debounce = false) {
 		cancelDirectoryDrag();
 	}
 	const starred = view === "starred";
-	thumbnailObserver?.setVisible(view === "files" || starred);
+	thumbnailObserver?.clear("search");
+	thumbnailObserver?.setVisible(starred ? "files" : view);
 	catalog?.controller.abort();
 	catalog = Object.hasOwn(catalogTitles, view) ? {
 		view, query, controller: new AbortController(), epoch: session.read()?.epoch,
@@ -181,6 +182,7 @@ function catalogRow(request, item) {
 	detail.append(name, meta);
 
 	if (view === "search") {
+		if (item.kind === "file") { thumbnailObserver?.watch(row, item, "search"); }
 		const path = `/${item.kind}s/${item.id}`;
 		const open = document.createElement("button");
 		open.type = "button";
