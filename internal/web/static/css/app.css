@@ -1439,7 +1439,7 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 	align-self: flex-end;
 	display: flex;
 	flex-direction: column;
-	width: min(384px, calc(100vw - 32px));
+	width: min(440px, calc(100vw - 32px));
 	max-height: var(--transfer-height);
 	margin: var(--space-2) var(--page-gutter) var(--transfer-inset);
 	padding: var(--space-2) var(--space-3);
@@ -1451,6 +1451,30 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 }
 .upload-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .upload-panel-title { flex: 1; min-width: 0; }
+.transfer-icon {
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	color: var(--accent-text);
+	background: var(--accent-soft);
+	border-radius: var(--radius-control);
+}
+.transfer-icon svg { width: 18px; height: 18px; }
+.upload-panel-head .icon-btn { width: 44px; height: 44px; }
+#upload-heading { display: inline; }
+#upload-count { margin-inline-start: 6px; color: var(--accent-text); font-size: var(--type-xs); }
+#upload-overall { flex: none; margin-block: 6px 2px; border-radius: 4px; background: var(--line); overflow: hidden; }
+#upload-overall span { display: block; height: 4px; background: var(--accent); }
+.transfer-row[data-phase="verifying"] .upload-result,
+.transfer-row[data-phase="uploading"] .upload-result { color: var(--accent-text); }
+.transfer-row[data-phase="closed"] .transfer-bar span { background: var(--muted); }
+.transfer-row .btn { min-height: 44px; min-width: 44px; }
+.transfer-row [data-action="cancel"] { color: var(--danger); }
+@media (max-width: 480px) {
+	.transfer-icon { display: none; }
+	#upload-count { display: block; margin-inline-start: 0; }
+}
 .upload-panel .modal-title { font-size: var(--type-label); }
 .upload-panel .list-feedback {
 	margin: 0;
@@ -1495,7 +1519,7 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 .transfer-actions:has(.btn:not([hidden])) { margin-block-start: var(--space-1); }
 @media (max-width: 767px) {
 	.upload-panel {
-		--transfer-height: min(42dvh, 22rem);
+		--transfer-height: min(54dvh, 24rem);
 		--transfer-inset: max(var(--space-2), env(safe-area-inset-bottom));
 		align-self: stretch;
 		width: auto;

@@ -141,6 +141,7 @@ function reloadSessionPage() {
 	if (document.getElementById("file-browser")) { resetSelectionWorkspace(null); }
 	closePreview();
 	thumbnailObserver?.reset();
+	if (typeof discardTransfers === "function") { discardTransfers(); }
 	reloadingSessionPage = true;
 	document.body.hidden = true;
 	location.reload();
@@ -155,7 +156,13 @@ function reloadIfSessionChanged() {
 window.addEventListener("storage", event => {
 	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
 });
-window.addEventListener("pagehide", () => { pageParked = true; thumbnailObserver?.reset(); closePreview(); cancelRouteMotion(); });
+window.addEventListener("pagehide", () => {
+	pageParked = true;
+	if (typeof discardTransfers === "function") { discardTransfers(); }
+	thumbnailObserver?.reset();
+	closePreview();
+	cancelRouteMotion();
+});
 window.addEventListener("pageshow", event => {
 	if (!event.persisted) { return; }
 	pageParked = reloadingSessionPage = false;
@@ -209,7 +216,11 @@ function redirectToLogin(preserve = true) {
 
 function abortError() { return new DOMException("Operation cancelled", "AbortError"); }
 function checkAbort(signal) { if (signal?.aborted) { throw abortError(); } }
-function cancelTransfers() { thumbnailObserver?.reset(); for (const controller of activeTransfers) { controller.abort(); } }
+function cancelTransfers() {
+	thumbnailObserver?.reset();
+	if (typeof discardTransfers === "function") { discardTransfers(); }
+	for (const controller of activeTransfers) { controller.abort(); }
+}
 function awaitAbortable(work, signal) {
     if (!signal) { return work; }
     return new Promise((resolve, reject) => {
@@ -2350,6 +2361,7 @@ async function downloadEntries(entries) {
 		document.body.appendChild(link);
 		link.click();
 		link.remove();
+		showStatus("Archive download requested in your browser.");
 	} catch (error) {
 		if (error?.name !== "AbortError" && session.read()?.epoch === epoch) { showStatus(errorMessage(error), true); }
 	} finally { activeTransfers.delete(controller); }
@@ -2373,6 +2385,7 @@ async function downloadFile(f) {
         }
         const a=document.createElement("a");a.href=url.href;a.download=f.name;a.rel="noreferrer";
         document.body.appendChild(a);a.click();a.remove();
+        showStatus("Download requested in your browser.");
     } catch(error) {
         if(error?.name!=='AbortError'){showStatus(errorMessage(error)||"Download failed",true);}
     } finally {activeTransfers.delete(controller);}

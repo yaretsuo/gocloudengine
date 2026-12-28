@@ -308,15 +308,18 @@
 
 				<section id="upload-panel" class="upload-panel" aria-labelledby="upload-heading" hidden>
 					<header class="upload-panel-head">
+						<span class="transfer-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#upload"></use></svg></span>
 						<div class="upload-panel-title">
 							<h2 id="upload-heading" class="modal-title">Transfers</h2>
+							<span id="upload-count"></span>
 							<p id="upload-summary" class="list-feedback" role="status" aria-live="polite"></p>
 						</div>
 						<button id="upload-toggle" class="icon-btn" type="button" aria-controls="upload-details" aria-expanded="true" aria-label="Collapse transfers">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-down"></use></svg>
 						</button>
-						<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
+						<button id="upload-dismiss" class="icon-btn" type="button" title="Clear finished transfers" aria-label="Clear finished transfers" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
 					</header>
+					<div id="upload-overall" role="progressbar" aria-label="Overall confirmed bytes" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
 					<div id="upload-details" class="upload-details">
 						<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
 					</div>

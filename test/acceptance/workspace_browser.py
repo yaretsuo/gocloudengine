@@ -898,9 +898,9 @@ class WorkspaceBrowser(ControlledBrowser):
             if mode in ("failed", "unknown"):
                 expected = "unconfirmed" if mode == "unknown" else "could not verify"
                 expect(page.locator(".upload-result").last).to_contain_text(expected)
-                expect(self.item(name)).to_have_count(0)
+                expect(self.actions(name)).to_have_count(0)
             else:
-                expect(self.item(name)).to_be_visible()
+                expect(self.item("Preview " + name)).to_be_visible()
             self.assertEqual([(m, p) for m, p, _ in self.writes],
                              [("POST", "upload-sessions"), ("POST", f"upload-sessions/{UUID(int=501)}/finalize")])
             self.assertEqual(self.writes[0][2]["size"], 0)
@@ -1711,7 +1711,7 @@ class WorkspaceBrowser(ControlledBrowser):
         expect(page.locator("#upload-details")).to_be_visible()
         page.locator("#selection-toggle").click()
         self.item("Design notes").press("Space")
-        name = self.item(long_name)
+        name = self.item("Preview " + long_name)
         expect(name).to_have_attribute("title", long_name)
         expect(name.locator(".file-extension")).to_have_text(".txt")
         card = name.locator("xpath=ancestor::div[contains(@class,'file-row')]")
@@ -1754,7 +1754,7 @@ class WorkspaceBrowser(ControlledBrowser):
         page.set_viewport_size({"width": 390, "height": 844})
         page.locator("#clear-selection").click()
         page.get_by_role("button", name="Show more files").click()
-        last = self.item("Inventory.txt")
+        last = self.item("Preview Inventory.txt")
         last.scroll_into_view_if_needed()
         panel = page.locator("#upload-panel")
         workspace = page.locator("#drop-zone")
