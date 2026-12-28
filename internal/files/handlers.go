@@ -28,6 +28,9 @@ func NewHandler(svc *Service, maxUpload int64) *Handler {
 	return &Handler{svc: svc, maxUpload: maxUpload}
 }
 
+// MediaSource shares the owner-scoped metadata and storage checks with downloads.
+func (h *Handler) MediaSource() *Service { return h.svc }
+
 // CheckDownload performs owner/active-file admission without opening a reader.
 func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) error {
 	_, err := h.svc.Get(ctx, owner, file)

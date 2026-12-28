@@ -555,6 +555,17 @@
 									<img id="preview-image" class="preview-image" alt="" draggable="false" aria-describedby="image-rotation" hidden>
 									<span id="image-rotation"></span>
 								</div>
+								<section id="text-preview" aria-label="Text preview" hidden>
+									<pre id="text-content" tabindex="0" aria-label="File contents"></pre>
+									<div>
+										<span id="text-progress" role="status"></span>
+										<button id="text-more" type="button" class="btn btn-ghost" hidden>Load more</button>
+									</div>
+								</section>
+								<section id="media-preview" aria-label="Media player" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#music"></use></svg>
+									<span id="media-status" role="status"></span>
+								</section>
 								<form id="pdf-challenge" autocomplete="off" hidden>
 									<h3>Protected PDF</h3>
 									<label for="pdf-password" id="pdf-password-message" role="status"></label>
@@ -628,6 +639,7 @@
 	<script src="/static/js/image-viewer.js"></script>
 	<script src="/static/js/pdf-search.js"></script>
 	<script src="/static/js/preview-pdf.js"></script>
+	<script src="/static/js/preview-media.js"></script>
 	<script src="/static/js/app.js"></script>
 	<script src="/static/js/preview-transport.js"></script>
 	<script src="/static/js/transfers.js"></script>

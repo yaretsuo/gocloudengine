@@ -54,6 +54,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	httpx.SetMediaBinding(w, r, "", -1, false)
 	httpx.JSON(w, http.StatusOK, pair)
 }
 
@@ -78,6 +79,7 @@ func (h *Handler) CompletePasswordChange(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, r, err)
 		return
 	}
+	httpx.SetMediaBinding(w, r, "", -1, false)
 	httpx.JSON(w, http.StatusOK, pair)
 }
 

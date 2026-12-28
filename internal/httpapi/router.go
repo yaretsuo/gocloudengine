@@ -19,6 +19,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/downloads"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/media"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
@@ -156,8 +157,19 @@ func NewRouter(d Deps) http.Handler {
 		r.Post("/auth/refresh", d.AuthHandler.Refresh)
 		r.Post("/auth/logout", d.AuthHandler.Logout)
 
+		var player *media.Handler
+		if d.FilesHandler != nil && d.DB != nil {
+			player = media.New(d.DB, d.FilesHandler.MediaSource(), d.RequireTLSIngress)
+			r.Get("/media/{grant}", player.Serve)
+			r.Head("/media/{grant}", player.Serve)
+			r.Delete("/media/{grant}", player.Revoke)
+		}
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
+			if player != nil {
+				r.Post("/files/{id}/media", player.Issue)
+				r.Put("/media/{grant}", player.Renew)
+			}
 			r.Get("/me", d.UserHandler.Me)
 			r.With(passwordIPLimit, passwordAccountLimit.AccountMiddleware).
 				Post("/auth/password/change", d.AuthHandler.ChangePassword)

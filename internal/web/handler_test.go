@@ -70,6 +70,9 @@ func TestIndexRendersWithoutAuth(t *testing.T) {
 	require.Contains(t, body, `id="preview-modal"`)
 	require.Contains(t, body, `id="preview-image"`)
 	require.Contains(t, body, `id="preview-pdf-wrap"`)
+	require.Contains(t, body, `id="media-preview"`)
+	require.Contains(t, body, `id="text-preview"`)
+	require.Contains(t, body, `src="/static/js/preview-media.js"`)
 	require.Contains(t, body, `src="/static/js/preview-transport.js"`)
 	require.Contains(t, body, `src="/static/js/preview-image.js"`)
 	require.Contains(t, body, `src="/static/js/image-viewer.js"`)
@@ -151,6 +154,7 @@ func TestStaticServesVendoredAssets(t *testing.T) {
 		"/static/vendor/pdfjs/pdf.worker.min.mjs",
 		"/static/js/preview-pdf-worker.mjs",
 		"/static/js/preview-pdf.js",
+		"/static/js/preview-media.js",
 		"/static/js/pdf-search.js",
 		"/static/js/preview-image.js",
 		"/static/js/image-viewer.js",

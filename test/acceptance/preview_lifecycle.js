@@ -4,9 +4,9 @@
 	const nativeFetch = window.fetch.bind(window);
 	const pdfBytes = nativeFetch("/fixture.pdf").then(response => response.arrayBuffer());
 	const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0));
-	const items = ["a.png", "b.pdf", "c.png", "info.txt"].map((name, i) => ({
+	const items = ["a.png", "b.pdf", "c.png", "info.bin"].map((name, i) => ({
 		id: "00000000-0000-4000-8000-00000000000" + (i + 1), name, folder_id: null,
-		mime: ["image/png", "application/pdf", "image/png", "text/plain"][i],
+		mime: ["image/png", "application/pdf", "image/png", "application/octet-stream"][i],
 		size: png.length, sha256: String(i).repeat(64), created_at: "2026-01-01T00:00:00Z",
 	}));
 	const [a, b, c, info] = items;

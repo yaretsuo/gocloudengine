@@ -373,6 +373,12 @@ const PDFViewer = (() => {
 				f: () => element("fullscreen").click(), i: togglePreviewInfo,
 			};
 			document.getElementById("preview-modal").addEventListener("keydown", event => {
+				if (event.key === "Escape" && event.target === element("query") && !event.defaultPrevented &&
+					!event.isComposing && event.keyCode !== 229 && !document.fullscreenElement) {
+					event.preventDefault();
+					dismissPreview();
+					return;
+				}
 				if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey ||
 					event.target.closest("input, textarea, select, [contenteditable]")) { return; }
 				const action = event.ctrlKey ? (event.key === "f" && (() => this.showSearch(true))) :

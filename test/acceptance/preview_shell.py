@@ -36,7 +36,7 @@ def exercise(engine, origin, args):
     for i, (name, kind, body) in enumerate([
         ("Mountain Lake.jpg" if args.jpeg else "pixel.png", mime, image),
         ("Alpine Field Notes.pdf", "application/pdf", pdf),
-        (LONG, mime, image), ("Field notes.txt", "text/plain", b"fixture"),
+        (LONG, mime, image), ("Field notes.bin", "application/octet-stream", b"fixture"),
         ("Incomplete.png", "image/png", b"invalid image bytes"),
     ], 1):
         fid = FIRST.split("/")[-1][:-1] + str(i)
