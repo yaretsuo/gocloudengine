@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const previewFixture = require("./preview_fixture.cjs");
-const scripts = ["app.js", "preview-transport.js"].map(name =>
+const scripts = ["preview-pdf.js", "app.js", "preview-transport.js"].map(name =>
 	new vm.Script(fs.readFileSync(path.join(__dirname, "../../internal/web/static/js", name), "utf8"), { filename: name }));
 const chunk = 64 * 1024, imageLimit = 16 * 1024 * 1024, pdfLimit = 32 * 1024 * 1024;
 const hash = "a".repeat(64), changed = "b".repeat(64);
@@ -388,4 +388,15 @@ test("only the known worker-local parser rejection after Terminate is handled", 
 	assert.equal(suppressed(stack), true);
 	assert.equal(suppressed("ensureNotTerminated@" + site + "\nnext@" + site), true);
 	vm.runInNewContext(code, {self: {addEventListener() { assert.fail("window listener"); }}});
+});
+
+test("coalesced reads fill only a verified destination slice", async () => {
+	const h = fixture(pdf);
+	const target = new Uint8Array(8).fill(7);
+	await assert.rejects(h.transport.range(0, 4, target), { code: "range" });
+	assert.equal(h.requests.length, 0);
+	h.respond = () => partial(0, 4, {}, new Uint8Array([1, 2, 3, 4]));
+	const slice = target.subarray(2, 6);
+	assert.equal(await h.transport.range(0, 4, slice), slice);
+	assert.deepEqual([...target], [7, 7, 1, 2, 3, 4, 7, 7]);
 });

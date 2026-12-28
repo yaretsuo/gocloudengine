@@ -515,6 +515,8 @@
 									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 									<span class="hidden sm:inline">Download</span>
 								</button>
+								<button id="pdf-search-toggle" type="button" class="icon-btn" aria-label="Search document" title="Search document" aria-controls="pdf-find" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#search"></use></svg></button>
+								<button id="pdf-sidebar-toggle" type="button" class="icon-btn" aria-label="Page thumbnails" title="Page thumbnails" aria-controls="pdf-sidebar" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#layout-grid"></use></svg></button>
 								<button id="preview-info" type="button" class="icon-btn" aria-label="File information" title="File information" aria-expanded="false" aria-controls="preview-panel" hidden>
 									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#info"></use></svg>
 								</button>
@@ -553,28 +555,59 @@
 									<img id="preview-image" class="preview-image" alt="" draggable="false" aria-describedby="image-rotation" hidden>
 									<span id="image-rotation"></span>
 								</div>
-								<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
-									<div id="pdf-scroll" class="pdf-scroll" tabindex="0" role="region" aria-label="PDF page scroll area">
-										<canvas id="pdf-canvas" width="0" height="0" aria-label="PDF page"></canvas>
+								<form id="pdf-challenge" autocomplete="off" hidden>
+									<h3>Protected PDF</h3>
+									<label for="pdf-password" id="pdf-password-message" role="status"></label>
+									<input type="password" id="pdf-password" class="input" autocomplete="off" required>
+									<div>
+										<button type="button" class="btn btn-ghost" id="pdf-password-cancel">Cancel</button>
+										<button type="submit" class="btn btn-primary">Unlock</button>
 									</div>
-									<div class="pdf-toolbar" role="group" aria-label="PDF controls">
-										<div class="pdf-controls">
-											<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out">
-												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-out"></use></svg>
-											</button>
-											<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
-											<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in">
-												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-in"></use></svg>
-											</button>
+								</form>
+								<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
+									<aside id="pdf-sidebar" aria-label="Page thumbnails" hidden>
+										<div class="pdf-sidebar-head">
+											<strong>Pages</strong><span id="pdf-sidebar-count"></span>
+										<button id="pdf-sidebar-close" type="button" class="icon-btn" aria-label="Hide thumbnails" title="Hide thumbnails"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg></button>
 										</div>
-										<div class="pdf-controls">
-											<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page">
-												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg>
-											</button>
-											<span id="pdf-page-info" class="pdf-page-info" aria-live="polite">Page 0 of 0</span>
-											<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page">
-												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg>
-											</button>
+										<div id="pdf-thumbs"><div id="pdf-track"></div></div>
+									</aside>
+									<div class="pdf-content">
+										<div id="pdf-find" role="search" aria-label="Search PDF" hidden>
+											<input type="search" id="pdf-query" class="input" autocomplete="off" aria-label="Search document" placeholder="Search document">
+											<span id="pdf-results" role="status"></span>
+										<button id="pdf-match-prev" type="button" class="icon-btn" aria-label="Previous match" title="Previous match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg></button>
+										<button id="pdf-match-next" type="button" class="icon-btn" aria-label="Next match" title="Next match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg></button>
+										<button id="pdf-search-close" type="button" class="icon-btn" aria-label="Close search" title="Close search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
+										</div>
+										<div class="pdf-viewport">
+										<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page" aria-keyshortcuts="ArrowLeft PageUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg></button>
+											<div id="pdf-scroll" class="pdf-scroll" tabindex="0" role="region" aria-label="PDF page scroll area">
+												<div id="pdf-sheet">
+													<canvas id="pdf-canvas" width="0" height="0" aria-label="PDF page"></canvas>
+													<div id="pdf-highlights" aria-hidden="true"></div>
+												</div>
+											</div>
+										<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page" aria-keyshortcuts="ArrowRight PageDown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg></button>
+										</div>
+										<div class="pdf-toolbar" role="group" aria-label="PDF controls">
+											<div class="pdf-controls">
+											<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#minus"></use></svg></button>
+												<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
+											<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#plus"></use></svg></button>
+											</div>
+											<div class="pdf-controls">
+												<input id="pdf-page" inputmode="numeric" maxlength="10" aria-label="Page number" autocomplete="off">
+												<span id="pdf-total"></span>
+												<span id="pdf-page-info" aria-live="polite"></span>
+											</div>
+											<div class="pdf-controls">
+											<button id="pdf-fit-page" type="button" class="icon-btn" aria-label="Fit page" title="Fit page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#scan"></use></svg></button>
+											<button id="pdf-fit-width" type="button" class="icon-btn" aria-label="Fit width" title="Fit width"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#move-horizontal"></use></svg></button>
+											<button id="pdf-left" type="button" class="icon-btn" aria-label="Rotate counterclockwise" title="Rotate counterclockwise"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg></button>
+											<button id="pdf-right" type="button" class="icon-btn" aria-label="Rotate clockwise" title="Rotate clockwise"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-cw"></use></svg></button>
+											<button id="pdf-fullscreen" type="button" class="icon-btn" aria-label="Enter fullscreen" title="Enter fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#maximize"></use></svg></button>
+											</div>
 										</div>
 									</div>
 								</div>
@@ -593,6 +626,8 @@
 	<script src="/static/js/storage-metrics.js"></script>
 	<script src="/static/js/preview-image.js"></script>
 	<script src="/static/js/image-viewer.js"></script>
+	<script src="/static/js/pdf-search.js"></script>
+	<script src="/static/js/preview-pdf.js"></script>
 	<script src="/static/js/app.js"></script>
 	<script src="/static/js/preview-transport.js"></script>
 	<script src="/static/js/transfers.js"></script>

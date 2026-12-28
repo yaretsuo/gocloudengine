@@ -48,7 +48,7 @@ function checkPreviewResponse(response, range, expected, mime) {
 
 // Allocate exactly once from checked metadata, never from Content-Length.
 // Cancellation must not depend on the underlying stream's cancel promise.
-async function readPreviewBytes(response, expected, signal, check) {
+async function readPreviewBytes(response, expected, signal, check, destination) {
 	const reader = response.body.getReader();
 	let cancelled = false;
 	const cancel = () => {
@@ -59,7 +59,7 @@ async function readPreviewBytes(response, expected, signal, check) {
 	signal.addEventListener("abort", cancel, { once: true });
 	try {
 		check();
-		const bytes = new Uint8Array(expected);
+		const bytes = destination ?? new Uint8Array(expected);
 		let offset = 0;
 		while (true) {
 			const { done, value } = await reader.read();
@@ -95,7 +95,7 @@ function createPreviewTransport({ file, epoch, signal, current, limit }) {
 		}
 	}
 
-	async function read(partial, begin, end) {
+	async function read(partial, begin, end, destination) {
 		check();
 		if (!Number.isSafeInteger(size) || size <= 0 || !Number.isSafeInteger(limit) || size > limit || (!partial && size > IMAGE_PREVIEW_BYTES)) {
 			throw new PreviewTransportError("limit");
@@ -109,6 +109,9 @@ function createPreviewTransport({ file, epoch, signal, current, limit }) {
 			throw new PreviewTransportError("identity");
 		}
 		const expected = end - begin;
+		if (destination !== undefined && (!(destination instanceof Uint8Array) || destination.byteLength !== expected)) {
+			throw new PreviewTransportError("range");
+		}
 		const range = partial ? `bytes ${begin}-${end - 1}/${size}` : null;
 		const headers = partial ? { Range: `bytes=${begin}-${end - 1}` } : {};
 		busy = true;
@@ -126,7 +129,7 @@ function createPreviewTransport({ file, epoch, signal, current, limit }) {
 				throw new PreviewTransportError("identity");
 			}
 			identity = hash;
-			const bytes = await readPreviewBytes(response, expected, signal, check);
+			const bytes = await readPreviewBytes(response, expected, signal, check, destination);
 			check();
 			return bytes;
 		} catch (error) {
@@ -141,7 +144,7 @@ function createPreviewTransport({ file, epoch, signal, current, limit }) {
 
 	return {
 		full: () => read(false, 0, size),
-		range: (begin, end) => read(true, begin, end),
+		range: (begin, end, destination) => read(true, begin, end, destination),
 	};
 }
 

@@ -11,7 +11,6 @@ let shareTrigger = null;
 const activeTransfers = new Set();
 const IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_BYTES = 32 * 1024 * 1024;
-const PREVIEW_PIXELS = 16 * 1024 * 1024;
 const PDF_RANGE_BYTES = 64 * 1024;
 
 function getToken() { const value = session.read(); return value ? value.access : null; }
@@ -1138,6 +1137,10 @@ function beginPreview(id, trigger) {
 	document.getElementById("preview-spinner").hidden = false;
 	document.getElementById("preview-download").hidden = true;
 	document.getElementById("pdf-download").hidden = true;
+	for (const id of ["pdf-search-toggle", "pdf-sidebar-toggle"]) {
+		const button = document.getElementById(id);
+		if (button) { button.hidden = true; }
+	}
 	showDialog(modal);
 	document.getElementById("preview-close").focus({ preventScroll: true });
 	return view;
@@ -1190,15 +1193,14 @@ function releasePreviewResources(view) {
 		img.replaceWith(img.cloneNode(false));
 		if (url) { URL.revokeObjectURL(url); }
 	} else if (adapter.kind === "pdf") {
-		const { canvas, renderTask, pdfLoadingTask } = adapter;
-		adapter.doc = adapter.pdfLoadingTask = adapter.renderTask = null;
-		try { renderTask?.cancel(); } catch { /* already finished */ }
+		const { pdfLoadingTask } = adapter;
+		adapter.pdfLoadingTask = null;
 		if (pdfLoadingTask) { void destroyPDFTask(pdfLoadingTask); }
-		canvas.width = canvas.height = 0;
-		canvas.style.width = canvas.style.height = "";
-		// Queued draws from a cancelled render cannot reach the next canvas.
-		canvas.replaceWith(canvas.cloneNode(false));
 		document.getElementById("preview-pdf-wrap").hidden = true;
+		for (const id of ["pdf-search-toggle", "pdf-sidebar-toggle"]) {
+			const button = document.getElementById(id);
+			if (button) { button.hidden = true; }
+		}
 		updatePDFControls();
 	}
 }
@@ -1208,7 +1210,7 @@ function failPreview(view, error) {
 	if (error?.status === 401) { closePreview(); return; }
 	view.state = "error";
 	imageControls?.ready(false);
-	if (document.activeElement?.closest("#preview-pdf-wrap")) {
+	if (document.activeElement?.closest("#preview-pdf-wrap, #pdf-challenge")) {
 		document.getElementById("preview-close").focus({ preventScroll: true });
 	}
 	releasePreviewResources(view);
@@ -1259,61 +1261,8 @@ function closePreview(switching = false) {
 	view.state = "closed";
 }
 
-function fitPDFScale(page) {
-	const scroll = document.getElementById("pdf-scroll");
-	const base = page.getViewport({ scale: 1 });
-	if (!Number.isFinite(base.width) || base.width <= 0) {
-		throw new PreviewDisplayError("Invalid PDF page dimensions.");
-	}
-	if (!scroll) { return 1; }
-	const style = getComputedStyle(scroll);
-	const width = scroll.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-	if (!Number.isFinite(width) || width <= 0) {
-		throw new PreviewDisplayError("PDF preview has no available width.");
-	}
-	return Math.min(3, width / base.width);
-}
-
-async function renderPDFPage(view) {
-	if (!canUsePreview(view)) { return; }
-	const pdf = view.adapter;
-	const { doc, canvas, pageNumber, scale } = pdf;
-	const { signal } = view.controller;
-	const renderId = ++pdf.renderId;
-	pdf.renderTask?.cancel();
-	pdf.renderTask = null;
-	const page = await awaitAbortable(doc.getPage(pageNumber), signal);
-	if (!canUsePreview(view) || renderId !== pdf.renderId) { return; }
-
-	const viewport = page.getViewport({ scale });
-	const ctx = canvas.getContext("2d");
-	if (!ctx) { throw new PreviewDisplayError("Canvas is not supported in this browser."); }
-
-	const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-	const width = Math.floor(viewport.width * outputScale), height = Math.floor(viewport.height * outputScale);
-	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width > PREVIEW_PIXELS / height) {
-		throw new PreviewDisplayError("PDF page exceeds the preview pixel limit");
-	}
-	canvas.width = width;
-	canvas.height = height;
-	canvas.style.width = `${Math.floor(viewport.width)}px`;
-	canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-	ctx.setTransform(1, 0, 0, 1, 0, 0);
-	ctx.clearRect(0, 0, canvas.width, canvas.height);
-	const task = page.render({
-		canvas,
-		viewport,
-		transform: [outputScale, 0, 0, outputScale, 0, 0],
-	});
-	pdf.renderTask = task;
-	try {
-		await awaitAbortable(task.promise, signal);
-	} catch (err) {
-		if (!err || err.name !== "RenderingCancelledException") { throw err; }
-	} finally {
-		if (pdf.renderTask === task) { pdf.renderTask = null; }
-	}
+function renderPDFPage(view) {
+	return view.adapter.render();
 }
 
 function updatePDFControls(pdf) {
@@ -1333,7 +1282,19 @@ function updatePDFControls(pdf) {
 	}
 	if (prev) { prev.disabled = !doc || pageNumber <= 1; }
 	if (next) { next.disabled = !doc || pageNumber >= total; }
-	// Keep keyboard focus inside the modal when a page button becomes disabled.
+	if (pdf?.sidebar) {
+		const input = document.getElementById("pdf-page");
+		if (input !== focused) {
+			input.value = pageNumber;
+			input.removeAttribute("aria-invalid");
+		}
+		document.getElementById("pdf-total").textContent = "/ " + total;
+		document.getElementById("pdf-sidebar-count").textContent = pageNumber + " / " + total;
+		for (const mode of ["page", "width"]) {
+			document.getElementById("pdf-fit-" + mode).setAttribute("aria-pressed", String(mode === pdf.mode));
+		}
+	}
+	// Keep focus inside the modal when navigation reaches a boundary.
 	if (doc && (focused === prev || focused === next) && focused?.disabled) {
 		document.getElementById("pdf-scroll").focus({ preventScroll: true });
 	}
@@ -1342,10 +1303,8 @@ function updatePDFControls(pdf) {
 async function loadPDF(view, transport) {
 	const { file } = view;
 	const { signal } = view.controller;
-	const pdf = view.adapter = {
-		kind: "pdf", canvas: document.getElementById("pdf-canvas"),
-		pdfLoadingTask: null, doc: null, renderTask: null, renderId: 0, pageNumber: 1, scale: 1,
-	};
+	const pdf = view.adapter = new PDFViewer.Viewer(view);
+	pdf.bindChallenge();
 	updatePDFControls();
 	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
 	if (!canUsePreview(view)) { return; }
@@ -1357,12 +1316,19 @@ async function loadPDF(view, transport) {
 			if (!canUsePreview(view)) { return; }
 			// A valid image/content stream can span most of this capped PDF.
 			// Allocate only the active range; HTTP reads still stay at 64 KiB.
-			if (this.queue.length >= 16 || !Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
+			if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
 				begin < 0 || end <= begin || end > file.size || end - begin > PDF_PREVIEW_BYTES) {
 				failPreview(view, new PreviewDisplayError("PDF requested an excessive range"));
 				return;
 			}
-			this.queue.push([begin, end]); void this.pump();
+			// PDF.js coalesces overlapping chunk reads internally. Each reader
+			// callback must receive its own transferable backing store.
+			if (this.queue.length >= 16) {
+				failPreview(view, new PreviewDisplayError("PDF requested an excessive range"));
+				return;
+			}
+			this.queue.push([begin, end]);
+			void this.pump();
 		}
 		async pump() {
 			if (this.running) { return; }
@@ -1373,10 +1339,11 @@ async function loadPDF(view, transport) {
 					// A single HTTP chunk can go straight to PDF.js.
 					let combined = end - begin > PDF_RANGE_BYTES ? new Uint8Array(end - begin) : null;
 					for (let pos = begin; pos < end; pos += PDF_RANGE_BYTES) {
-						const bytes = await transport.range(pos, Math.min(end, pos + PDF_RANGE_BYTES));
+						const stop = Math.min(end, pos + PDF_RANGE_BYTES);
+						const target = combined?.subarray(pos - begin, stop - begin);
+						const bytes = await transport.range(pos, stop, target);
 						if (!canUsePreview(view)) { return; }
-						if (combined) { combined.set(bytes, pos - begin); }
-						else { combined = bytes; }
+						combined ??= bytes;
 					}
 					// PDF.js 6 completes its range reader on one onDataRange.
 					this.onDataRange(begin, combined);
@@ -1401,6 +1368,9 @@ async function loadPDF(view, transport) {
 
 	pdf.pdfLoadingTask = pdfjs.getDocument({
 		range: ranges, length: file.size, rangeChunkSize: PDF_RANGE_BYTES,
+		CanvasFactory: PDFViewer.canvasFactory(pdf),
+		enableXfa: false, isOffscreenCanvasSupported: false, disableWorkerRendering: true,
+		canvasMaxAreaInBytes: 6 * 1024 * 1024 * 4,
 		disableAutoFetch: true, disableStream: true,
 		// Defense in depth; the shipped version fixes CVE-2024-4367 itself.
 		isEvalSupported: false,
@@ -1413,15 +1383,13 @@ async function loadPDF(view, transport) {
 		wasmUrl: "/static/vendor/pdfjs/wasm/",
 	});
 
+	pdf.pdfLoadingTask.onPassword = (callback, reason) => {
+		if (canUsePreview(view)) { pdf.challenge(callback, reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD); }
+	};
 	const doc = await awaitAbortable(pdf.pdfLoadingTask.promise, signal);
 	if (!canUsePreview(view)) { return; }
 	pdf.doc = doc;
-	const firstPage = await awaitAbortable(doc.getPage(1), signal);
-	if (!canUsePreview(view)) { return; }
-	pdf.scale = fitPDFScale(firstPage);
-	// A wide document can start below the manual zoom floor. Page changes
-	// and returning from Zoom in must not force it back up to 25%.
-	pdf.minScale = Math.min(0.25, pdf.scale);
+	pdf.start();
 	await renderPDFPage(view);
 	if (!canUsePreview(view)) { return; }
 	updatePDFControls(pdf);
@@ -1431,33 +1399,24 @@ async function loadPDF(view, transport) {
 	updatePreviewSummary(view);
 }
 
-async function changePDFPage(delta, factor) {
+function goToPDFPage(delta) {
 	const view = preview.active;
-	if (!canUsePreview(view) || view.state !== "ready" || view.adapter.kind !== "pdf") { return; }
-	const pdf = view.adapter;
-	const page = Math.min(Math.max(1, pdf.pageNumber + delta), pdf.doc.numPages);
-	const scale = Math.min(4, Math.max(pdf.minScale, pdf.scale * factor));
-	if (page === pdf.pageNumber && scale === pdf.scale) { return; }
-	pdf.pageNumber = page;
-	pdf.scale = scale;
-	updatePDFControls(pdf);
-	const pending = renderPDFPage(view);
-	const renderId = pdf.renderId;
-	try {
-		await pending;
-	} catch (error) {
-		if (pdf.renderId === renderId) { failPreview(view, error); }
+	if (canUsePreview(view) && view.state === "ready" && view.adapter.kind === "pdf") {
+		return view.adapter.go(view.adapter.pageNumber + delta);
 	}
 }
 
-function goToPDFPage(delta) { return changePDFPage(delta, 1); }
-function changePDFZoom(factor) { return changePDFPage(0, factor); }
+function changePDFZoom(factor) {
+	const view = preview.active;
+	if (canUsePreview(view) && view.state === "ready" && view.adapter.kind === "pdf") {
+		return view.adapter.zoom(factor);
+	}
+}
 
 // A narrow layout or a coarse primary pointer is a conservative policy
 // signal, not a memory estimate. Never raise the cap in this document,
 // including a reopen after rotation or a BFCache restoration.
-const constrainedLayout = typeof PreviewImage !== "undefined" ?
-	window.matchMedia?.("(max-width: 760px), (pointer: coarse)") : null;
+const constrainedLayout = window.matchMedia?.("(max-width: 760px), (pointer: coarse)");
 let constrainedImages = !!constrainedLayout?.matches;
 
 function imageBudgetConstrained() {
@@ -1466,9 +1425,10 @@ function imageBudgetConstrained() {
 }
 
 constrainedLayout?.addEventListener("change", event => {
-	if (!event.matches || constrainedImages) { return; }
+	if (!event.matches) { return; }
 	constrainedImages = true;
 	const view = preview.active;
+	if (view?.adapter?.kind === "pdf" && canUsePreview(view)) { view.adapter.constrain(); }
 	if (view?.adapter?.kind !== "image" || !view.adapter.info || !canUsePreview(view)) { return; }
 	const { info } = view.adapter;
 	try {

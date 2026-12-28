@@ -242,10 +242,13 @@ const ImageViewer = (() => {
 			const entered = document.fullscreenElement === root;
 			if (!entered) { owned = false; }
 			const title = entered ? "Exit fullscreen" : "Enter fullscreen";
-			button.setAttribute("aria-label", title);
-			button.title = title;
-			button.setAttribute("aria-pressed", String(entered));
-			button.querySelector("use").setAttribute("href", "/static/vendor/lucide.svg#" + (entered ? "minimize" : "maximize"));
+			for (const control of [button, document.getElementById("pdf-fullscreen")]) {
+				if (!control) { continue; }
+				control.setAttribute("aria-label", title);
+				control.title = title;
+				control.setAttribute("aria-pressed", String(entered));
+				control.querySelector("use").setAttribute("href", "/static/vendor/lucide.svg#" + (entered ? "minimize" : "maximize"));
+			}
 		}
 		function exit() {
 			if (pending) { pending.cancelled = true; }
@@ -326,7 +329,8 @@ const ImageViewer = (() => {
 			event.stopPropagation();
 			if (!event.repeat || name === "in" || name === "out") { action(name); }
 		});
-		return { gallery, show, ready, clear, exitFullscreen: screen.exit };
+		return { gallery, show, ready, clear, exitFullscreen: screen.exit,
+			toggleFullscreen: screen.toggle, fullscreenSupported: screen.supported };
 	}
 
 	return { Transform, snapshot, adjacent, position, shortcut, gestures, mount, bind };

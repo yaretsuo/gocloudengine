@@ -25,6 +25,7 @@ function ui(layout){
         setTimeout:()=>1,clearTimeout(){},
     });
     vm.runInContext(fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/preview-image.js"),"utf8"),context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/preview-pdf.js"),"utf8"),context);
     vm.runInContext(app,context);
     vm.runInContext(fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/preview-transport.js"),"utf8"),context);
     return {context,session,clicks,status,announcement,setSession(v){value=v},getSession:()=>value,
@@ -100,7 +101,7 @@ test("closing PDF preview destroys only its task, not an independent native down
     const elements=require("./preview_fixture.cjs")(h.context);
     const dialog=elements.get("preview-modal"), attributes=dialog.attributes;
     h.context.previewTask={destroyed:false,destroy(){this.destroyed=true;destroyed++;return Promise.resolve();}};
-    vm.runInContext('const owner=beginPreview("fixture"); const adapter=owner.adapter={kind:"pdf",canvas:document.getElementById("pdf-canvas"),pdfLoadingTask:previewTask,doc:{}};',h.context);
+    vm.runInContext('const owner=beginPreview("fixture"); const adapter=owner.adapter=new PDFViewer.Viewer(owner); adapter.pdfLoadingTask=previewTask; adapter.doc={};',h.context);
     h.context.fetch=async request=>{requests++;ticketSignal=request.signal;entered.resolve();return reply.promise;};
     const pending=h.context.downloadFile({id:fileID,name:'preview.pdf'});
     await entered.promise;

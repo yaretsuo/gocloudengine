@@ -9,7 +9,7 @@ const names = [
 	"archive", "arrow-down-to-line", "arrow-left", "arrow-right", "check", "chevron-down", "chevron-left", "chevron-right",
 	"circle-alert", "cloud", "copy", "download", "ellipsis", "eye", "file", "file-text", "folder-closed",
 	"folder-input", "folder-open", "folder-plus", "hard-drive", "home", "image", "info", "key-round", "link-2",
-	"layout-grid", "list", "list-checks", "loader-circle", "lock-keyhole", "log-out", "mail", "maximize", "menu", "minimize", "minus", "moon", "music",
+	"layout-grid", "list", "list-checks", "loader-circle", "lock-keyhole", "log-out", "mail", "maximize", "menu", "minimize", "minus", "moon", "move-horizontal", "music",
 	"pencil", "plus", "rotate-ccw", "rotate-cw", "scan", "search", "shield-check", "star", "star-off", "sun", "trash-2", "upload", "user-round", "video", "x", "zoom-in", "zoom-out",
 ];
 

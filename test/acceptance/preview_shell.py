@@ -107,7 +107,7 @@ def exercise(engine, origin, args):
                 document.documentElement.scrollWidth > w) return ['overflow', w, h, d.scrollWidth, d.scrollHeight];
             const controls = [...d.querySelectorAll('button, .pdf-toolbar, #preview-panel, #preview-file-name')];
             for (const c of controls) {
-                if (!c.getClientRects().length || getComputedStyle(c).visibility === 'hidden') continue;
+                if (c.closest('#pdf-thumbs') || !c.getClientRects().length || getComputedStyle(c).visibility === 'hidden') continue;
                 const r = c.getBoundingClientRect(), id = c.id || c.className;
                 if (r.left < -0.5 || r.top < -0.5 || r.right > w+.5 || r.bottom > h+.5 || !r.width) return [id, r];
                 if (c.matches('button')) {
@@ -176,8 +176,12 @@ def exercise(engine, origin, args):
                     const css = getComputedStyle(s);
                     const space = s.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
                     const canvas = s.querySelector("canvas");
+                    const pdf = preview.active.adapter;
+                    const base = pdf.page.getViewport({scale:1, rotation:pdf.viewport.rotation});
+                    const height = s.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+                    const fit = Math.min(3, space / base.width, pdf.mode === "page" ? height / base.height : Infinity);
                     return s.scrollWidth <= s.clientWidth && canvas.clientWidth <= space &&
-                        (preview.active.adapter.scale === 3 || canvas.clientWidth >= space - 1);
+                        Math.abs(pdf.scale - fit) < .00001 && Math.abs(canvas.clientWidth - fit * base.width) <= 1;
                 }"""), label
                 assert page.locator("#pdf-page-info").evaluate("e => e.clientHeight <= 2 * parseFloat(getComputedStyle(e).fontSize)")
                 if width in (320, 390):

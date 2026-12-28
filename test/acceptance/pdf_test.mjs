@@ -11,6 +11,7 @@ const root = new URL("../../", import.meta.url);
 const vendor = new URL("internal/web/static/vendor/pdfjs/", root);
 const fixture = await readFile(new URL("fixtures/preview.pdf", import.meta.url));
 const app = await readFile(new URL("internal/web/static/js/app.js", root), "utf8");
+const viewer = await readFile(new URL("internal/web/static/js/preview-pdf.js", root), "utf8");
 const transport = await readFile(new URL("internal/web/static/js/preview-transport.js", root), "utf8");
 const pdfHeaders = { "Content-Type": "application/pdf", "X-Content-SHA256": "a".repeat(64) };
 
@@ -71,6 +72,7 @@ function ui() {
 		document: { addEventListener() {} },
 		Uint8Array, AbortController, Blob, DOMException, setTimeout, clearTimeout,
 	});
+	vm.runInContext(viewer, context);
 	vm.runInContext(app, context);
 	vm.runInContext(transport, context);
 	const elements = previewFixture(context);
