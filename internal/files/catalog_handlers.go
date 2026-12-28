@@ -2,6 +2,7 @@ package files
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
-// Search returns one page of active objects matching the requested name.
+// Search returns one page of active objects matching the requested filters.
 func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 	owner, ok := httpx.UserID(r.Context())
 	if !ok {
@@ -23,8 +24,12 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	query := r.URL.Query()
-	page, err := h.svc.Search(r.Context(), owner, query.Get("q"), limit, query.Get("cursor"))
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.Validation("invalid search query"))
+		return
+	}
+	page, err := h.svc.search(r.Context(), owner, query, limit)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

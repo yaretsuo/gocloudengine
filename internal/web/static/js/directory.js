@@ -188,6 +188,9 @@ function setDirectoryLayout(list, persist = false) {
 	document.getElementById("file-browser").classList.toggle("view-list", list);
 	document.getElementById("view-grid").setAttribute("aria-pressed", String(!list));
 	document.getElementById("view-toggle").setAttribute("aria-pressed", String(list));
+	document.getElementById("catalog-panel").classList.toggle("search-grid", !list);
+	document.getElementById("search-grid").setAttribute("aria-pressed", String(!list));
+	document.getElementById("search-list").setAttribute("aria-pressed", String(list));
 	thumbnailObserver?.setLayout(!list);
 	if (persist) {
 		try { localStorage.setItem(directoryLayoutKey, list ? "list" : "grid"); } catch { /* unavailable */ }
@@ -489,7 +492,7 @@ function handleDirectoryShortcut(event) {
 	case "ArrowUp":
 	case "ArrowDown": {
 		const step = key === "ArrowUp" ? -1 : 1;
-		const grid = drive && !document.getElementById("file-browser").classList.contains("view-list");
+		const grid = !document.getElementById("file-browser").classList.contains("view-list");
 		next = grid && index >= 0 ? verticalNeighbor(index, step) : index + step;
 		break;
 	}
@@ -574,6 +577,8 @@ function bindDirectoryItems() {
 	let list = false;
 	try { list = localStorage.getItem(directoryLayoutKey) === "list"; } catch { /* unavailable */ }
 	setDirectoryLayout(list);
+	document.getElementById("search-grid").addEventListener("click", () => setDirectoryLayout(false, true));
+	document.getElementById("search-list").addEventListener("click", () => setDirectoryLayout(true, true));
 	document.getElementById("view-grid").addEventListener("click", () => setDirectoryLayout(false, true));
 	document.getElementById("view-toggle").addEventListener("click", () => setDirectoryLayout(true, true));
 	document.getElementById("global-search").setAttribute("aria-keyshortcuts", "/");

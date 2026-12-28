@@ -529,6 +529,7 @@ func TestRC46dPasswordAuditMigrationPreservesHistory(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO admin_audit(id,source,actor_id,target_id,action)
 		VALUES(gen_random_uuid(),'web',$1,$1,'change_password')`, owner)
 	require.NoError(t, err)
+	require.NoError(t, database.Down(t.Context(), db)) // schema 19
 	require.NoError(t, database.Down(t.Context(), db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), db)) // schema 17
 	require.NoError(t, database.Down(t.Context(), db)) // schema 16

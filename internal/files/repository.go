@@ -19,7 +19,7 @@ import (
 // that touches an owner-scoped resource takes ownerID and filters in SQL.
 type Repository interface {
 	WithTx(q database.Querier) Repository
-	Search(context.Context, uuid.UUID, string, objectCursor, int) ([]SearchResult, error)
+	Search(context.Context, uuid.UUID, searchFilters, *searchPosition, int) ([]SearchResult, error)
 	ListStarred(context.Context, uuid.UUID, objectCursor, int) ([]StarredItem, error)
 	SetStarred(context.Context, uuid.UUID, []StarTarget, bool) error
 	ListTrash(context.Context, uuid.UUID, objectCursor, int) ([]TrashItem, error)
@@ -133,7 +133,7 @@ func (r *PostgresRepository) ListFiles(ctx context.Context, ownerID uuid.UUID, f
 }
 
 func (r *PostgresRepository) RenameFile(ctx context.Context, ownerID, id uuid.UUID, name string) (File, error) {
-	query := `UPDATE files SET name = $3
+	query := `UPDATE files SET name = $3, modified_at = CASE WHEN name <> $3 THEN statement_timestamp() ELSE modified_at END
 		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
 		RETURNING ` + fileColumns
 	return scanFile(r.db.QueryRowContext(ctx, query, ownerID, id, name))
@@ -306,7 +306,7 @@ func (r *PostgresRepository) ListFolders(ctx context.Context, ownerID uuid.UUID,
 }
 
 func (r *PostgresRepository) RenameFolder(ctx context.Context, ownerID, id uuid.UUID, name string) (Folder, error) {
-	query := `UPDATE folders SET name = $3
+	query := `UPDATE folders SET name = $3, modified_at = CASE WHEN name <> $3 THEN statement_timestamp() ELSE modified_at END
 		WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL
 		RETURNING ` + folderColumns
 	folder, err := scanFolder(r.db.QueryRowContext(ctx, query, ownerID, id, name))

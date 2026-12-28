@@ -92,7 +92,8 @@
 						<form id="search-form" class="catalog-search input-icon-wrap" role="search">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#search"></use></svg>
 							<input id="global-search" class="input with-icon" type="search" aria-label="Search files and folders"
-								placeholder="Search files and folders" maxlength="255" autocomplete="off">
+								placeholder="Search" maxlength="255" autocomplete="off">
+							<button id="filter-toggle" class="icon-btn" type="button" aria-label="Advanced search" title="Advanced search" aria-haspopup="dialog" aria-controls="advanced-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#sliders-horizontal"></use></svg></button>
 						</form>
 
 						<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
@@ -123,7 +124,12 @@
 								<span id="search-selection" class="muted" role="status"></span>
 								<button id="search-download" class="btn btn-secondary" type="button" hidden>Download</button>
 								<button id="search-copy" class="btn btn-secondary" type="button" aria-haspopup="dialog" hidden>Copy</button>
+								<div id="search-layout" class="directory-view-actions" role="group" aria-label="Search view" hidden>
+									<button type="button" id="search-grid" class="icon-btn" aria-label="Grid view" title="Grid view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#layout-grid"></use></svg></button>
+									<button type="button" id="search-list" class="icon-btn" aria-label="List view" title="List view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#list"></use></svg></button>
+								</div>
 							</div>
+							<div id="filter-summary" aria-label="Active filters" role="group" hidden></div>
 							<p id="trash-quota" class="catalog-hint" hidden>Deleted files count toward storage until permanent cleanup releases their space.</p>
 							<div id="trash-actions" class="catalog-actions" role="group" aria-label="Trash actions" hidden>
 								<button id="trash-select-all" class="btn btn-secondary" type="button" aria-pressed="false">Select loaded</button>
@@ -368,6 +374,72 @@
 						<span data-menu-label>Move to Trash</span>
 					</button>
 				</div>
+
+				<dialog id="advanced-search" class="app-dialog" aria-labelledby="advanced-title" hidden>
+					<form id="filter-form" class="modal-card" autocomplete="off">
+						<header class="modal-head">
+							<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#sliders-horizontal"></use></svg></span>
+							<div class="min-w-0">
+								<h2 id="advanced-title" class="modal-title">Advanced search</h2>
+								<p class="modal-subtitle">Search by name or use filters on their own.</p>
+							</div>
+							<button type="button" class="icon-btn" id="filter-close" aria-label="Close advanced search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
+						</header>
+						<div class="filter-fields">
+							<label class="filter-wide"><span class="field-label">File or folder name</span>
+								<input class="input" type="text" name="q" maxlength="255" placeholder="Contains…" autofocus>
+							</label>
+							<label><span class="field-label">Type</span>
+								<select class="input" name="type">
+									<option value="">Files and folders</option>
+									<option value="file">All files</option>
+									<option value="folder">Folders</option>
+									<option value="image">Images</option>
+									<option value="pdf">PDFs</option>
+									<option value="office">Office documents</option>
+									<option value="text">Text</option>
+									<option value="audio">Audio</option>
+									<option value="video">Video</option>
+									<option value="archive">Archives</option>
+									<option value="other">Other files</option>
+								</select>
+							</label>
+							<div class="min-w-0">
+								<label for="filter-folder" class="field-label">Location · direct contents</label>
+								<select class="input" id="filter-folder" name="folder_id"></select>
+								<span id="folder-status" class="field-hint" role="status"></span>
+								<button type="button" id="filter-more" class="btn btn-ghost" hidden>More folders</button>
+							</div>
+							<fieldset class="filter-wide filter-size">
+								<legend class="field-label">Size · files only</legend>
+								<input class="input" name="min_size" aria-label="Minimum size" inputmode="numeric" pattern="[0-9]+" maxlength="19" placeholder="Minimum">
+								<input class="input" name="max_size" aria-label="Maximum size" inputmode="numeric" pattern="[0-9]+" maxlength="19" placeholder="Maximum">
+								<select class="input" name="unit" aria-label="Size unit">
+									<option>Bytes</option><option>KiB</option><option selected>MiB</option><option>GiB</option>
+								</select>
+							</fieldset>
+							<label><span class="field-label">Created from</span><input class="input" type="date" name="created_from"></label>
+							<label><span class="field-label">Created through</span><input class="input" type="date" name="created_before"></label>
+							<label><span class="field-label">Modified from</span><input class="input" type="date" name="modified_from"></label>
+							<label><span class="field-label">Modified through</span><input class="input" type="date" name="modified_before"></label>
+							<p class="field-hint filter-wide">Dates include both days in your local time. Older items use their creation date until renamed.</p>
+							<label><span class="field-label">Sort by</span>
+								<select class="input" name="sort">
+									<option value="created">Date created</option><option value="modified">Date modified</option>
+									<option value="name">Name</option><option value="size">Size</option>
+								</select>
+							</label>
+							<label><span class="field-label">Order</span>
+								<select class="input" name="direction"><option value="desc">Descending</option><option value="asc">Ascending</option></select>
+							</label>
+						</div>
+						<p class="error" id="filter-error" role="alert" hidden></p>
+						<footer class="modal-actions">
+							<button type="button" id="filter-reset" class="btn btn-ghost">Reset filters</button>
+							<button type="submit" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#search"></use></svg> Apply</button>
+						</footer>
+					</form>
+				</dialog>
 
 				<dialog id="file-details-dialog" class="app-dialog workspace-dialog" aria-labelledby="file-details-title" aria-describedby="file-details-name" hidden>
 					<div class="modal-card">
@@ -650,6 +722,7 @@
 	<script src="/static/js/marquee.js"></script>
 	<script src="/static/js/thumbnails.js"></script>
 	<script src="/static/js/starred.js"></script>
+	<script src="/static/js/advanced-search.js"></script>
 	<script src="/static/js/catalog.js"></script>
 	<script src="/static/js/home.js"></script>
 	<script src="/static/js/navigation.js"></script>

@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ const (
 )
 
 type Service struct {
+	searchKey      [32]byte
 	trashRetention time.Duration
 	wakeJanitor    func()
 	uploader       UploadWriter
@@ -44,7 +46,10 @@ func NewService(repo Repository, tx database.Transactor, store storage.Storage, 
 	if log == nil {
 		log = slog.Default()
 	}
+	var key [32]byte
+	rand.Read(key[:])
 	return &Service{
+		searchKey:      key,
 		trashRetention: defaultTrashRetention,
 		repo:           repo,
 		tx:             tx,

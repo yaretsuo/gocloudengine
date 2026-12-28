@@ -240,6 +240,7 @@ func TestBeta5RestoreJanitorBarriers(t *testing.T) {
 
 func TestBeta5LegacyTrashUpgrade(t *testing.T) {
 	s := newRecoveryFixture(t)
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 19
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 17
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 16

@@ -54,8 +54,8 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 - 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before recording a reservation. New accounts default to Unlimited.
-- 🔎 **Global search** — find active files and folders by name. Results show the type, size and path
-  with an action to open the containing folder.
+- 🔎 **[Advanced search](docs/ADVANCED_SEARCH.md)** — combine a name, file type, size, local dates and
+  location. Filters work without a name. Sort results and open their containing folder.
 - 🗑️ **Trash and restore** — restore files and folder trees during retention, permanently delete
   selected items or empty Trash. Storage is released as the janitor removes the data.
 - **File names** — uploads that conflict with an existing file are saved with a numbered suffix.
@@ -178,8 +178,8 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. v1.1.0 requires clean schema 19
-on the primary. [Upgrade and rollback](docs/UPGRADE.md)
+and maintenance binaries before migration and activation. The development branch requires clean schema 20
+on the primary. Released v1.1.0 requires schema 19. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
 
@@ -434,7 +434,7 @@ storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier 
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
 CI runs the administration suite and all four real workspace E2E scenarios in
-Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 19.
+Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 20.
 The workspace checks cover the file lifecycle, partial group Copy, native ZIP
 and independent public sharing and revocation. Both browsers also cover password change and Account
 Settings Back/Forward, with required back-forward cache restores in selected Chromium

@@ -6,8 +6,12 @@ const marqueeMaxSpeed = 900;
 let marquee = null;
 let marqueeClick = null;
 
+function marqueeWorkspaceOpen() {
+	return cardWorkspaceOpen() || (explorer.view === "search" && !document.getElementById("catalog-panel").hidden);
+}
+
 function currentMarquee(gesture) {
-	return gesture.zone.isConnected && gesture.directory.isConnected && cardWorkspaceOpen() &&
+	return gesture.zone.isConnected && gesture.directory.isConnected && marqueeWorkspaceOpen() &&
 		explorer.workspaceKey === gesture.workspaceKey && explorer.generation === gesture.generation &&
 		session.read()?.epoch === gesture.epoch;
 }
@@ -172,15 +176,18 @@ function bindMarquee(zone, directory) {
 	}, true);
 	zone.addEventListener("pointerdown", event => {
 		if (marquee || event.defaultPrevented || !event.isPrimary || event.button !== 0 || event.pointerType !== "mouse" ||
-			!cardWorkspaceOpen() || !explorer.loadedOrder.length || menuSelection ||
+			!marqueeWorkspaceOpen() || !explorer.loadedOrder.length || menuSelection ||
 			document.querySelector("dialog[open], .sidebar.is-open, #selection-overflow[open], #directory-create[open]") ||
-			!event.target.matches("#drop-zone, .content-wrap, #file-browser, .file-sections, .file-section, .file-grid")) { return; }
+			!event.target.matches("#drop-zone, .content-wrap, #file-browser, .file-sections, .file-section, .file-grid, #catalog-panel, #catalog-results")) { return; }
 		const { clientX: x, clientY: y, pointerId } = event;
 		const viewport = marqueeViewport(zone);
 		if (x < viewport.left || x >= viewport.right || y < viewport.top || y >= viewport.bottom) { return; }
 		const listeners = new AbortController();
 		const options = { signal: listeners.signal, capture: true };
-		const gesture = marquee = { zone, directory, overlay, toolbar, listeners, viewport, x, y, pointerId,
+		const search = explorer.view === "search";
+		const gesture = marquee = { zone, overlay, listeners, viewport, x, y, pointerId,
+			directory: search ? document.getElementById("catalog-panel") : directory,
+			toolbar: search ? document.querySelector("#catalog-panel .directory-header") : toolbar,
 			start: { x: x - viewport.left + zone.scrollLeft, y: y - viewport.top + zone.scrollTop },
 			workspaceKey: explorer.workspaceKey, generation: explorer.generation, epoch: session.read()?.epoch,
 			frame: 0, scrollCarry: 0 };

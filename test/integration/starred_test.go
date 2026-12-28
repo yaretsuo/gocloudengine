@@ -24,7 +24,7 @@ func TestStarredMigration(t *testing.T) {
 	_, err := db.Exec("INSERT INTO folders(owner_id,name) VALUES($1,'before')", owner)
 	require.NoError(t, err)
 	require.Error(t, upload.CheckReady(t.Context(), db))
-	// Seed the historical schema directly: the current upload repository requires schema 19.
+	// Seed the historical schema directly: the current upload repository requires schema 20.
 	op := uuid.New()
 	_, err = db.Exec(`INSERT INTO upload_operations(id,owner_id,file_id,storage_key,name,created_at,updated_at,expires_at)
 		VALUES($1,$2,$3,$4,'recover.txt',now(),now(),now()+interval '1 hour')`, op, owner, uuid.New(), storage.NewKey())

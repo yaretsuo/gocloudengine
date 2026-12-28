@@ -140,7 +140,7 @@ class BackupVerification(unittest.TestCase):
                                chunk_bytes=chunk, prefix_sha256="\\x" + prefix)
         self.write_rows()
 
-        for version in (15, 16, 19):
+        for version in (15, 16, 19, 20):
             with self.subTest(version=version):
                 for payload in (body, b"y" + body[1:]):
                     self.archive()

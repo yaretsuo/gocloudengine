@@ -1,6 +1,7 @@
 "use strict";
 
 let routeRead;
+let closeSearchDialog;
 let renderedEntry;
 let baseView = "files";
 let directFileParent;
@@ -45,17 +46,17 @@ function navigateTo(path, { trigger, replace = false, gallery } = {}) {
 	return renderRoute(trigger, true, gallery);
 }
 
-function showRouteSearch(term, debounce = false) {
+function showRouteSearch(term, debounce = false, options) {
 	const key = history.state?.key;
 	if (!key || key !== renderedEntry) { return; }
 	searches.delete(key);
-	if (term) {
-		searches.set(key, term);
+	if (term || options?.filtered) {
+		searches.set(key, { term, options });
 		if (searches.size > 32) { searches.delete(searches.keys().next().value); }
 	}
-	const view = term ? "search" : baseView;
+	const view = searches.has(key) ? "search" : baseView;
 	const changed = view !== (catalog?.view ?? baseView);
-	showCatalog(view, term, debounce);
+	showCatalog(view, term, debounce, options ?? null);
 	if (changed) {
 		animateRouteHeading(currentViewHeading());
 	}
@@ -105,7 +106,7 @@ function resetRouteView() {
 }
 
 function setRouteControls(enabled) {
-	for (const id of ["global-search", "new-folder", "upload"]) {
+	for (const id of ["global-search", "filter-toggle", "new-folder", "upload"]) {
 		document.getElementById(id).disabled = !enabled;
 	}
 }
@@ -150,6 +151,7 @@ async function renderRoute(trigger, focus = true, gallery) {
 	closeFileDetails();
 	closeItemDialog();
 	closeTrashDialog();
+	closeSearchDialog?.();
 	closeShareModal();
 	const view = route?.view === "file" ? beginPreview(route.id, trigger) : null;
 	if (!view) { closePreview(); }
@@ -180,11 +182,12 @@ async function renderRoute(trigger, focus = true, gallery) {
 			baseView = file || route.view === "folder" ? "files" : route.view;
 			directFileParent = file ? folder : null;
 			renderedEntry = file ? null : entry?.key;
-			const query = searches.get(renderedEntry) ?? "";
+			const search = searches.get(renderedEntry);
+			const query = search?.term ?? "";
 			setRoutePanel("");
 			setRouteControls(true);
 			currentFolderId = folder;
-			showCatalog(query ? "search" : baseView, query);
+			showCatalog(search ? "search" : baseView, query, false, search?.options);
 			document.getElementById("global-search").value = query;
 
 			if (baseView === "files") {

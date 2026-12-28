@@ -66,6 +66,10 @@ func TestUploadPairedBackupRestoreRehearsal(t *testing.T) {
 	require.NoError(t, err)
 	legacy, err := files.NewPostgresRepository(s.db).CreateFile(t.Context(), files.File{OwnerID: s.owner, Name: "legacy", Size: 7, MIME: "text/plain", SHA256: sum[:], StorageKey: legacyKey})
 	require.NoError(t, err)
+	_, err = files.NewPostgresRepository(s.db).RenameFile(t.Context(), s.owner, legacy.ID, "renamed")
+	require.NoError(t, err)
+	var modified time.Time
+	require.NoError(t, s.db.QueryRow("SELECT modified_at FROM files WHERE id=$1", legacy.ID).Scan(&modified))
 	h := newDBHarness(t, s.db, s.blobs, nil, false)
 	token := fixtureAccessToken(t, s.db, s.owner)
 	requireDownloadAndShare(t, h, committed.FileID, token, payload)
@@ -96,6 +100,9 @@ func TestUploadPairedBackupRestoreRehearsal(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { restored.Close() })
 	require.NoError(t, upload.CheckReady(t.Context(), s.db))
+	var after time.Time
+	require.NoError(t, s.db.QueryRow("SELECT modified_at FROM files WHERE id=$1 AND name='renamed'", legacy.ID).Scan(&after))
+	require.Equal(t, modified, after)
 	h = newDBHarness(t, s.db, restored, nil, false)
 	requireDownloadAndShare(t, h, committed.FileID, token, payload)
 	requireDownloadAndShare(t, h, legacy.ID, token, payload)
@@ -126,6 +133,7 @@ func TestUploadMigrationDownUpOnDisposableSchema(t *testing.T) {
 	// No operations have ever existed in this disposable schema. Down 8 is
 	// destructive and is NOT an allowable production rollback after activation.
 	require.NoError(t, database.GuardUploadRollback(t.Context(), s.db))
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 19
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 17
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 16

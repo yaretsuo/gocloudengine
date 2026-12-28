@@ -195,7 +195,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		WithAccountDeletion(db, journal, store)
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
 	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
-		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
+		WithSearchSecret(cfg.JWTSecret).WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
 	if pipeline != nil {
 		fileSvc, err = fileSvc.WithUploader(pipeline)
 		if err != nil {

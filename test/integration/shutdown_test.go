@@ -84,7 +84,7 @@ func startShutdownApp(t *testing.T, f *recoveryFixture, bin, dsn, barrier string
 	v, dirty, err := database.Version(t.Context(), f.db)
 	require.NoError(t, err)
 	require.False(t, dirty)
-	require.EqualValues(t, 19, v)
+	require.EqualValues(t, 20, v)
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	q := u.Query()

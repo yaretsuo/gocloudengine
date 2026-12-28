@@ -18,7 +18,7 @@ function catalogTime(label, value) {
 	return time;
 }
 
-function showCatalog(view, query = "", debounce = false) {
+function showCatalog(view, query = "", debounce = false, options = catalog?.options) {
 	clearTimeout(searchTimer);
 	if (view !== "files") {
 		document.getElementById("directory-create").open = false;
@@ -37,7 +37,12 @@ function showCatalog(view, query = "", debounce = false) {
 		catalog.trash = new Map();
 		catalog.selected = new Set();
 	}
-	if (view === "search") { catalog.entries = []; }
+	if (view === "search") {
+		catalog.entries = [];
+		catalog.options = options;
+	}
+	document.getElementById("search-layout").hidden = view !== "search";
+	showFilterSummary(catalog?.options);
 	prepareStarred(view);
 	resetSelectionWorkspace(view, query);
 	const panel = document.getElementById("catalog-panel");
@@ -78,7 +83,7 @@ function showCatalog(view, query = "", debounce = false) {
 }
 
 function currentCatalog(request) {
-	return catalog === request && session.read()?.epoch === request.epoch;
+	return catalog === request && !request.controller.signal.aborted && session.read()?.epoch === request.epoch;
 }
 
 function setCatalogFeedback(message, error = false, busy = false) {
@@ -96,7 +101,7 @@ async function loadCatalogResults(request) {
 	const more = document.getElementById(starred ? "starred-more" : "catalog-more");
 	const list = document.getElementById("catalog-results");
 	const moveFocus = document.activeElement === more;
-	const params = new URLSearchParams();
+	const params = new URLSearchParams(request.options?.params);
 	if (request.query) { params.set("q", request.query); }
 	if (request.cursor) { params.set("cursor", request.cursor); }
 	request.loading = true;
@@ -206,6 +211,12 @@ function catalogRow(request, item) {
 			exact.className = "file-size-exact";
 			exact.textContent = size.exact;
 			meta.append(exact);
+		}
+		const filters = request.options?.params;
+		if (filters?.sort === "modified" || filters?.modified_from || filters?.modified_before) {
+			const time = catalogTime("Modified", item.modified_at);
+			time.className = "field-hint";
+			detail.append(time);
 		}
 		if (item.duplicate_name) {
 			const identity = document.createElement("p");
@@ -497,10 +508,11 @@ async function checkTrashCleanup(watch) {
 }
 
 function bindBeta5Catalog() {
+	closeSearchDialog = bindAdvancedSearch();
 	const input = document.getElementById("global-search");
 	const search = (debounce) => {
 		const term = input.value.trim();
-		showRouteSearch(term, debounce);
+		showRouteSearch(term, debounce, catalog?.options);
 	};
 	input.addEventListener("input", () => search(true));
 	input.addEventListener("keydown", (event) => {

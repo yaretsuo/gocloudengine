@@ -16,7 +16,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
-RESUMABLE_SCHEMAS = (15, 16, 17, 18, 19)
+RESUMABLE_SCHEMAS = (15, 16, 17, 18, 19, 20)
 KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
@@ -238,8 +238,8 @@ def backup(deployment, path):
     deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
     schema = deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip()
-    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false", b"17:false", b"18:false", b"19:false"):
-        raise ValueError("backup requires a clean schema between 12 and 19")
+    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false", b"17:false", b"18:false", b"19:false", b"20:false"):
+        raise ValueError("backup requires a clean schema between 12 and 20")
     version = int(schema.split(b":", 1)[0])
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)

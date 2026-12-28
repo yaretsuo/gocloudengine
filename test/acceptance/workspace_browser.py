@@ -177,7 +177,9 @@ class WorkspaceBrowser(ControlledBrowser):
                 return respond({"error": {"code": "quota_exceeded"}}, 413)
             return respond(self.uploads if is_admin else [])
         if path == "search":
-            term = params["q"][0].lower()
+            if params.get("type") == ["folder"]:
+                return respond({"items": [{**item, "kind": "folder", "path": "/" + item["name"]} for item in self.folders]})
+            term = params.get("q", [""])[0].lower()
             return respond({"items": [{**item, "kind": "file", "parent_id": item["folder_id"],
                                        "path": "/" + item["name"]} for item in self.files if term in item["name"].lower()]})
         if path == "files":
@@ -278,7 +280,11 @@ class WorkspaceBrowser(ControlledBrowser):
         return self.page.get_by_role("button", name=f"Actions for {name}", exact=True)
 
     def item(self, name):
-        return self.page.get_by_role("button", name=name, exact=True)
+        # Previewable drive cards include the action in their accessible name.
+        # The same entry in search is labelled with its filename.
+        exact = self.page.get_by_role("button", name=name, exact=True)
+        preview = self.page.get_by_role("button", name="Preview " + name, exact=True)
+        return exact.or_(preview.and_(self.page.locator(".card-open")))
 
     def selected(self, *names):
         expect(self.page.locator(".is-selected :is(.card-open, .catalog-row-name)")).to_have_text(list(names))
@@ -1358,6 +1364,40 @@ class WorkspaceBrowser(ControlledBrowser):
         expect(self.item("Archive")).to_be_visible()
         self.selected()
 
+    def test_advanced_search_reset_and_late_page(self):
+        page = self.page
+        self.login("/files")
+        page.evaluate("""() => {
+            const read = api;
+            api = async (path, options) => {
+                const response = await read(path, options);
+                if (path.includes("q=notes") && !window.releaseSearch) {
+                    window.oldSearch = options.signal;
+                    await new Promise(resolve => window.releaseSearch = resolve);
+                }
+                return response;
+            };
+        }""")
+        bar = page.locator("#global-search")
+        bar.fill("notes")
+        page.wait_for_function("() => !!window.releaseSearch")
+        toggle = page.locator("#filter-toggle")
+        toggle.press("Enter")
+        page.locator("#filter-form [name=q]").fill("")
+        page.locator("#filter-form [name=type]").select_option("folder")
+        page.locator("#filter-form [type=submit]").click()
+        expect(toggle).to_be_focused()
+        expect(page.locator("#search-count")).to_have_text("6 results")
+        self.assertTrue(page.evaluate("oldSearch.aborted"))
+        page.evaluate("releaseSearch()")
+        expect(page.locator("#catalog-results .catalog-row")).to_have_count(6)
+        expect(page.locator("#filter-summary")).to_contain_text("Folders")
+        page.locator("#filter-summary button").click()
+        expect(page.locator("#file-browser")).to_be_visible()
+        expect(page.locator("#filter-summary")).to_be_hidden()
+        expect(page.locator("#catalog-results .catalog-row")).to_have_count(0)
+        expect(bar).to_have_value("")
+
     def test_explorer_search_epoch_and_logout(self):
         page = self.page
         self.login("/files")
@@ -1611,6 +1651,8 @@ class WorkspaceBrowser(ControlledBrowser):
         item.press("Shift+F10")
         self.menu_within_viewport()
         self.screenshot("file-context-menu")
+        expect(menu.get_by_role("menuitem", name="Preview")).to_be_focused()
+        page.keyboard.press("ArrowDown")
         expect(menu.get_by_role("menuitem", name="Download")).to_be_focused()
         page.locator("#global-search").click()
         expect(menu).to_be_hidden()

@@ -10,7 +10,7 @@ const names = [
 	"circle-alert", "cloud", "copy", "download", "ellipsis", "eye", "file", "file-text", "folder-closed",
 	"folder-input", "folder-open", "folder-plus", "hard-drive", "home", "image", "info", "key-round", "link-2",
 	"layout-grid", "list", "list-checks", "loader-circle", "lock-keyhole", "log-out", "mail", "maximize", "menu", "minimize", "minus", "moon", "move-horizontal", "music",
-	"pencil", "plus", "rotate-ccw", "rotate-cw", "scan", "search", "shield-check", "star", "star-off", "sun", "trash-2", "upload", "user-round", "video", "x", "zoom-in", "zoom-out",
+	"pencil", "plus", "rotate-ccw", "rotate-cw", "scan", "search", "shield-check", "sliders-horizontal", "star", "star-off", "sun", "trash-2", "upload", "user-round", "video", "x", "zoom-in", "zoom-out",
 ];
 
 function node([tag, attributes, children]) {
