@@ -64,8 +64,14 @@ async function openVersions(selection, mode) {
 			title.textContent = "Replace file";
 			const picker = document.createElement("input");
 			picker.type = "file";
-			picker.setAttribute("aria-label", "New content");
-			versionBody.append("Keep the file name and save the current content in history. Existing public links will be revoked.", picker);
+			picker.hidden = true;
+			const browse = button("Browse file", () => picker.click(), "secondary");
+			const name = document.createElement("span");
+			name.textContent = "No file selected";
+			const field = document.createElement("div");
+			field.className = "version-picker";
+			field.append(browse, name, picker);
+			versionBody.append("Keep the file name and save the current content in history. Existing public links will be revoked.", field);
 			versionStatus.textContent = "The full size of the new file counts toward your quota.";
 			const start = button("Replace", () => {
 				if (!current() || !picker.files.length) { return; }
@@ -77,10 +83,11 @@ async function openVersions(selection, mode) {
 			start.disabled = true;
 			picker.onchange = () => {
 				start.disabled = !picker.files.length;
+				name.textContent = name.title = picker.files[0]?.name || "No file selected";
 				if (!start.disabled) { versionStatus.textContent = fileSize(picker.files[0]).text + " will be added to your storage."; }
 			};
 			versionActions.append(back(), start);
-			picker.focus();
+			browse.focus();
 			return;
 		}
 		title.textContent = "Version history";

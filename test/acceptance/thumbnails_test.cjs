@@ -12,7 +12,7 @@ function fixture() {
 	const pending = [], live = new Set();
 	let observer, reads = 0, decoded = 0;
 	const context = vm.createContext({
-		session: { read: () => state }, AbortController, Blob,
+		session: { read: () => state }, AbortController, Blob, setTimeout, clearTimeout,
 		window: { addEventListener() {} },
 		document: { getElementById: () => ({ addEventListener() {} }) },
 		IntersectionObserver: class {
@@ -119,7 +119,7 @@ test("account switch rejects an uncancellable decode", async () => {
 test("oversized encoded and decoded sources never reach the decoder", async () => {
 	const f = fixture();
 	const generate = size => f.context.generateThumbnail({ ...f.file("A"), size }, "one", new AbortController().signal, () => true);
-	await generate(1048577);
+	await generate(4 * 1048576 + 1);
 	assert.equal(f.reads(), 0);
 	await generate(4096);
 	assert.equal(f.reads(), 1);
@@ -151,6 +151,8 @@ test("rapid enter and exit in the same delivery leaves no work", () => {
 
 test("initial traffic reservation stops the third MiB before a read", async () => {
 	const f = fixture();
+	let refill;
+	f.context.setTimeout = cb => { refill = cb; return 1; };
 	f.context.generateThumbnail = async (item, epoch, signal, reserve) => {
 		if (reserve(1048576)) { return new Blob(["small"]); }
 	};
@@ -158,5 +160,8 @@ test("initial traffic reservation stops the third MiB before a read", async () =
 	await settle();
 	assert.equal(f.live.size, 2);
 	assert.equal(f.scheduler.stats().traffic, 2097152);
+	refill();
+	await settle();
+	assert.equal(f.live.size, 4);
 	f.scheduler.reset();
 });

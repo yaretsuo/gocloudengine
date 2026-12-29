@@ -383,6 +383,28 @@
 					</button>
 				</div>
 
+				<dialog id="upload-conflict" class="app-dialog workspace-dialog" aria-labelledby="conflict-title" aria-describedby="conflict-description" hidden>
+					<section class="modal-card">
+						<header class="modal-head">
+							<div class="min-w-0">
+								<h2 id="conflict-title" class="modal-title">File already exists</h2>
+								<p id="conflict-name" class="modal-subtitle"></p>
+							</div>
+						</header>
+						<div id="conflict-description">
+							<p>Keep both to upload a separate copy as <strong id="conflict-copy"></strong>.</p>
+							<p id="conflict-replace">Replace to save the current content in version history and revoke existing public links.</p>
+							<p id="conflict-ambiguous" hidden>Several files have this name. To replace one, use its Replace file action.</p>
+							<p class="field-hint">Both options add the full upload size to your storage.</p>
+						</div>
+						<div class="modal-actions">
+							<button type="button" class="btn btn-ghost" value="cancel">Cancel</button>
+							<button type="button" class="btn btn-secondary" value="replace">Replace</button>
+							<button type="button" class="btn btn-primary" value="keep">Keep both</button>
+						</div>
+					</section>
+				</dialog>
+
 				<dialog id="versions" class="app-dialog workspace-dialog" aria-labelledby="versions-title" hidden>
 					<section class="modal-card">
 						<header class="modal-head">

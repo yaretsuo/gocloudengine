@@ -1139,6 +1139,7 @@ function canUsePreview(view) {
 }
 
 function beginPreview(id, trigger) {
+	thumbnailObserver?.suspend();
 	const switching = !!preview.active;
 	const focus = preview.active?.trigger || trigger || null;
 	const scrollTop = preview.active?.scrollTop ?? document.getElementById("drop-zone")?.scrollTop;
@@ -1272,6 +1273,7 @@ function closePreview(switching = false) {
 			}, { once: true });
 		}
 		hideDialog(modal, view.trigger);
+		thumbnailObserver?.resume();
 	}
 	view.trigger = view.file = view.sha256 = null;
 	view.state = "closed";
@@ -1316,32 +1318,29 @@ function updatePDFControls(pdf) {
 	}
 }
 
-async function loadPDF(view, transport) {
-	const { file } = view;
-	const { signal } = view.controller;
-	const pdf = view.adapter = new PDFViewer.Viewer(view);
-	pdf.bindChallenge();
-	updatePDFControls();
-	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
-	if (!canUsePreview(view)) { return; }
-	const first = await transport.range(0, Math.min(file.size, PDF_RANGE_BYTES));
-	if (!canUsePreview(view)) { return; }
+function createPDFTask(pdf, file, pdfjs, first, transport, fail) {
+	const { signal } = pdf;
 	class Ranges extends pdfjs.PDFDataRangeTransport {
 		constructor() { super(file.size, first); this.queue = []; this.running = false; }
 		requestDataRange(begin, end) {
-			if (!canUsePreview(view)) { return; }
+			if (!pdf.current()) { return; }
 			// A valid image/content stream can span most of this capped PDF.
 			// Allocate only the active range; HTTP reads still stay at 64 KiB.
 			if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
 				begin < 0 || end <= begin || end > file.size || end - begin > PDF_PREVIEW_BYTES) {
-				failPreview(view, new PreviewDisplayError("PDF requested an excessive range"));
+				fail(new PreviewDisplayError("PDF requested an excessive range"));
 				return;
 			}
 			// PDF.js coalesces overlapping chunk reads internally. Each reader
 			// callback must receive its own transferable backing store.
 			if (this.queue.length >= 16) {
-				failPreview(view, new PreviewDisplayError("PDF requested an excessive range"));
+				fail(new PreviewDisplayError("PDF requested an excessive range"));
 				return;
+			}
+			// Charge a cover before allocating a coalesced PDF.js range.
+			if (pdf.coverBytesLeft !== undefined) {
+				pdf.coverBytesLeft -= end - begin;
+				if (pdf.coverBytesLeft < 0) { fail(new PreviewDisplayError("Cover read limit reached.")); return; }
 			}
 			this.queue.push([begin, end]);
 			void this.pump();
@@ -1350,7 +1349,7 @@ async function loadPDF(view, transport) {
 			if (this.running) { return; }
 			this.running = true;
 			try {
-				while (this.queue.length && canUsePreview(view)) {
+				while (this.queue.length && pdf.current()) {
 					const [begin, end] = this.queue.shift();
 					// A single HTTP chunk can go straight to PDF.js.
 					let combined = end - begin > PDF_RANGE_BYTES ? new Uint8Array(end - begin) : null;
@@ -1358,14 +1357,14 @@ async function loadPDF(view, transport) {
 						const stop = Math.min(end, pos + PDF_RANGE_BYTES);
 						const target = combined?.subarray(pos - begin, stop - begin);
 						const bytes = await transport.range(pos, stop, target);
-						if (!canUsePreview(view)) { return; }
+						if (!pdf.current()) { return; }
 						combined ??= bytes;
 					}
 					// PDF.js 6 completes its range reader on one onDataRange.
 					this.onDataRange(begin, combined);
 				}
 			} catch (error) {
-				failPreview(view, error);
+				fail(error);
 			} finally { this.running = false; }
 		}
 		abort() { this.queue = []; }
@@ -1373,20 +1372,12 @@ async function loadPDF(view, transport) {
 	const ranges = new Ranges();
 	signal.addEventListener("abort", () => ranges.abort(), { once: true });
 
-	const wrap = document.getElementById("preview-pdf-wrap");
-	// Unhide before measuring: the scroll container has no width while hidden.
-	const scroll = document.getElementById("pdf-scroll");
-	if (wrap) { wrap.hidden = false; }
-	if (scroll) {
-		scroll.tabIndex = -1;
-		scroll.scrollTop = scroll.scrollLeft = 0;
-	}
-
-	pdf.pdfLoadingTask = pdfjs.getDocument({
+	return pdfjs.getDocument({
 		range: ranges, length: file.size, rangeChunkSize: PDF_RANGE_BYTES,
 		CanvasFactory: PDFViewer.canvasFactory(pdf),
 		enableXfa: false, isOffscreenCanvasSupported: false, disableWorkerRendering: true,
 		canvasMaxAreaInBytes: 6 * 1024 * 1024 * 4,
+		maxImageSize: pdf.coverBytesLeft === undefined ? -1 : 6 * 1024 * 1024,
 		disableAutoFetch: true, disableStream: true,
 		// Defense in depth; the shipped version fixes CVE-2024-4367 itself.
 		isEvalSupported: false,
@@ -1398,7 +1389,28 @@ async function loadPDF(view, transport) {
 		standardFontDataUrl: "/static/vendor/pdfjs/standard_fonts/",
 		wasmUrl: "/static/vendor/pdfjs/wasm/",
 	});
+}
 
+async function loadPDF(view, transport) {
+	const { file } = view;
+	const { signal } = view.controller;
+	const pdf = view.adapter = new PDFViewer.Viewer(view);
+	pdf.bindChallenge();
+	updatePDFControls();
+	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
+	if (!canUsePreview(view)) { return; }
+	const first = await transport.range(0, Math.min(file.size, PDF_RANGE_BYTES));
+	if (!canUsePreview(view)) { return; }
+	const wrap = document.getElementById("preview-pdf-wrap");
+	// Unhide before measuring: the scroll container has no width while hidden.
+	const scroll = document.getElementById("pdf-scroll");
+	if (wrap) { wrap.hidden = false; }
+	if (scroll) {
+		scroll.tabIndex = -1;
+		scroll.scrollTop = scroll.scrollLeft = 0;
+	}
+
+	pdf.pdfLoadingTask = createPDFTask(pdf, file, pdfjs, first, transport, error => failPreview(view, error));
 	pdf.pdfLoadingTask.onPassword = (callback, reason) => {
 		if (canUsePreview(view)) { pdf.challenge(callback, reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD); }
 	};

@@ -13,6 +13,9 @@ import (
 
 // UploadSessionIntent augments immutable A02 intent with resumable parameters.
 type UploadSessionIntent struct {
+	// Resolve a browser collision under the owner lock before reserving quota.
+	CheckName          bool
+	ConflictFolder     *uuid.UUID
 	ReplaceFileID      *uuid.UUID
 	ExpectedGeneration *int64
 	RequestID          uuid.UUID
@@ -102,6 +105,46 @@ func (r *UploadOperations) ListSessions(ctx context.Context, owner uuid.UUID, li
 	return sessions, rows.Err()
 }
 
+// UploadNameConflict describes only an active file in the requested directory.
+// The suggested name is advisory. Publication allocates it again under lock.
+type UploadNameConflict struct {
+	FileID     uuid.UUID `json:"file_id"`
+	Generation int64     `json:"generation"`
+	Name       string    `json:"name"`
+	Suggestion string    `json:"suggestion"`
+	Ambiguous  bool      `json:"ambiguous,omitempty"`
+}
+
+func (c *UploadNameConflict) Error() string { return "a file with this name already exists" }
+
+func (t *UploadOperationTx) checkUploadName(in UploadIntent) error {
+	folder := in.Session.ConflictFolder
+	var match UploadNameConflict
+	// Upgraded accounts can have legacy duplicates. Never pick an
+	// arbitrary replacement target from multiple matching files.
+	err := t.tx.QueryRowContext(t.ctx, `SELECT id,content_generation,name,count(*) OVER () > 1
+		FROM (SELECT id,content_generation,name FROM files WHERE `+fileNameScope(folder)+`
+		AND lower(name)=lower($3) LIMIT 2) matches`, t.ownerID, nullUUID(folder), in.Name).
+		Scan(&match.FileID, &match.Generation, &match.Name, &match.Ambiguous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if target := in.Session.ReplaceFileID; target != nil {
+		if err != nil || match.Ambiguous || match.FileID != *target || !sameOptional(&match.Generation, in.Session.ExpectedGeneration) {
+			return apperr.New(409, "version_conflict", "file changed, choose the upload again")
+		}
+		return nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	match.Suggestion, err = NewPostgresRepository(t.tx).availableFileName(t.ctx, t.ownerID, folder, in.Name)
+	if err != nil {
+		return err
+	}
+	return &match
+}
+
 // StartSession holds the owner lock while resolving the caller's idempotency
 // key and admitting a new operation. Session and T1 reservations commit together.
 func (r *UploadOperations) StartSession(ctx context.Context, owner, id uuid.UUID, in UploadIntent, maxBytes int64) (s UploadSession, err error) {
@@ -119,6 +162,11 @@ func (r *UploadOperations) StartSession(ctx context.Context, owner, id uuid.UUID
 		}
 		if maxBytes > 0 && in.Session.Size > maxBytes {
 			return apperr.PayloadTooLarge("file exceeds the maximum upload size")
+		}
+		if in.Session.CheckName {
+			if e := tx.checkUploadName(in); e != nil {
+				return e
+			}
 		}
 		if e := r.admitUpload(tx, in); e != nil {
 			return e

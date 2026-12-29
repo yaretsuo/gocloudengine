@@ -85,6 +85,43 @@ class Versions(BackendFixture):
         expect(p.locator("body")).not_to_contain_text("Private.txt")
         print("PASS trusted BFCache return and account switch")
 
+    def test_upload_conflict(self):
+        self.login()
+        p = self.page
+        dialog = p.locator("#upload-conflict")
+        result = p.locator(".upload-result")
+        picker = p.locator("#file-input")
+
+        def upload(data):
+            picker.set_input_files(dict(name="Notes.txt", mimeType="text/plain", buffer=data))
+
+        def choose(action, suggestion):
+            expect(dialog).to_be_visible()
+            expect(dialog.locator("#conflict-copy")).to_have_text(suggestion)
+            dialog.get_by_role("button", name=action, exact=True).click()
+            expect(dialog).to_be_hidden()
+
+        upload(b"first")
+        expect(result).to_have_text("Uploaded")
+        original = self.sql(f"SELECT id FROM files WHERE owner_id='{self.owner}'")
+        upload(b"cancel")
+        choose("Cancel", "Notes (1).txt")
+        expect(result).to_have_text("Cancelled")
+        self.assertEqual(self.sql(f"SELECT count(*) FROM upload_operations WHERE owner_id='{self.owner}' AND state='pending'"), "0")
+        upload(b"second")
+        choose("Keep both", "Notes (1).txt")
+        expect(result).to_have_text("Uploaded as Notes (1).txt")
+        upload(b"third")
+        choose("Replace", "Notes (2).txt")
+        expect(result).to_have_text("Uploaded")
+        self.assertEqual(self.sql(f"SELECT content_generation FROM files WHERE id='{original}'"), "2")
+        self.assertEqual(self.sql(f"SELECT count(*) FROM files WHERE owner_id='{self.owner}'"), "2")
+        self.assertEqual(self.sql(f"SELECT sum(size) FROM file_versions WHERE owner_id='{self.owner}'"), "16")
+        token = p.evaluate("session.read().access")
+        path = "/api/v1/files/" + original
+        self.assertEqual(self.request(path + "/content", token=token), (200, b"third"))
+        self.assertEqual(self.request(path + "/versions/" + original + "/content", token=token), (200, b"first"))
+
     def test_history(self):
         self.assertTrue(self.sql("show server_version").startswith("16.16"))
         p = self.page
@@ -95,7 +132,6 @@ class Versions(BackendFixture):
         p.emulate_media(color_scheme="dark" if engine == "chromium" else "light", reduced_motion="reduce")
         self.login()
         panel = p.locator("#versions")
-        picker = panel.locator("input")
         menu = p.locator("#file-list [data-action=menu]").first
 
         def open_action(action):
@@ -115,7 +151,10 @@ class Versions(BackendFixture):
         expect(p.locator(".upload-result")).to_have_text("Uploaded", timeout=20000)
         p.locator("#upload-dismiss").click()
         open_action("replace")
-        picker.set_input_files(dict(name="Edit.txt", mimeType="text/plain", buffer=b"Final draft"))
+        with p.expect_file_chooser() as picker:
+            click("Browse file")
+        picker.value.set_files(dict(name="Edit.txt", mimeType="text/plain", buffer=b"Final draft"))
+        expect(panel.locator(".version-picker")).to_contain_text("Edit.txt")
         if engine == "chromium":
             snap("replace")
         click("Replace")

@@ -65,7 +65,10 @@ function readEXIFThumbnail(bytes) {
 	});
 }
 
-const thumbnailSourceLimit = 1024 * 1024;
+const thumbnailMiB = 1024 * 1024;
+const thumbnailSourceLimit = 4 * thumbnailMiB;
+const thumbnailBurst = 2 * thumbnailMiB;
+const thumbnailSourceCap = mime => ["image/png", "image/jpeg"].includes(mime) ? thumbnailSourceLimit : thumbnailMiB;
 
 function thumbnailKey(file, epoch) {
 	return JSON.stringify([epoch, file.id, file.sha256, file.mime, file.size, "contain-256", 1]);
@@ -89,15 +92,9 @@ function thumbnailCache() {
 			remove(key);
 			entries.set(key, blob);
 			bytes += blob.size;
-			while (entries.size > 48 || bytes > 3 * thumbnailSourceLimit) { remove(entries.keys().next().value); }
+			while (entries.size > 48 || bytes > 3 * thumbnailMiB) { remove(entries.keys().next().value); }
 		},
 		remove,
-		hasPDF(epoch, id) {
-			return [...entries.keys()].some(key => {
-				const [owner, file, , mime] = JSON.parse(key);
-				return epoch === owner && file === id && mime === "application/pdf";
-			});
-		},
 		clear() { entries.clear(); bytes = 0; },
 		stats: () => ({ entries: entries.size, bytes }),
 	};
@@ -106,20 +103,22 @@ function thumbnailCache() {
 async function generateThumbnail(file, epoch, signal, reserve) {
 	const { size, mime } = file;
 	const jpeg = mime === "image/jpeg";
-	if (!PreviewImage.supports(mime) || (!jpeg && size > thumbnailSourceLimit)) { return; }
+	if (!PreviewImage.supports(mime) || (!jpeg && size > thumbnailSourceCap(mime))) { return; }
 	const transport = createPreviewTransport({
 		file, epoch, signal, current: () => !signal.aborted, limit: Number.MAX_SAFE_INTEGER,
 	});
 	let bytes;
 	if (jpeg && size > thumbnailPrefix) {
-		if (!reserve(thumbnailPrefix)) { return; }
+		if (!reserve(size > thumbnailSourceLimit ? thumbnailPrefix : size)) { return; }
 		const prefix = await transport.range(0, thumbnailPrefix);
 		const embedded = readEXIFThumbnail(prefix);
 		if (embedded) {
-			PreviewImage.inspect(embedded, mime, true);
-			return new Blob([embedded], { type: mime });
+			try {
+				PreviewImage.inspect(embedded, mime, true);
+				return new Blob([embedded], { type: mime });
+			} catch { /* The full JPEG may still have a valid primary image. */ }
 		}
-		if (size > thumbnailSourceLimit || !reserve(size - thumbnailPrefix)) { return; }
+		if (size > thumbnailSourceLimit) { return; }
 		bytes = new Uint8Array(size);
 		bytes.set(prefix);
 		for (let i = thumbnailPrefix; i < size; i += thumbnailPrefix) {
@@ -131,7 +130,7 @@ async function generateThumbnail(file, epoch, signal, reserve) {
 		bytes = await transport.full();
 	}
 	const info = PreviewImage.inspect(bytes, mime, true);
-	if (info.width * info.height * info.frames > 4 * thumbnailSourceLimit || signal.aborted) { return; }
+	if (info.width * info.height * info.frames > 4 * thumbnailMiB || signal.aborted) { return; }
 	// ImageBitmap snapshots the default frame without starting an animation.
 	const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }));
 	try {
@@ -149,10 +148,83 @@ async function generateThumbnail(file, epoch, signal, reserve) {
 	} finally { bitmap.close(); }
 }
 
+// Cold covers share the viewer worker slot. A visible document always
+// preempts the cover, including a pending range read or password prompt.
+async function generatePDFCover(file, epoch, parent) {
+	const controller = new AbortController();
+	const signal = AbortSignal.any([parent, controller.signal, AbortSignal.timeout(8000)]);
+	const current = () => !signal.aborted && !preview.active && !preview.retiring && session.read()?.epoch === epoch;
+	const transport = createPreviewTransport({ file, epoch, signal, current, limit: PDF_PREVIEW_BYTES });
+	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
+	const first = await transport.range(0, Math.min(file.size, PDF_RANGE_BYTES));
+	if (!current()) { return; }
+	const canvas = document.createElement("canvas");
+	canvas.width = canvas.height = 0;
+	const pdf = new PDFViewer.Surfaces(canvas, true);
+	pdf.signal = signal;
+	pdf.current = current;
+	pdf.coverBytesLeft = thumbnailMiB - first.length;
+	const cancel = () => controller.abort();
+	const task = createPDFTask(pdf, file, pdfjs, first, transport, cancel);
+	task.onPassword = cancel;
+	let closing;
+	const close = () => { closing ??= destroyPDFTask(task); };
+	signal.addEventListener("abort", close, { once: true });
+	try {
+		const doc = await awaitAbortable(task.promise, signal);
+		const page = await awaitAbortable(doc.getPage(1), signal);
+		checkAbort(signal);
+		const base = page.getViewport({ scale: 1 });
+		const viewport = page.getViewport({ scale: 168 / Math.max(base.width, base.height) });
+		await pdf.paint(page, canvas, viewport, signal, true);
+		if (!current()) { return; }
+		return await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+	} finally {
+		close();
+		controller.abort();
+		pdf.clearScratch();
+		canvas.width = canvas.height = 0;
+		await closing;
+	}
+}
+
 function makeThumbnailObserver() {
 	if (typeof IntersectionObserver !== "function") { return null; }
 	const records = new Map(), visible = new Set(), jobs = new Map(), cache = thumbnailCache();
 	let revision = 0, scope, observer, shown = 0, traffic = 0, encoding = false;
+	let suspended = false, cover = false, refill, available = thumbnailBurst;
+
+	// Give visible files another turn without requiring a scroll. Admission
+	// charges the whole source before a read, even if the request is aborted.
+	function canRead(r, bytes) {
+		if (bytes > available) {
+			r.deferred = bytes;
+			refill ??= setTimeout(() => {
+				refill = null;
+				available = Math.min(thumbnailSourceLimit, available + thumbnailBurst);
+				for (const item of visible) {
+					if (item.deferred) { item.tried = false; }
+				}
+				pump();
+			}, 1000);
+			return false;
+		}
+		r.deferred = 0;
+		return true;
+	}
+
+	function reserve(r, bytes) {
+		if (r.controller.signal.aborted || !canRead(r, bytes)) { return false; }
+		available -= bytes;
+		traffic += bytes;
+		return true;
+	}
+
+	function resetTraffic() {
+		if (refill) { clearTimeout(refill); refill = null; }
+		traffic = 0;
+		available = thumbnailBurst;
+	}
 	// Session epochs are unique per sign-in and survive only same-session refresh.
 	const owner = epoch => {
 		const credentials = session.read();
@@ -198,6 +270,8 @@ function makeThumbnailObserver() {
 	async function run(r, controller) {
 		const { signal } = controller;
 		const id = r.file.id;
+		const isPDF = r.file.mime === "application/pdf";
+		if (isPDF) { cover = true; }
 		try {
 			let file = r.file;
 			// A cached raster cannot authorize a new binding. Search and
@@ -212,18 +286,21 @@ function makeThumbnailObserver() {
 			if (signal.aborted || !current(r) || !/^[a-f0-9]{64}$/.test(file.sha256)) { return; }
 			const key = thumbnailKey(file, r.epoch);
 			let blob = cache.get(key);
-			if (!blob && file.mime !== "application/pdf") {
-				blob = await generateThumbnail(file, r.epoch, signal, bytes => {
-					if (signal.aborted || traffic + bytes > 2 * thumbnailSourceLimit) { return false; }
-					traffic += bytes;
-					return true;
-				});
+			if (!blob) {
+				if (isPDF) {
+					if (preview.retiring) { await waitForPDFRelease(signal); }
+					if (!reserve(r, Math.min(thumbnailMiB, file.size))) { return; }
+					blob = await generatePDFCover(file, r.epoch, signal);
+				} else {
+					blob = await generateThumbnail(file, r.epoch, signal, bytes => reserve(r, bytes));
+				}
 				if (!blob || signal.aborted || !current(r)) { return; }
 				cache.put(key, blob);
 			}
 			if (blob && blob.size <= 256 * 1024 && !signal.aborted) { bind(r, blob, key); }
 		} catch { /* The original icon is the fallback. */ }
 		finally {
+			if (isPDF) { cover = false; }
 			jobs.delete(id);
 			r.controller = null;
 			if (!signal.aborted) { r.tried = true; }
@@ -232,10 +309,13 @@ function makeThumbnailObserver() {
 	}
 
 	function pump() {
+		if (suspended) { return; }
 		for (const r of visible) {
 			if (jobs.size + Number(encoding) >= thumbnailRequests || shown + jobs.size >= thumbnailLimit) { break; }
 			if (r.tried || r.url || jobs.has(r.file.id) || !current(r)) { continue; }
-			if (r.file.mime === "application/pdf" && !cache.hasPDF(r.epoch, r.file.id)) { continue; }
+			if (r.file.mime === "application/pdf" && cover) { continue; }
+			// Don't re-fetch search metadata on every refill while waiting.
+			if (r.deferred && !canRead(r, r.deferred)) { continue; }
 			const controller = new AbortController();
 			jobs.set(r.file.id, controller);
 			r.controller = controller;
@@ -251,7 +331,8 @@ function makeThumbnailObserver() {
 
 	function observe() {
 		stop();
-		traffic = 0;
+		resetTraffic();
+		if (suspended) { return; }
 		const next = new IntersectionObserver(entries => {
 			if (observer !== next) { return; }
 			// A fast scroll may cross both edges before the callback runs.
@@ -266,6 +347,7 @@ function makeThumbnailObserver() {
 				const r = records.get(target);
 				if (visible.size === thumbnailLimit) { break; }
 				if (r && r.scope === scope && r.intersecting && !visible.has(r)) {
+					r.deferred = 0;
 					r.tried = false;
 					visible.add(r);
 				}
@@ -285,22 +367,24 @@ function makeThumbnailObserver() {
 			release(r);
 			records.delete(card);
 		}
-		if (!group || scope === group) { traffic = 0; }
+		if (!group || scope === group) { resetTraffic(); }
 	}
 	function invalidate() {
 		revision++;
 		clear();
 		cache.clear();
 	}
-	function reset() { stop(); invalidate(); }
-	document.getElementById("drop-zone").addEventListener("scroll", () => { traffic = 0; }, { passive: true });
+	function reset() { suspended = false; stop(); invalidate(); }
 
 	return {
 		clear, reset, invalidate,
+		suspend() { suspended = true; stop(); resetTraffic(); },
+		resume() { suspended = false; observe(); },
 		watch(card, file, group = "files") {
 			if (!Number.isSafeInteger(file.size) || file.size <= 0 ||
+				(file.mime === "application/pdf" && file.size > PDF_PREVIEW_BYTES) ||
 				!(PreviewImage.supports(file.mime) || file.mime === "application/pdf") ||
-				(file.mime !== "image/jpeg" && file.mime !== "application/pdf" && file.size > thumbnailSourceLimit)) { return; }
+				(file.mime !== "image/jpeg" && file.mime !== "application/pdf" && file.size > thumbnailSourceCap(file.mime))) { return; }
 			const epoch = session.read()?.epoch;
 			const original = thumbnailKey(file, epoch);
 			const icon = card.querySelector(".file-icon svg, .catalog-icon svg");
@@ -313,13 +397,21 @@ function makeThumbnailObserver() {
 		rememberPDF(file, epoch, signal, canvas) {
 			if (file?.historical) { return; }
 			if (!file || signal.aborted || encoding || jobs.size >= thumbnailRequests || !owner(epoch) || !file.sha256 ||
-				!canvas.width || !canvas.height || Math.max(canvas.width, canvas.height) > 256) { return; }
+				!canvas.width || !canvas.height) { return; }
 			const key = thumbnailKey(file, epoch);
 			if (cache.get(key)) { return; }
 			const generation = revision;
 			encoding = true;
+			let small;
 			try {
-				canvas.toBlob(blob => {
+				const scale = 256 / Math.max(canvas.width, canvas.height);
+				if (scale < 1) {
+					small = document.createElement("canvas");
+					small.width = Math.max(1, Math.floor(canvas.width * scale));
+					small.height = Math.max(1, Math.floor(canvas.height * scale));
+					small.getContext("2d").drawImage(canvas, 0, 0, small.width, small.height);
+				}
+				(small || canvas).toBlob(blob => {
 					encoding = false;
 					if (blob && generation === revision && !signal.aborted && owner(epoch)) {
 						cache.put(key, blob);
@@ -330,6 +422,7 @@ function makeThumbnailObserver() {
 					pump();
 				}, "image/png");
 			} catch { encoding = false; }
+			finally { if (small) { small.width = small.height = 0; } }
 		},
 		stats: () => ({ ...cache.stats(), shown, jobs: jobs.size + Number(encoding), queued: visible.size, traffic }),
 	};

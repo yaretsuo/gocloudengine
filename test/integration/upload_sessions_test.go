@@ -386,3 +386,48 @@ func TestUploadSessionConcurrentQuotaAndTerminalRace(t *testing.T) {
 		require.Equal(t, http.StatusOK, h.call(t, http.MethodGet, "/api/v1/files/"+observed.FileID.String()+"/content", token, nil, "").Status)
 	}
 }
+
+func TestUploadNameDecision(t *testing.T) {
+	f := newRecoveryFixture(t)
+	h := versionHarness(t, f)
+	owner, token := h.userToken(t, 12)
+	_, other := h.userToken(t, 12)
+	folder := h.createFolder(t, token, "Target", "").ID
+	status, raw := h.upload(t, token, "Note.txt", []byte("first"), folder.String())
+	require.Equal(t, 201, status)
+	id := decodeJSON[fileJSON](t, raw).ID
+	intent := map[string]any{"name": "note.txt", "size": 6, "request_id": uuid.New(), "check_name": true}
+	// The root and another owner have independent namespaces.
+	for _, access := range []string{token, other} {
+		s := readSessionView(t, h, "POST", sessionAPI, access, intent, 201)
+		versionCall(t, h, access, "DELETE", sessionAPI+"/"+s.ID.String(), nil, 200)
+	}
+	intent["request_id"] = uuid.New()
+	intent["folder_id"] = folder
+	post := func(want int) []byte { return versionCall(t, h, token, "POST", sessionAPI, intent, want) }
+	var reply struct {
+		Conflict files.UploadNameConflict `json:"conflict"`
+	}
+	require.NoError(t, json.Unmarshal(post(409), &reply))
+	require.Equal(t, id, reply.Conflict.FileID)
+	require.Equal(t, "note (1).txt", reply.Conflict.Suggestion)
+	require.False(t, reply.Conflict.Ambiguous)
+	var count int
+	require.NoError(t, f.db.QueryRow("SELECT count(*) FROM upload_operations WHERE owner_id=$1 AND state='pending'", owner.ID).Scan(&count))
+	require.Zero(t, count)
+
+	intent["replace_file_id"], intent["expected_generation"] = id, reply.Conflict.Generation
+	delete(intent, "folder_id")
+	require.Contains(t, string(post(409)), "version_conflict")
+	intent["folder_id"] = folder
+	intent["size"] = 8
+	require.Contains(t, string(post(413)), "quota_exceeded")
+	intent["size"] = 6
+	replaceContent(t, h, token, id, 1, "x")
+	require.Contains(t, string(post(409)), "version_conflict")
+	intent["expected_generation"] = 2
+	s := decodeJSON[sessionView](t, post(201))
+	require.Equal(t, s.ID, decodeJSON[sessionView](t, post(201)).ID)
+	path := sessionAPI + "/" + s.ID.String()
+	versionCall(t, h, token, "DELETE", path, nil, 200)
+}

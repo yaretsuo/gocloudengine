@@ -58,7 +58,8 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
   location. Filters work without a name. Sort results and open their containing folder.
 - 🗑️ **Trash and restore** — restore files and folder trees during retention, permanently delete
   selected items or empty Trash. Storage is released as the janitor removes the data.
-- **File names** — uploads that conflict with an existing file are saved with a numbered suffix.
+- **File names** — on a name conflict, keep both files with a numbered suffix, replace the current
+  content with version history, or cancel the upload.
   Existing duplicates remain accessible by their own IDs.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.

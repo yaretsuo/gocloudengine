@@ -1904,6 +1904,8 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 #pdf-track button {
 	position: absolute;
 	inset-inline: 5px;
+	padding: 0;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 	display: grid;
 	place-items: center;
 	border: 2px solid transparent;
@@ -1913,7 +1915,8 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 #pdf-track button[aria-current="page"] { border-color: var(--accent); background: var(--accent-soft); }
 #pdf-track button:hover:not([aria-current="page"]) { border-color: var(--viewer-edge); }
 #pdf-track button:focus-visible { outline-offset: -2px; }
-#pdf-track canvas { max-width: 100%; max-height: 100%; border-radius: 6px; }
+#pdf-track canvas { display: block; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+#pdf-track button[data-unavailable] canvas { visibility: hidden; }
 #pdf-track span {
 	position: absolute;
 	inset-inline-end: 6px;
@@ -2634,7 +2637,19 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 .version-controls { display: flex; flex-wrap: wrap; gap: 2px; margin-block-start: var(--space-2); }
 .version-controls .btn { padding-inline: var(--space-2); }
 .version-controls .btn:last-child { color: var(--danger); }
-#versions-body input { width: 100%; margin-top: var(--space-3); }
+#conflict-description { display: grid; gap: var(--space-3); overflow-wrap: anywhere; }
+.version-picker {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	margin-top: var(--space-3);
+	padding: var(--space-2);
+	background: var(--accent-soft);
+	border: var(--border);
+	border-radius: 12px;
+}
+.version-picker button { flex: none; }
+.version-picker span { color: var(--muted); font-size: var(--type-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #versions-status { margin-top: var(--space-3); }
 @media (max-width: 560px) {
 	#versions { padding: 0; }

@@ -109,6 +109,7 @@ func (s *Sessions) Routes(r chi.Router) {
 func (s *Sessions) createHTTP(w http.ResponseWriter, r *http.Request) {
 	owner, _ := httpx.UserID(r.Context())
 	var in struct {
+		CheckName          bool       `json:"check_name"`
 		ReplaceFileID      *uuid.UUID `json:"replace_file_id,omitempty"`
 		ExpectedGeneration *int64     `json:"expected_generation,omitempty"`
 		RequestID          uuid.UUID  `json:"request_id"`
@@ -124,11 +125,20 @@ func (s *Sessions) createHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.Validation("file size is required"))
 		return
 	}
-	if (in.ReplaceFileID == nil) != (in.ExpectedGeneration == nil) || in.ReplaceFileID != nil && (*in.ReplaceFileID == uuid.Nil || *in.ExpectedGeneration < 1 || in.FolderID != nil) {
-		httpx.WriteError(w, r, apperr.Validation("replacement needs a file and generation, without a destination"))
+	if (in.ReplaceFileID == nil) != (in.ExpectedGeneration == nil) || in.ReplaceFileID != nil && (*in.ReplaceFileID == uuid.Nil || *in.ExpectedGeneration < 1 || (in.FolderID != nil && !in.CheckName)) {
+		httpx.WriteError(w, r, apperr.Validation("invalid replacement target, generation or destination"))
 		return
 	}
-	state, err := s.start(r.Context(), owner, in.RequestID, in.Name, in.FolderID, *in.Size, in.ReplaceFileID, in.ExpectedGeneration)
+	state, err := s.start(r.Context(), owner, in.RequestID, in.Name, in.FolderID, *in.Size, in.ReplaceFileID, in.ExpectedGeneration, in.CheckName)
+	var conflict *files.UploadNameConflict
+	if errors.As(err, &conflict) {
+		w.Header().Set("X-Upload-Error-Code", "name_conflict")
+		httpx.JSON(w, http.StatusConflict, map[string]any{
+			"error":    map[string]string{"code": "name_conflict", "message": conflict.Error()},
+			"conflict": conflict,
+		})
+		return
+	}
 	if err != nil {
 		writeSessionError(w, r, err)
 		return

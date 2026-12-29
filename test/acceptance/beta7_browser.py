@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
-from b7_e2e import BackendFixture, fill_login_email, totp
+from b7_e2e import BackendFixture, fill_login_email, small_pdf, totp
 
 ENGINE = os.environ.get("GCE_BETA7_BROWSER", "chromium")
 THUMBNAIL = base64.b64decode(
@@ -262,6 +262,9 @@ class Beta7(BackendFixture):
         page.unroute(pattern)
         page.reload()
         expect(row.locator(".upload-result")).to_contain_text("select the original file")
+        expect(row.locator(".upload-result")).to_contain_text("SHA-256")
+        writes = []
+        page.on("request", lambda r: writes.append(r.url) if "/parts/" in r.url or r.url.endswith("/finalize") else None)
         page.set_viewport_size({"width": 390, "height": 844})
         page.emulate_media(reduced_motion="reduce")
         page.locator("#theme-toggle").click()
@@ -272,10 +275,12 @@ class Beta7(BackendFixture):
             row.get_by_role("button", name="Resume", exact=True).click()
         picker.value.set_files({**original, "buffer": b"q" * len(payload)})
         expect(row.locator(".upload-result")).to_have_text("The selected file differs from the bytes already saved.")
+        self.assertEqual(writes, [])
         with page.expect_file_chooser() as picker:
             row.get_by_role("button", name="Resume", exact=True).click()
         picker.value.set_files(original)
         expect(row.locator(".upload-result")).to_have_text("Uploaded")
+        self.assertTrue(writes[0].endswith("/parts/1048576"))
         self.assertEqual(self.sql("SELECT encode(sha256,'hex') FROM files WHERE owner_id='"+self.owner+"'"), hashlib.sha256(payload).hexdigest())
 
     def test_offline_transfer_reconnects_to_the_same_session(self):
@@ -463,6 +468,18 @@ class Beta7(BackendFixture):
         page.locator("#item-submit").click()
         expect(page.locator("#directory-empty")).to_be_visible()
         expect(page.locator("#status")).to_have_text("3 of 3 sent to Trash")
+
+    def test_pdf_cover_before_preview(self):
+        requests = []
+        self.page.on("request", lambda r: requests.append(r.headers.get("range"))
+                     if r.url.endswith("/content") else None)
+        data = small_pdf()
+        self.upload("sample.pdf", data, "application/pdf")
+        image = self.page.locator("#file-list .file-thumbnail")
+        expect(image).to_be_visible(timeout=10000)
+        self.assertTrue(image.evaluate("async i => {await i.decode(); return i.naturalWidth > 0 && i.naturalWidth <= 256}"))
+        self.assertEqual(requests, [f"bytes=0-{len(data)-1}"])
+        self.assertTrue(self.page.evaluate("!preview.active && !preview.retiring"))
 
     def test_thumbnail_only_reads_a_bounded_range(self):
         requests = []

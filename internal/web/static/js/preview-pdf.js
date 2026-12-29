@@ -3,9 +3,11 @@
 const PDFViewer = (() => {
 	const Mi = 1024 * 1024;
 	const element = name => document.getElementById("pdf-" + name);
+	// On a scratch allocation failure leave room for a 6 MP scan and
+	// its successive half-size copies, even with a full sidebar.
 	const policy = constrained => constrained ?
-		{ maxPage: 6 * Mi, total: 8 * Mi, thumbs: 6, dpr: 1.5 } :
-		{ maxPage: 12 * Mi, total: 16 * Mi, thumbs: 12, dpr: 2 };
+		{ maxPage: 6 * Mi, total: 8 * Mi, thumbs: 6, dpr: 1.5, thumbDpr: 1, sidebarFallback: 128 * 1024 } :
+		{ maxPage: 12 * Mi, total: 16 * Mi, thumbs: 12, dpr: 2, thumbDpr: 1.5, sidebarFallback: 7 * Mi };
 
 	function pageNumber(value, total) {
 		const n = Number(value);
@@ -121,6 +123,8 @@ const PDFViewer = (() => {
 
 		reveal() {
 			if (this.pdf.sidebar.hidden) { return; }
+			// Establish the scroll range before jumping into a newly opened list.
+			this.track.style.height = this.pdf.doc.numPages * this.step + "px";
 			const top = (this.pdf.pageNumber - 1) * this.step;
 			if (top < this.list.scrollTop || top + this.step > this.list.scrollTop + this.list.clientHeight) {
 				this.list.scrollTop = Math.max(0, top - (this.list.clientHeight - this.step) / 2);
@@ -178,7 +182,7 @@ const PDFViewer = (() => {
 						const page = await awaitAbortable(pdf.doc.getPage(n), pdf.signal);
 						if (signal.aborted || !pdf.current() || this.rows.get(n) !== row) { return; }
 						const base = page.getViewport({ scale: 1 });
-						const scale = Math.min(1, 150 / base.width, (step - 20) / base.height);
+						const scale = Math.min(144 / base.width, (step - 22) / base.height);
 						const viewport = page.getViewport({ scale });
 						await pdf.paint(page, row.canvas, viewport, signal, true);
 						if (signal.aborted || !pdf.current() || this.rows.get(n) !== row) { return; }
@@ -187,9 +191,17 @@ const PDFViewer = (() => {
 							thumbnailObserver?.rememberPDF(pdf.view.file, pdf.view.epoch, pdf.signal, row.canvas);
 						}
 						if (n !== pdf.pageNumber) { page.cleanup?.(); }
-					} catch {
+					} catch (error) {
 						clearCanvas(row.canvas);
 						if (signal.aborted || !pdf.current()) { return; }
+						// Scanned pages can need more scratch space to downsample
+						// a thumbnail than to paint the full page. Rebalance once.
+						if (error instanceof CanvasLimit && !pdf.sidebarLimit) {
+							pdf.sidebarLimit = pdf.budget.sidebarFallback;
+							void pdf.draw();
+							return;
+						}
+						row.button.dataset.unavailable = "true";
 						row.ready = true;
 					}
 				}
@@ -228,12 +240,101 @@ const PDFViewer = (() => {
 		};
 	}
 
-	class Viewer {
+	class CanvasLimit extends Error {
+		constructor(remaining) {
+			super("Insufficient canvas budget");
+			this.remaining = remaining;
+		}
+	}
+
+	// Both the interactive viewer and a first-page card render use the
+	// same factory and account for every live canvas in their single slot.
+	class Surfaces {
+		constructor(canvas, constrained) {
+			this.canvas = canvas;
+			this.scratch = new Set();
+			this.budget = policy(constrained);
+		}
+
+		clearScratch() {
+			for (const canvas of this.scratch) { clearCanvas(canvas); }
+			this.scratch.clear();
+		}
+
+		allocate(canvas, width, height, limit) {
+			allocation({ width, height }, limit, 1);
+			const main = this.canvas.width * this.canvas.height;
+			let used = main;
+			for (const row of this.thumbs?.rows.values() || []) { used += row.canvas.width * row.canvas.height; }
+			for (const temp of this.scratch) { used += temp.width * temp.height; }
+			const remaining = this.budget.total - used - width * height;
+			if (remaining < 0) { throw new CanvasLimit(main + remaining); }
+			canvas.width = width;
+			canvas.height = height;
+		}
+
+		async paint(page, canvas, viewport, signal, thumb) {
+			// Zoom and search use CSS coordinates. Only the backing store
+			// density changes when high DPI or a scan needs more space.
+			const limit = thumb ? 128 * 1024 : this.sidebarLimit || this.budget.maxPage;
+			const { width, height } = viewport;
+			if (width > 16384 || height > 16384) { throw new PreviewDisplayError("PDF page exceeds the preview pixel limit"); }
+			// Reuse a successful density ceiling when zooming the same scan.
+			const pixels = !thumb && page === this.limitedPage ? Math.min(limit, this.pagePixels) : limit;
+			let dpr = Math.min(window.devicePixelRatio || 1, thumb ? this.budget.thumbDpr : this.budget.dpr,
+				16384 / width, 16384 / height, Math.sqrt(pixels / width / height));
+			for (let attempt = 0; ; attempt++) {
+				checkAbort(signal);
+				try {
+					await this.drawCanvas(page, canvas, viewport, signal, limit, dpr);
+					if (attempt && !this.sidebarLimit && canvas.width * canvas.height >= Mi) {
+						this.limitedPage = page;
+						this.pagePixels = canvas.width * canvas.height;
+					}
+					return;
+				} catch (error) {
+					if (thumb || !(error instanceof CanvasLimit)) { throw error; }
+					if (attempt >= 3) { throw new PreviewDisplayError("This page is too complex to preview."); }
+					// Leave room for the allocation that failed. A transparency
+					// layer may itself scale with the output, so bound the retry.
+					const ratio = Math.sqrt(error.remaining / canvas.width / canvas.height);
+					dpr *= ratio > 0 ? Math.min(.95, ratio * .99) : .65;
+				} finally {
+					// A cancelled or failed PDF.js render can leave scratch
+					// surfaces behind, including full-resolution scanned pages.
+					this.clearScratch();
+				}
+			}
+		}
+
+		async drawCanvas(page, canvas, viewport, signal, limit, dpr) {
+			const { width, height } = allocation(viewport, limit, dpr);
+			clearCanvas(canvas);
+			this.allocate(canvas, width, height, limit);
+			canvas.style.width = Math.floor(viewport.width) + "px";
+			canvas.style.height = Math.floor(viewport.height) + "px";
+			const ctx = canvas.getContext("2d");
+			if (!ctx) { throw new PreviewDisplayError("Canvas is not supported in this browser."); }
+			ctx.setTransform(1, 0, 0, 1, 0, 0);
+			ctx.clearRect(0, 0, width, height);
+			const task = page.render({ canvas, viewport, transform: [dpr, 0, 0, dpr, 0, 0] });
+			this.renderTask = task;
+			const cancel = () => task.cancel();
+			signal.addEventListener("abort", cancel, { once: true });
+			try { await awaitAbortable(task.promise, signal); }
+			finally {
+				signal.removeEventListener("abort", cancel);
+				if (this.renderTask === task) { this.renderTask = null; }
+			}
+		}
+	}
+
+	class Viewer extends Surfaces {
 		constructor(view) {
+			super(element("canvas"), imageBudgetConstrained());
 			this.kind = "pdf";
 			this.view = view;
 			this.signal = view.controller.signal;
-			this.canvas = element("canvas");
 			this.scroll = element("scroll");
 			this.sidebar = element("sidebar");
 			this.pdfLoadingTask = this.doc = this.renderTask = null;
@@ -242,8 +343,6 @@ const PDFViewer = (() => {
 			this.minScale = .25;
 			this.mode = "width";
 			this.scheduler = new Scheduler();
-			this.scratch = new Set();
-			this.budget = policy(imageBudgetConstrained());
 			this.signal.addEventListener("abort", () => this.dispose(), { once: true });
 		}
 
@@ -256,7 +355,7 @@ const PDFViewer = (() => {
 			this.observer?.disconnect();
 			this.thumbs?.clear();
 			this.viewport = null;
-			this.page = null;
+			this.page = this.limitedPage = null;
 			this.renderTask = null;
 			this.doc = null;
 			clearCanvas(this.canvas);
@@ -321,7 +420,13 @@ const PDFViewer = (() => {
 			element("sidebar-toggle").setAttribute("aria-expanded", String(visible));
 			this.syncSidebar();
 			if (visible) { this.thumbs.reveal(); }
-			else { this.thumbs.clear(); }
+			else {
+				this.thumbs.clear();
+				if (this.sidebarLimit) {
+					this.sidebarLimit = null;
+					void this.draw();
+				}
+			}
 		}
 
 		syncSidebar() {
@@ -423,6 +528,7 @@ const PDFViewer = (() => {
 		constrain() {
 			if (this.budget.dpr <= 1.5) { return false; }
 			this.budget = policy(true);
+			this.sidebarLimit = null;
 			this.clearScratch();
 			this.thumbs?.clear();
 			if (this.doc) {
@@ -466,44 +572,6 @@ const PDFViewer = (() => {
 			catch (error) { failPreview(this.view, error); }
 		}
 
-		clearScratch() {
-			for (const canvas of this.scratch) { clearCanvas(canvas); }
-			this.scratch.clear();
-		}
-
-		allocate(canvas, width, height, limit) {
-			allocation({ width, height }, limit, 1);
-			let used = this.canvas.width * this.canvas.height;
-			for (const row of this.thumbs?.rows.values() || []) { used += row.canvas.width * row.canvas.height; }
-			for (const temp of this.scratch) { used += temp.width * temp.height; }
-			if (used + width * height > this.budget.total) { throw new PreviewDisplayError("PDF canvas budget exceeded."); }
-			canvas.width = width;
-			canvas.height = height;
-		}
-
-		async paint(page, canvas, viewport, signal, thumb) {
-			if (imageBudgetConstrained() && this.constrain()) { return; }
-			const dpr = Math.min(window.devicePixelRatio || 1, this.budget.dpr);
-			const { width, height } = allocation(viewport, thumb ? 128 * 1024 : this.budget.maxPage, dpr);
-			clearCanvas(canvas);
-			this.allocate(canvas, width, height, thumb ? 128 * 1024 : this.budget.maxPage);
-			canvas.style.width = Math.floor(viewport.width) + "px";
-			canvas.style.height = Math.floor(viewport.height) + "px";
-			const ctx = canvas.getContext("2d");
-			if (!ctx) { throw new PreviewDisplayError("Canvas is not supported in this browser."); }
-			ctx.setTransform(1, 0, 0, 1, 0, 0);
-			ctx.clearRect(0, 0, width, height);
-			const task = page.render({ canvas, viewport, transform: [dpr, 0, 0, dpr, 0, 0] });
-			this.renderTask = task;
-			const cancel = () => task.cancel();
-			signal.addEventListener("abort", cancel, { once: true });
-			try { await awaitAbortable(task.promise, signal); }
-			finally {
-				signal.removeEventListener("abort", cancel);
-				if (this.renderTask === task) { this.renderTask = null; }
-			}
-		}
-
 		render() {
 			const id = ++this.renderId;
 			const n = this.pageNumber;
@@ -520,9 +588,11 @@ const PDFViewer = (() => {
 				this.scale = scaleFor(base, this.mode, this.scale, width, height);
 				this.minScale = Math.min(.25, this.scale, this.minScale);
 				const viewport = page.getViewport({ scale: this.scale, rotation });
+				if (imageBudgetConstrained() && this.constrain()) { return; }
 				await this.paint(page, this.canvas, viewport, signal, false);
 				if (signal.aborted || !this.current() || this.renderId !== id) { return; }
 				if (this.page && this.page !== page) { this.page.cleanup?.(); }
+				if (this.limitedPage !== page) { this.limitedPage = null; }
 				this.page = page;
 				this.viewport = viewport;
 				this.published = id;
@@ -533,11 +603,14 @@ const PDFViewer = (() => {
 					sheet.style.height = this.canvas.style.height;
 				}
 				updatePDFControls(this);
+				if (n === 1 && !this.rotation && !this.protectedDocument && typeof thumbnailObserver !== "undefined") {
+					thumbnailObserver?.rememberPDF(this.view.file, this.view.epoch, this.signal, this.canvas);
+				}
 				this.thumbs?.reveal();
 				void this.search?.highlight();
 			});
 		}
 	}
 
-	return { Viewer, Scheduler, policy, allocation, pageNumber, scaleFor, canvasFactory };
+	return { Viewer, Surfaces, Scheduler, policy, allocation, pageNumber, scaleFor, canvasFactory };
 })();

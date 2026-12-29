@@ -20,10 +20,12 @@ secrets and public origin. See [upgrade checks](UPGRADE.md).
 The fullscreen viewer supports image galleries, PDF navigation and search,
 native media and bounded text. Codec support depends on the browser. Large PDFs
 can generate repeated thumbnail requests. Cached metadata can still be revalidated.
-Resume transfers from the confirmed offset. ZIP downloads restart with a new ticket.
+After reload, reselect the original file. Resume checks the confirmed
+prefix with SHA-256 before sending the remaining bytes. ZIP downloads restart with a new ticket.
 
 [Search](ADVANCED_SEARCH.md) sees current files and can change between pages.
-Existing files start with one version. A normal name collision still gets a suffix.
+Existing files start with one version. For a matching file in the same folder,
+choose Keep both, Replace or Cancel. Keep both adds a numeric suffix.
 Explicit replacement and restore invalidate shares. Up to ten previous versions
 remain available for 30 days each, including time in Trash. Budget quota for
 history, pending uploads and delayed cleanup. [Version rules](FILE_VERSIONS.md)

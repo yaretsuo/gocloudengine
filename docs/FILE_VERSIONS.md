@@ -1,7 +1,11 @@
 # File version history
 
 **Replace file** uses the resumable upload pipeline and preserves the logical file ID,
-name, folder, creation time and star. Normal uploads retain their collision policy.
+name, folder, creation time and star.
+
+When uploading a matching name in the same folder, choose **Keep both** to
+create a separate file with a free suffix, **Replace** to save the previous version,
+or **Cancel**. Both upload choices reserve the full incoming size.
 Search, Copy and ZIP see only current content. Replacement and restore update
 modification time and revoke public links. Only the owner can read history.
 Readers already streaming an authorized object may finish that object.
@@ -21,8 +25,16 @@ The ordinary file count limit applies separately to current files.
 
 ## API
 
-All paths below are under `/api/v1`. Fetch the file to obtain `generation`.
-For a replacement, add `replace_file_id` and `expected_generation` to the normal
+All paths below are under `/api/v1`. The browser sets `check_name: true` on
+`POST /upload-sessions`. A `409 name_conflict` response includes the current
+file ID, generation and suggested name. It creates no session. To keep both,
+omit the check. Publication selects the available suffix under the owner lock,
+including if a concurrent upload took the suggested name. To replace, keep
+the check and original destination and include the returned file ID and
+generation. Legacy duplicates require the individual file's Replace action.
+
+For a direct replacement, fetch the file to obtain `generation`.
+Add `replace_file_id` and `expected_generation` to the normal
 `POST /upload-sessions` request, omitting the destination. Use the same request ID
 for retries. Check the terminal session state after finalize. A competing writer
 can cause an asynchronous `version_conflict`. Refresh and ask the user to confirm

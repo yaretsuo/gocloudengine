@@ -77,7 +77,7 @@ func (s *Sessions) isVerifying(id uuid.UUID) bool {
 	return s.active[id] != nil
 }
 
-func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name string, folder *uuid.UUID, size int64, target *uuid.UUID, generation *int64) (files.UploadSession, error) {
+func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name string, folder *uuid.UUID, size int64, target *uuid.UUID, generation *int64, checkName bool) (files.UploadSession, error) {
 	if s.ctx.Err() != nil {
 		return files.UploadSession{}, files.UploadUnavailable()
 	}
@@ -91,10 +91,18 @@ func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name s
 	if !s.globalRate.Allow() || !s.creation.Allow(owner.String()) {
 		return files.UploadSession{}, apperr.New(http.StatusTooManyRequests, "rate_limited", "too many upload session requests")
 	}
+	destination := folder
+	if target != nil {
+		folder = nil // The logical file owns the destination for a replacement.
+	}
 	id := uuid.New()
 	in := files.UploadIntent{FileID: uuid.New(), StorageKey: storage.NewKey(), Name: name, FolderID: folder,
 		TTL: s.settings.Lifetime, ReserveBytes: size,
-		Session: &files.UploadSessionIntent{ReplaceFileID: target, ExpectedGeneration: generation, RequestID: requestID, Size: size, ChunkBytes: s.settings.ChunkBytes, IdleTimeout: s.settings.IdleTimeout}}
+		Session: &files.UploadSessionIntent{
+			CheckName: checkName, ConflictFolder: destination, ReplaceFileID: target, ExpectedGeneration: generation,
+			RequestID: requestID, Size: size, ChunkBytes: s.settings.ChunkBytes, IdleTimeout: s.settings.IdleTimeout,
+		},
+	}
 	admission, stop := context.WithTimeout(ctx, s.policy.AdmissionTimeout)
 	session, err := s.journal.StartSession(admission, owner, id, in, s.maxBytes)
 	stop()
@@ -102,7 +110,8 @@ func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name s
 		return session, nil
 	}
 	var app *apperr.Error
-	if errors.As(err, &app) {
+	var conflict *files.UploadNameConflict
+	if errors.As(err, &app) || errors.As(err, &conflict) {
 		return files.UploadSession{}, err
 	}
 	resolution, stop := s.resolution(ctx)

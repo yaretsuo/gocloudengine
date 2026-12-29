@@ -148,3 +148,30 @@ test("scratch canvas reset and destruction account for all simultaneous surfaces
 	pdf.current = () => false;
 	assert.throws(() => factory.create(1, 1), { name: "AbortError" });
 });
+
+test("zoom preserves CSS dimensions and releases scratch surfaces before retry", async () => {
+	const { Surfaces, canvasFactory } = vm.runInContext("PDFViewer", context);
+	const canvas = () => ({ width: 0, height: 0, style: {}, getContext: () => ({ setTransform() {}, clearRect() {} }) });
+	context.window = { devicePixelRatio: 2 };
+	context.document = { createElement: canvas };
+	const main = canvas();
+	const pdf = new Surfaces(main, false);
+	pdf.current = () => true;
+	const factory = new (canvasFactory(pdf))();
+	const attempts = [];
+	const page = {
+		render() {
+			attempts.push(main.width * main.height);
+			factory.create(2134, 2898);
+			return { promise: Promise.resolve() };
+		},
+	};
+	const viewport = { width: 2048, height: 2780 };
+	await pdf.paint(page, main, viewport, new AbortController().signal, false);
+	assert.equal(attempts.length, 2);
+	assert.ok(attempts[0] <= pdf.budget.maxPage);
+	assert.ok(attempts[1] + 2134 * 2898 <= pdf.budget.total);
+	assert.equal(main.style.width, "2048px");
+	assert.equal(main.style.height, "2780px");
+	assert.equal(pdf.scratch.size, 0);
+});

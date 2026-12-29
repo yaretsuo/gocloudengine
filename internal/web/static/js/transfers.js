@@ -138,7 +138,9 @@ function uploadErrorMessage(code, fallback = "The server could not confirm the u
 
 function responseError(response) {
 	const code = response.data?.error?.code ?? response.code;
-	return transferError(code, uploadErrorMessage(code, response.data?.error?.message || `Upload request failed (HTTP ${response.status}).`), response.status);
+	const error = transferError(code, uploadErrorMessage(code, response.data?.error?.message || `Upload request failed (HTTP ${response.status}).`), response.status);
+	if (response.status === 409 && code === "name_conflict") { error.conflict = response.data?.conflict; }
+	return error;
 }
 
 function canRetry(error) {
@@ -221,6 +223,7 @@ function validSession(remote) {
 		Number.isSafeInteger(remote.size) && remote.size >= 0 &&
 		Number.isSafeInteger(remote.confirmed_bytes) && remote.confirmed_bytes >= 0 && remote.confirmed_bytes <= remote.size &&
 		Number.isSafeInteger(remote.chunk_bytes) && remote.chunk_bytes >= 1 && remote.chunk_bytes <= 64 * 1024 ** 2 &&
+		(remote.confirmed_bytes === remote.size || remote.confirmed_bytes % remote.chunk_bytes === 0) &&
 		/^[0-9a-f]{64}$/.test(remote.prefix_sha256);
 }
 
@@ -229,7 +232,7 @@ function acceptSession(transfer, remote) {
 	const previous = transfer.remote;
 	if (!validSession(remote) || transfer.size !== remote.size || (remote.folder_id ?? null) !== (transfer.folderId ?? null) ||
 		remote.replace_file_id !== transfer.target || remote.expected_generation !== transfer.expectedGeneration ||
-		(previous && (previous.id !== remote.id || previous.chunk_bytes !== remote.chunk_bytes ||
+		(previous && (previous.id !== remote.id || previous.name !== remote.name || previous.chunk_bytes !== remote.chunk_bytes ||
 			previous.confirmed_bytes > remote.confirmed_bytes))) {
 		throw transferError("invalid_session", "The server returned an invalid upload session.");
 	}
@@ -250,7 +253,7 @@ function applyUploadOutcome(transfer, remote) {
 	case "committed":
 		updateTransfer(transfer, "complete", remote.published_name && remote.published_name !== transfer.name
 			? `Uploaded as ${remote.published_name}` : "Uploaded");
-		transfer.file = null;
+		transfer.file = transfer.verifiedFile = null;
 		transferChannel?.postMessage(remote.id);
 		if (transfer.target) { versionChanged(transfer.target); }
 		else if (baseView === "home" && transfer.folderId === null) { void loadHomeFiles(); }
@@ -260,7 +263,7 @@ function applyUploadOutcome(transfer, remote) {
 	case "aborted":
 	case "expired":
 		updateTransfer(transfer, "closed", remote.failure_code === "version_conflict" ? "File changed. Choose Replace file again." : remote.state === "expired" || remote.failure_code === "expired" ? "Session expired" : "Cancelled");
-		transfer.file = null;
+		transfer.file = transfer.verifiedFile = null;
 		transferChannel?.postMessage(remote.id);
 		return true;
 	default:
@@ -273,15 +276,17 @@ async function verifySelectedPrefix(transfer, remote, signal) {
 	if (!file || file.size !== remote.size || (transfer.reselected && file.name.trim().normalize("NFC") !== remote.name)) {
 		throw transferError("wrong_file", "Choose the original file with the same name and size.");
 	}
+	if (transfer.verifiedFile !== file) { transfer.verified = null; transfer.verifiedFile = file; }
 	if (transfer.verified?.confirmed_bytes === remote.confirmed_bytes && transfer.verified.prefix_sha256 === remote.prefix_sha256) { return; }
 	if (!remote.confirmed_bytes) {
+		if (remote.prefix_sha256 !== "00".repeat(32)) { throw transferError("invalid_session", "Invalid empty upload prefix."); }
 		transfer.verified = remote;
 		return;
 	}
 	if (!crypto.subtle) {
 		throw transferError("wrong_file", "File verification requires HTTPS or localhost.");
 	}
-	updateTransfer(transfer, "preparing", "Checking the selected file…");
+	updateTransfer(transfer, "preparing", "Checking saved bytes with SHA-256…");
 	const previous = transfer.verified?.confirmed_bytes < remote.confirmed_bytes ? transfer.verified : null;
 	let offset = previous?.confirmed_bytes || 0;
 	const hex = previous?.prefix_sha256 || "00".repeat(32);
@@ -289,7 +294,9 @@ async function verifySelectedPrefix(transfer, remote, signal) {
 	while (offset < remote.confirmed_bytes) {
 		checkAbort(signal);
 		const end = Math.min(offset + remote.chunk_bytes, remote.confirmed_bytes);
-		const bytes = await file.slice(offset, end).arrayBuffer();
+		let bytes;
+		try { bytes = await file.slice(offset, end).arrayBuffer(); }
+		catch { throw transferError("wrong_file", "Cannot read this file. Select the original file again."); }
 		checkAbort(signal);
 		const part = await crypto.subtle.digest("SHA-256", bytes);
 		const pair = new Uint8Array(64);
@@ -297,6 +304,10 @@ async function verifySelectedPrefix(transfer, remote, signal) {
 		pair.set(new Uint8Array(part), 32);
 		chain = new Uint8Array(await crypto.subtle.digest("SHA-256", pair));
 		offset = end;
+		checkAbort(signal);
+		if (offset < remote.confirmed_bytes && transfer.result) {
+			transfer.result.textContent = `Checking saved bytes with SHA-256… ${Math.floor(100 * offset / remote.confirmed_bytes)}%`;
+		}
 	}
 	checkAbort(signal);
 	if ([...chain].map(byte => byte.toString(16).padStart(2, "0")).join("") !== remote.prefix_sha256) {
@@ -465,11 +476,76 @@ async function finalizeTransfer(transfer, remote, signal) {
 	}
 }
 
+// The transfer pump serializes prompts. No upload or reservation exists
+// while the user is deciding. Aborting a transfer also closes its prompt.
+function resolveUploadConflict(transfer, conflict, signal) {
+	checkAbort(signal);
+	if (!ownsTransfer(transfer)) { throw abortError(); }
+	if (!transferID.test(conflict.file_id) || !Number.isSafeInteger(conflict.generation) || conflict.generation < 1 ||
+		!conflict.name || !conflict.suggestion) { throw transferError("invalid_session", "Invalid file conflict."); }
+	const dialog = document.getElementById("upload-conflict");
+	const trigger = document.activeElement;
+	const name = document.getElementById("conflict-name");
+	const copy = document.getElementById("conflict-copy");
+	name.textContent = conflict.name;
+	copy.textContent = conflict.suggestion;
+	dialog.querySelector('[value="replace"]').disabled = !!conflict.ambiguous;
+	document.getElementById("conflict-replace").hidden = !!conflict.ambiguous;
+	document.getElementById("conflict-ambiguous").hidden = !conflict.ambiguous;
+	updateTransfer(transfer, "preparing", "Waiting for your choice…");
+	return new Promise(resolve => {
+		const finish = choice => {
+			signal.removeEventListener("abort", cancel);
+			dialog.onclick = dialog.oncancel = null;
+			hideDialog(dialog, trigger);
+			name.textContent = copy.textContent = "";
+			resolve(choice);
+		};
+		const cancel = () => finish("cancel");
+		dialog.oncancel = event => { event.preventDefault(); cancel(); };
+		dialog.onclick = event => {
+			if (event.target === dialog) { cancel(); }
+			else if (event.target.matches("button")) { finish(event.target.value); }
+		};
+		showDialog(dialog);
+		dialog.querySelector('[value="keep"]').focus();
+		signal.addEventListener("abort", cancel, { once: true });
+	});
+}
+
+async function startTransferSession(transfer, signal) {
+	try { return await createUpload(transfer, signal); }
+	catch (error) {
+		if (!error.conflict || !transfer.checkName || transfer.target) { throw error; }
+		transfer.createAttempted = false;
+		const choice = await resolveUploadConflict(transfer, error.conflict, signal);
+		checkAbort(signal);
+		if (!ownsTransfer(transfer)) { throw abortError(); }
+		if (choice === "replace") {
+			transfer.target = error.conflict.file_id;
+			transfer.expectedGeneration = error.conflict.generation;
+			transfer.conflictFolder = transfer.folderId;
+			transfer.folderId = null;
+		} else if (choice === "keep") {
+			transfer.checkName = false;
+		} else {
+			transfer.file = null;
+			updateTransfer(transfer, "closed", "Cancelled");
+			return null;
+		}
+		return createUpload(transfer, signal);
+	}
+}
+
 async function createUpload(transfer, signal) {
 	return retryTransfer(transfer, signal, async () => {
 		updateTransfer(transfer, "preparing", "Creating upload session…");
 		const options = {
-			method: "POST", body: JSON.stringify({ request_id: transfer.requestID, name: transfer.name, size: transfer.size, folder_id: transfer.folderId, replace_file_id: transfer.target, expected_generation: transfer.expectedGeneration }),
+			method: "POST", body: JSON.stringify({
+				request_id: transfer.requestID, name: transfer.name, size: transfer.size,
+				folder_id: transfer.conflictFolder ?? transfer.folderId, check_name: transfer.checkName,
+				replace_file_id: transfer.target, expected_generation: transfer.expectedGeneration,
+			}),
 		};
 		const attempted = transfer.createAttempted;
 		transfer.createAttempted = true;
@@ -490,7 +566,9 @@ async function runTransfer(transfer, signal) {
 	updateTransfer(transfer, "preparing", "Checking upload…");
 	const fresh = !transfer.remote;
 	if (fresh) {
-		const remote = acceptSession(transfer, await createUpload(transfer, signal));
+		const created = await startTransferSession(transfer, signal);
+		if (!created) { return; }
+		const remote = acceptSession(transfer, created);
 		if (applyUploadOutcome(transfer, remote)) { return; }
 	}
 	return withUploadLock(transfer, signal, async () => {
@@ -533,7 +611,7 @@ function pumpTransfers() {
 			return;
 		}
 		if (error.code === "wrong_file" || error.code === "part_conflict") {
-			transfer.file = null;
+			transfer.file = transfer.verifiedFile = null;
 			transfer.verified = null;
 		}
 		if (!transfer.remote && !canRetry(error) && (error.status || error.code?.startsWith("resource_"))) {
@@ -541,7 +619,7 @@ function pumpTransfers() {
 		}
 		if (error.code === "upload_expired" || (transfer.remote && error.status === 404)) {
 			rememberTransfer(transfer, false);
-			transfer.file = null;
+			transfer.file = transfer.verifiedFile = null;
 			updateTransfer(transfer, "closed", "Session expired or unavailable");
 			return;
 		}
@@ -595,7 +673,7 @@ async function cancelTransfer(transfer) {
 			}
 		} else {
 			updateTransfer(transfer, "closed", "Cancelled");
-			transfer.file = null;
+			transfer.file = transfer.verifiedFile = null;
 		}
 	} catch (error) {
 		if (ownsTransfer(transfer)) { updateTransfer(transfer, "recovery", errorMessage(error)); }
@@ -723,6 +801,9 @@ function createTransfer({ file, remote, folderId, destination, epoch, target = r
 	}
 	const picker = row.querySelector("input");
 	const enqueue = () => {
+		// Explicit Resume must recheck the complete server-confirmed prefix,
+		// including when the original File object survived a pause.
+		transfer.verified = null;
 		transfer.action = null;
 		updateTransfer(transfer, "queued", "Queued");
 		pumpTransfers();
@@ -733,7 +814,6 @@ function createTransfer({ file, remote, folderId, destination, epoch, target = r
 		if (!selected || !ownsTransfer(transfer) || transfer.controller || transfer.resume.hidden) { return; }
 		transfer.file = selected;
 		transfer.reselected = true;
-		transfer.verified = null;
 		enqueue();
 	});
 	transfer.pause.addEventListener("click", () => {
@@ -773,6 +853,7 @@ function startUpload(files, destination, newFile = false) {
 	for (const file of files) {
 		const transfer = createTransfer({ file, folderId: destination.folderId, destination: destination.name, epoch: destination.epoch, target: destination.target, expectedGeneration: destination.generation });
 		transfer.newFile = newFile;
+		transfer.checkName = !newFile && !transfer.target;
 		if (!Number.isSafeInteger(file.size)) { updateTransfer(transfer, "failed", "This browser cannot address all bytes of the file."); }
 		else { updateTransfer(transfer, "queued", "Queued"); }
 	}
@@ -800,7 +881,7 @@ async function restoreTransfers(owner, epoch) {
 				updateTransfer(transfer, "queued", "Checking verification…");
 				pumpTransfers();
 			} else {
-				updateTransfer(transfer, "recovery", ready ? "Ready for server verification" : "Recovery required · select the original file to resume");
+				updateTransfer(transfer, "recovery", ready ? "Ready for server verification" : "After a reload, select the original file again. Resume checks the saved bytes with SHA-256 before continuing.");
 			}
 		}
 		rememberTransfer(transfer, !["complete", "closed"].includes(transfer.phase));
@@ -840,7 +921,7 @@ function discardTransfers() {
 		clearTimeout(t.stallTimer);
 		t.controller?.abort();
 		t.refreshing?.abort();
-		t.file = null;
+		t.file = t.verifiedFile = null;
 		t.row.remove();
 	}
 	transfers.length = 0;

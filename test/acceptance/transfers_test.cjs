@@ -74,8 +74,9 @@ test("ETA needs stable measurements, a known size and active transmission", () =
 test("partial commits, changed session, folder and rollback are rejected", () => {
 	const { c, t } = setup();
 	assert.equal(c.validSession(remote("committed", 3)), false);
+	assert.equal(c.validSession(remote("pending", 2)), false);
 	c.acceptSession(t, remote("pending", 3));
-	for (const change of [{ id: id.slice(0, -1) + "2" }, { folder_id: id }, { confirmed_bytes: 0 }, { chunk_bytes: 4 }]) {
+	for (const change of [{ id: id.slice(0, -1) + "2" }, { folder_id: id }, { name: "other" }, { confirmed_bytes: 0 }, { chunk_bytes: 4 }]) {
 		assert.throws(() => c.acceptSession(t, { ...t.remote, ...change }), { code: "invalid_session" });
 	}
 });
@@ -175,4 +176,19 @@ test("exclusive takeover refuses a busy lock and checks epoch inside lock", asyn
 	delete c.navigator.locks;
 	await assert.rejects(c.withUploadLock(t, signal, send), { code: "coordination" });
 	assert.equal(writes, 0);
+});
+
+test("a new selection cannot inherit a verified multi-part prefix", async () => {
+	const { c, t, signal } = setup();
+	const hash = bytes => createHash("sha256").update(bytes).digest();
+	const r = { ...remote("pending", 6), size: 9 };
+	const first = hash(Buffer.concat([Buffer.alloc(32), hash("abc")]));
+	r.prefix_sha256 = hash(Buffer.concat([first, hash("def")])).toString("hex");
+	t.reselected = true;
+	t.file = new File(["abcdefghi"], "test");
+	await c.verifySelectedPrefix(t, r, signal);
+	t.file = new File(["abcDefghi"], "test");
+	await assert.rejects(c.verifySelectedPrefix(t, r, signal), { code: "wrong_file" });
+	t.file = new File(["abcdef"], "test");
+	await assert.rejects(c.verifySelectedPrefix(t, r, signal), { code: "wrong_file" });
 });
