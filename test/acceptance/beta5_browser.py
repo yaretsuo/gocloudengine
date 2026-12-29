@@ -102,7 +102,7 @@ class Beta5(BackendFixture):
         expect(page.locator("#search-count")).to_have_text("152 results")
         expect(rows.filter(has_text="needle-1.txt")).to_contain_text("/Needle folder/needle-1.txt")
         page.get_by_role("button", name="needle-1.txt", exact=True).press("Enter")
-        expect(page.get_by_role("dialog", name="File information")).to_be_visible()
+        expect(page.get_by_role("dialog", name="Text Preview", exact=True)).to_be_visible()
         expect(page.locator("#preview-file-name")).to_have_text("needle-1.txt")
         page.keyboard.press("Escape")
         expect(page.get_by_role("button", name="needle-1.txt", exact=True)).to_be_focused()

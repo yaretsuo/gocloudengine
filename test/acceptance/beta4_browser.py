@@ -238,7 +238,7 @@ class Beta4(BackendFixture):
 
         self.page.route(pattern, delay_part, times=1)
         self.page.locator("#file-input").set_input_files([small_file("one.txt"), small_file("two.txt")])
-        expect(self.page.locator(".upload-result")).to_have_text([re.compile(r"^(Uploading…|Awaiting server confirmation)$"), "Waiting"])
+        expect(self.page.locator(".upload-result")).to_have_text([re.compile(r"^(Uploading…|Awaiting server confirmation)$"), "Queued"])
         self.root()
         self.open_folder("Other")
         expect(self.page.locator("#file-count")).to_have_text("0")
@@ -318,7 +318,7 @@ class Beta4(BackendFixture):
         trigger = page.get_by_role("button", name="Actions for preview.pdf")
         trigger.press("Enter")
         expect(page.get_by_role("menuitem", name="Preview", exact=True)).to_be_focused()
-        for label in ("Download", "Rename", "Move", "Copy", "Star", "Share"):
+        for label in ("Download", "Replace file", "Version history", "Rename", "Move", "Copy", "Star", "Share"):
             page.keyboard.press("ArrowDown")
             expect(page.get_by_role("menuitem", name=label, exact=True)).to_be_focused()
         page.keyboard.press("Enter")

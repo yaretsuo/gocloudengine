@@ -477,7 +477,7 @@ class DirectoryUX(BackendFixture):
         expect(page.get_by_role("progressbar", name="Storage usage")).to_have_attribute("aria-valuenow", "100")
         expect(page.locator("#folder-list > .file-card")).to_have_count(200)
         expect(page.locator("#file-list > .file-card")).to_have_count(100)
-        exact_file = page.locator("#file-list .file-card").filter(has=page.get_by_role("button", name="exact.txt", exact=True))
+        exact_file = page.locator("#file-list .file-card").filter(has=page.get_by_role("button", name="Preview exact.txt", exact=True))
         expect(exact_file.locator(".file-size")).to_be_hidden()
         name = exact_file.locator(".card-open")
         name.press("Shift+F10")

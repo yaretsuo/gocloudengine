@@ -30,7 +30,10 @@ class WorkspaceE2E(BackendFixture):
         return getattr(cls.playwright, engine).launch()
 
     def item(self, name):
-        return self.page.get_by_role("button", name=name, exact=True)
+        # Previewable drive cards include the action in their accessible name.
+        exact = self.page.get_by_role("button", name=name, exact=True)
+        preview = self.page.get_by_role("button", name="Preview " + name, exact=True)
+        return exact.or_(preview.and_(self.page.locator(".card-open")))
 
     def upload(self, name, data):
         self.page.locator("#file-input").set_input_files(
