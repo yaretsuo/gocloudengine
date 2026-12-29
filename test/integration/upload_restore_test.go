@@ -70,8 +70,9 @@ func TestUploadPairedBackupRestoreRehearsal(t *testing.T) {
 	require.NoError(t, err)
 	var modified time.Time
 	require.NoError(t, s.db.QueryRow("SELECT modified_at FROM files WHERE id=$1", legacy.ID).Scan(&modified))
-	h := newDBHarness(t, s.db, s.blobs, nil, false)
+	h := versionHarness(t, s)
 	token := fixtureAccessToken(t, s.db, s.owner)
+	replaceContent(t, h, token, committed.FileID, 1, "payload")
 	requireDownloadAndShare(t, h, committed.FileID, token, payload)
 	requireDownloadAndShare(t, h, legacy.ID, token, payload)
 	h.server.Close() // quiescent writers, handlers, and no workers in fixture
@@ -108,7 +109,8 @@ func TestUploadPairedBackupRestoreRehearsal(t *testing.T) {
 	requireDownloadAndShare(t, h, legacy.ID, token, payload)
 	var rows int
 	require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM upload_operations`).Scan(&rows))
-	require.Equal(t, 3, rows)
+	require.Equal(t, 4, rows)
+	require.Equal(t, "payload", string(versionCall(t, h, token, "GET", "/api/v1/files/"+committed.FileID.String()+"/versions/"+committed.FileID.String()+"/content", nil, 200)))
 	waitRecoveryExpiry(t, s.db, pending.ExpiresAt)
 	w := s.worker(t, s.repo, restored, recoveryPolicy())
 	require.NoError(t, w.RunOnce(t.Context()))
@@ -133,6 +135,7 @@ func TestUploadMigrationDownUpOnDisposableSchema(t *testing.T) {
 	// No operations have ever existed in this disposable schema. Down 8 is
 	// destructive and is NOT an allowable production rollback after activation.
 	require.NoError(t, database.GuardUploadRollback(t.Context(), s.db))
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 20
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 19
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 17

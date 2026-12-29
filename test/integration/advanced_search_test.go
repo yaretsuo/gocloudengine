@@ -23,7 +23,7 @@ func TestSearchSchema19(t *testing.T) {
 	require.NoError(t, err)
 	snapshot := func() string {
 		var data string
-		require.NoError(t, db.QueryRow(`SELECT ((to_jsonb(f)-'modified_at')::text || (to_jsonb(d)-'modified_at')::text)
+		require.NoError(t, db.QueryRow(`SELECT ((to_jsonb(f)-'modified_at'-'current_version_id'-'content_generation')::text || (to_jsonb(d)-'modified_at')::text)
 		FROM files f CROSS JOIN folders d`).Scan(&data))
 		return data
 	}

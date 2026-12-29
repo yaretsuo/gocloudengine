@@ -71,6 +71,32 @@ class BackupVerification(unittest.TestCase):
         self.assertIn("objects/.tmp/uploads/pending/attempt", hashes)
         self.assertEqual(len(list(backup.rows(self.root / "journal.csv"))), 3)
 
+    def test_versions_and_replacement_identity(self):
+        for op in self.journal:
+            op.update(session_request_id="", replace_file_id="")
+        key = "ef/ab/12345678-1234-1234-1234-123456789abc"
+        self.files[0].update(file_id="file", current_version_id="v2", archived_at="2026-01-01")
+        self.files.append(dict(self.files[0], id="v2", storage_key=key, archived_at="", upload_operation_id="replacement"))
+        self.journal.append(dict(self.journal[0], id="replacement", storage_key=key, file_id="v2", replace_file_id="file"))
+        with tarfile.open(self.root / "storage.tar", "a") as archive:
+            obj = tarfile.TarInfo("objects/" + key)
+            obj.size = len(self.body)
+            archive.addfile(obj, io.BytesIO(self.body))
+        self.write_rows()
+        self.seal(21)
+        backup.verify(self.root)
+        self.journal[-1]["replace_file_id"] = "foreign"
+        self.write_rows()
+        self.seal(21)
+        with self.assertRaisesRegex(ValueError, "invariant"):
+            backup.verify(self.root)
+        self.journal[-1]["replace_file_id"] = "file"
+        self.write_rows()
+        self.archive(name="objects/" + key)
+        self.seal(21)
+        with self.assertRaisesRegex(ValueError, "missing/corrupt blob"):
+            backup.verify(self.root)
+
     def test_corrupt_dump(self):
         (self.root / "database.dump").write_bytes(b"damaged")
         with self.assertRaisesRegex(ValueError, "artifact SHA-256"):

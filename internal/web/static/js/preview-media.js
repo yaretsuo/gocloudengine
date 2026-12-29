@@ -109,7 +109,7 @@ const PreviewMedia = (() => {
 		}, { once: true });
 
 		async function authorize() {
-			const url = path || "/api/v1/files/" + encodeURIComponent(file.id) + "/media";
+			const url = path || "/api/v1/files/" + encodeURIComponent(file.id) + (file.historical ? "/versions/" + encodeURIComponent(file.version_id) : "") + "/media";
 			const response = await fetchWithAuth(url, {
 				method: path ? "PUT" : "POST", signal, cache: "no-store", redirect: "error",
 				headers: { "X-Content-SHA256": file.sha256 },

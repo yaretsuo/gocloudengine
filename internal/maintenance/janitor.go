@@ -25,6 +25,7 @@ const (
 
 // Stats reports what one pass removed.
 type Stats struct {
+	Versions                                     int64
 	Files                                        int64
 	Folders                                      int64
 	Shares                                       int64
@@ -36,7 +37,7 @@ type Stats struct {
 }
 
 func (s Stats) Any() bool {
-	return s.Files+s.Folders+s.Shares+s.Tokens+s.TempFiles+s.AuditEvents+s.Confirmations > 0
+	return s.Versions+s.Files+s.Folders+s.Shares+s.Tokens+s.TempFiles+s.AuditEvents+s.Confirmations > 0
 }
 
 // TokenCleaner is satisfied by the auth token store.
@@ -139,31 +140,28 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 		}
 	}
 	retries := 2
-	run := func(checkQueue bool) {
+	run := func() {
 		stats := s.runOnceLogged(ctx)
-		if !checkQueue {
-			return
-		}
 		queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		pending, err := s.store.EarlyPurgePending(queryCtx, s.now().Add(-s.retention))
 		cancel()
 		if err != nil || !pending {
 			return
 		}
-		if stats.Files+stats.Folders > 0 {
+		if stats.Versions+stats.Files+stats.Folders > 0 {
 			schedule()
 		} else if retries > 0 {
 			retries--
 			schedule()
 		}
 	}
-	run(true)
+	run()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			run(false)
+			run()
 		case <-deletionTicks:
 			if s.mu.TryLock() {
 				err := s.runAccountDeletion(ctx)
@@ -177,7 +175,7 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 			schedule()
 		case <-next:
 			next = nil
-			run(true)
+			run()
 		}
 	}
 }
@@ -197,6 +195,7 @@ func (s *Service) runOnceLogged(ctx context.Context) Stats {
 	if stats.Any() {
 		s.log.Info("janitor pass",
 			"files", stats.Files,
+			"versions", stats.Versions,
 			"folders", stats.Folders,
 			"shares", stats.Shares,
 			"tokens", stats.Tokens,
@@ -237,6 +236,9 @@ func (s *Service) RunOnce(ctx context.Context) (Stats, error) {
 		}
 	}()
 	if err := s.runAccountDeletion(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.purgeVersions(ctx, &stats); err != nil {
 		errs = append(errs, err)
 	}
 	files, err := s.purgeFiles(ctx, cutoff, &stats)
@@ -428,6 +430,15 @@ func (s *Service) purgeVictim(ctx context.Context, victim FileRef, cutoff time.T
 		key, exists, err := store.LockedExpiredFile(ctx, victim, cutoff)
 		if err != nil || !exists {
 			return err
+		}
+		keys, err := store.HistoryKeys(ctx, victim)
+		if err != nil {
+			return err
+		}
+		for _, historical := range keys {
+			if err := s.storage.Delete(ctx, historical); err != nil {
+				return err
+			}
 		}
 		if err := s.storage.Delete(ctx, key); err != nil {
 			return err

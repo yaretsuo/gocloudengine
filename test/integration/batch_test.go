@@ -367,6 +367,8 @@ func TestBatchCopyFailures(t *testing.T) {
 							return 0, io.ErrUnexpectedEOF
 						case "size":
 							r = io.LimitReader(r, 2)
+						case "sha":
+							r = strings.NewReader("xyz")
 						}
 						n, err := s.PutUpload(ctx, id, r)
 						if err != nil {
@@ -395,14 +397,6 @@ func TestBatchCopyFailures(t *testing.T) {
 				}
 				return pipeline.WithResources(budget), nil
 			}, false)
-			if mode == "sha" {
-				_, err := f.db.Exec("UPDATE files SET sha256=decode(repeat('00',32),'hex') WHERE id=$1", src.ID)
-				require.NoError(t, err)
-				defer func() {
-					_, err := f.db.Exec("UPDATE files SET sha256=decode($1,'hex') WHERE id=$2", source.SHA256, source.ID)
-					require.NoError(t, err)
-				}()
-			}
 			status, data := fault.json(t, "POST", "/api/v1/files/"+src.ID.String()+"/copy", token, map[string]any{"destination_id": dest.ID})
 			active, _ := budget.Snapshot()
 			require.Zero(t, active)

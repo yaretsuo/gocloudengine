@@ -62,7 +62,7 @@ func (d *accountDeletion) claim(ctx context.Context) (work deletionWork, err err
 		}
 		rows, err := q.QueryContext(ctx, `SELECT id,state FROM upload_operations WHERE owner_id=$1
             AND (state='pending' OR (state='aborted' AND NOT account_cleanup_confirmed)
-                OR (state='committed' AND NOT account_cleanup_confirmed AND NOT EXISTS(SELECT 1 FROM files WHERE upload_operation_id=upload_operations.id)))
+                OR (state='committed' AND NOT account_cleanup_confirmed AND NOT EXISTS(SELECT 1 FROM file_versions WHERE upload_operation_id=upload_operations.id)))
             AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT $3`, work.owner, cursor, deletionUploadBatch)
 		if err != nil {
 			return err

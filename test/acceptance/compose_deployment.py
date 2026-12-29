@@ -211,7 +211,7 @@ def drill(source, restored, archive):
     source.compose("up", "-d", input=b"y\ny\ny\n")
     source.start()
     assert source.request("/readyz")[0] == 200
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"20|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"21|f"
     assert source.sql("SHOW server_version_num") == b"160016"
     assert source.sql("SELECT has_table_privilege('gce_runtime','users','DELETE,TRUNCATE')") == b"f"
     assert source.request("/login")[0] == 303
@@ -264,7 +264,7 @@ def drill(source, restored, archive):
     assert source.request("/setup")[0] == 303
     assert source.request(download, token=access) == (200, payload)
     assert source.request(download, token=source.login(winner, password)) == (200, payload)
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"20|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"21|f"
 
     chunk, tail = b"x" * (32 << 20), b"restored upload"
     session, prefix = start_upload(source, access, chunk, tail)
@@ -319,7 +319,7 @@ def drill(source, restored, archive):
     restored.compose("stop", "app")
     restored.operations("run", "--rm", "--no-deps", "-T", "backup", stdout=subprocess.DEVNULL)
     print("PASS: Deleting/Deleted backup and restore, persistent journal and resumed cleanup")
-    print("PASS: PostgreSQL 16.16, schema 20, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
+    print("PASS: PostgreSQL 16.16, schema 21, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
 
 
 def main():

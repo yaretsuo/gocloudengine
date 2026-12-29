@@ -273,7 +273,7 @@ func (s *Service) storageAccounts(ctx context.Context, p pageRequest, filters ac
 	), owners AS MATERIALIZED (
 		SELECT id FROM candidates ORDER BY id LIMIT $6
 	), used AS (
-		SELECT f.owner_id,sum(f.size) AS bytes FROM owners JOIN files f ON f.owner_id=owners.id
+		SELECT f.owner_id,sum(f.size) AS bytes FROM owners JOIN file_versions f ON f.owner_id=owners.id
 		GROUP BY f.owner_id
 	), reserved AS (
 		SELECT o.owner_id,sum(o.reserved_bytes) AS bytes

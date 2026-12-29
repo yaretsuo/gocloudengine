@@ -32,9 +32,9 @@ func NewHandler(svc *Service, maxUpload int64) *Handler {
 func (h *Handler) MediaSource() *Service { return h.svc }
 
 // CheckDownload performs owner/active-file admission without opening a reader.
-func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) error {
-	_, err := h.svc.Get(ctx, owner, file)
-	return err
+func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) (int64, error) {
+	f, err := h.svc.Get(ctx, owner, file)
+	return f.Generation, err
 }
 
 func (h *Handler) uploadLimit() (int64, bool) {
@@ -163,6 +163,15 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	if chi.URLParam(r, "vid") != "" {
+		ref, err := RequestContent(r)
+		if err != nil {
+			cancel()
+			httpx.WriteError(w, r, err)
+			return
+		}
+		ctx = WithContent(ctx, ref)
+	}
 	d, err := h.svc.Download(ctx, ownerID, id)
 	cancel()
 	if err != nil {
@@ -179,7 +188,8 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("X-Content-SHA256", hex.EncodeToString(d.File.SHA256))
 
-	httpx.ServeDownload(w, r, d.File.Name, d.File.CreatedAt, d.Body)
+	w.Header().Set("ETag", `"`+d.File.VersionID.String()+"-"+strconv.FormatInt(d.File.Generation, 10)+`"`)
+	httpx.ServeDownload(w, r, d.File.Name, time.Time{}, d.Body)
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -252,19 +262,22 @@ func (h *Handler) ownerAndID(w http.ResponseWriter, r *http.Request, kind string
 }
 
 type fileResponse struct {
-	ID        uuid.UUID  `json:"id"`
-	FolderID  *uuid.UUID `json:"folder_id"`
-	Name      string     `json:"name"`
-	Size      int64      `json:"size"`
-	SizeExact string     `json:"size_exact,omitempty"`
-	MIME      string     `json:"mime"`
-	SHA256    string     `json:"sha256"`
-	Starred   bool       `json:"starred"`
-	CreatedAt time.Time  `json:"created_at"`
+	VersionID  uuid.UUID  `json:"version_id"`
+	Generation int64      `json:"generation"`
+	ID         uuid.UUID  `json:"id"`
+	FolderID   *uuid.UUID `json:"folder_id"`
+	Name       string     `json:"name"`
+	Size       int64      `json:"size"`
+	SizeExact  string     `json:"size_exact,omitempty"`
+	MIME       string     `json:"mime"`
+	SHA256     string     `json:"sha256"`
+	Starred    bool       `json:"starred"`
+	CreatedAt  time.Time  `json:"created_at"`
 }
 
 func newFileResponse(f File) fileResponse {
 	return fileResponse{
+		VersionID: f.VersionID, Generation: f.Generation,
 		ID:        f.ID,
 		FolderID:  f.FolderID,
 		Name:      f.Name,

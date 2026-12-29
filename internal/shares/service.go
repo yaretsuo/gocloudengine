@@ -59,7 +59,8 @@ type CreatedShare struct {
 func (s *Service) Create(ctx context.Context, in CreateInput) (CreatedShare, error) {
 	// Owner-scoped read: a foreign or deleted file is indistinguishable from a
 	// missing one and never produces a share.
-	if _, err := s.files.Get(ctx, in.OwnerID, in.FileID); err != nil {
+	file, err := s.files.Get(ctx, in.OwnerID, in.FileID)
+	if err != nil {
 		return CreatedShare{}, err
 	}
 
@@ -73,10 +74,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (CreatedShare, err
 	}
 
 	created, err := s.repo.Create(ctx, Share{
-		ID:        uuid.New(),
-		FileID:    in.FileID,
-		TokenHash: hash,
-		ExpiresAt: s.now().Add(ttl),
+		Generation: file.Generation,
+		ID:         uuid.New(),
+		FileID:     in.FileID,
+		TokenHash:  hash,
+		ExpiresAt:  s.now().Add(ttl),
 	})
 	if err != nil {
 		return CreatedShare{}, err
@@ -124,6 +126,10 @@ func (s *Service) Open(ctx context.Context, raw string) (files.Download, error) 
 			return files.Download{}, apperr.NotFound("share not found")
 		}
 		return files.Download{}, err
+	}
+	if download.File.Generation != target.Share.Generation {
+		_ = download.Body.Close()
+		return files.Download{}, apperr.NotFound("share not found")
 	}
 	return download, nil
 }

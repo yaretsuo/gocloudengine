@@ -22,15 +22,16 @@ import (
 
 // Sessions coordinates resumable HTTP requests and bounded verification jobs.
 type Sessions struct {
-	journal    *files.UploadOperations
-	blobs      *storage.Local
-	budget     *resource.UploadBudget
-	policy     Policy
-	settings   SessionPolicy
-	maxBytes   int64
-	creation   *httpx.RateLimiter
-	globalRate *rate.Limiter
-	log        *slog.Logger
+	wakeJanitor func()
+	journal     *files.UploadOperations
+	blobs       *storage.Local
+	budget      *resource.UploadBudget
+	policy      Policy
+	settings    SessionPolicy
+	maxBytes    int64
+	creation    *httpx.RateLimiter
+	globalRate  *rate.Limiter
+	log         *slog.Logger
 
 	ctx    context.Context
 	stop   context.CancelFunc
@@ -54,6 +55,9 @@ func NewSessions(journal *files.UploadOperations, blobs *storage.Local, budget *
 		ctx: ctx, stop: stop, active: make(map[uuid.UUID]context.CancelFunc)}, nil
 }
 
+// SetVersionCleanupWake wires the existing bounded janitor before serving.
+func (s *Sessions) SetVersionCleanupWake(wake func()) { s.wakeJanitor = wake }
+
 // StopAdmission stops accepting work and interrupts local verification jobs.
 func (s *Sessions) StopAdmission() {
 	s.mu.Lock()
@@ -73,7 +77,7 @@ func (s *Sessions) isVerifying(id uuid.UUID) bool {
 	return s.active[id] != nil
 }
 
-func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name string, folder *uuid.UUID, size int64) (files.UploadSession, error) {
+func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name string, folder *uuid.UUID, size int64, target *uuid.UUID, generation *int64) (files.UploadSession, error) {
 	if s.ctx.Err() != nil {
 		return files.UploadSession{}, files.UploadUnavailable()
 	}
@@ -90,7 +94,7 @@ func (s *Sessions) start(ctx context.Context, owner, requestID uuid.UUID, name s
 	id := uuid.New()
 	in := files.UploadIntent{FileID: uuid.New(), StorageKey: storage.NewKey(), Name: name, FolderID: folder,
 		TTL: s.settings.Lifetime, ReserveBytes: size,
-		Session: &files.UploadSessionIntent{RequestID: requestID, Size: size, ChunkBytes: s.settings.ChunkBytes, IdleTimeout: s.settings.IdleTimeout}}
+		Session: &files.UploadSessionIntent{ReplaceFileID: target, ExpectedGeneration: generation, RequestID: requestID, Size: size, ChunkBytes: s.settings.ChunkBytes, IdleTimeout: s.settings.IdleTimeout}}
 	admission, stop := context.WithTimeout(ctx, s.policy.AdmissionTimeout)
 	session, err := s.journal.StartSession(admission, owner, id, in, s.maxBytes)
 	stop()
@@ -206,6 +210,9 @@ func (s *Sessions) requestFinalize(ctx context.Context, owner, id uuid.UUID) (fi
 func (s *Sessions) finalize(ctx context.Context, owner uuid.UUID, session files.UploadSession) {
 	err := s.verifyAndCommit(ctx, owner, session)
 	if err == nil {
+		if session.ReplaceFileID != nil && s.wakeJanitor != nil {
+			s.wakeJanitor()
+		}
 		return
 	}
 	resolution, stop := s.resolution(ctx)
@@ -223,6 +230,11 @@ func (s *Sessions) finalize(ctx context.Context, owner uuid.UUID, session files.
 		code = "verify_timeout"
 	case errors.As(err, &app):
 		code = app.Code
+	}
+	if code == "version_conflict" {
+		// Only an authoritative pending result permits a terminal abort.
+		_ = s.journal.AbortConflict(resolution, owner, session.ID)
+		return
 	}
 	if bookErr := s.journal.SetFinalizeError(resolution, owner, session.ID, code); bookErr != nil {
 		s.log.Warn("upload verification status unavailable", "operation_id", session.ID)

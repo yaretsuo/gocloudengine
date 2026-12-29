@@ -311,6 +311,7 @@ function makeThumbnailObserver() {
 		setLayout() { observe(); },
 		setVisible(value) { scope = value; observe(); },
 		rememberPDF(file, epoch, signal, canvas) {
+			if (file?.historical) { return; }
 			if (!file || signal.aborted || encoding || jobs.size >= thumbnailRequests || !owner(epoch) || !file.sha256 ||
 				!canvas.width || !canvas.height || Math.max(canvas.width, canvas.height) > 256) { return; }
 			const key = thumbnailKey(file, epoch);

@@ -60,6 +60,7 @@ func identify(f files.File) (identity, bool) {
 
 type grant struct {
 	id      uuid.UUID
+	ref     files.ContentRef
 	session httpx.SessionIdentity
 	content identity
 	expires time.Time // protected by Handler.mu
@@ -111,13 +112,19 @@ func (h *Handler) Issue(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	f, err := h.files.Get(ctx, s.UserID, id)
+	ref, err := files.RequestContent(r)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := h.files.Get(files.WithContent(ctx, ref), s.UserID, id)
 	content, allowed := identify(f)
 	if err != nil || !allowed || f.OwnerID != s.UserID || content.file != id || content.digest != r.Header.Get("X-Content-SHA256") {
 		http.NotFound(w, r)
 		return
 	}
-	g := &grant{id: uuid.New(), session: s, content: content}
+	ref.Generation = f.Generation
+	g := &grant{ref: ref, id: uuid.New(), session: s, content: content}
 	h.mu.Lock()
 	now := h.now()
 	count := 0
@@ -164,7 +171,7 @@ func (h *Handler) valid(ctx context.Context, g *grant) bool {
 	if h.check(ctx, g.session) != nil {
 		return false
 	}
-	f, err := h.files.Get(ctx, g.session.UserID, g.content.file)
+	f, err := h.files.Get(files.WithContent(ctx, g.ref), g.session.UserID, g.content.file)
 	current, ok := identify(f)
 	return err == nil && ok && f.OwnerID == g.session.UserID && current == g.content
 }
@@ -305,7 +312,7 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	d, err := h.files.Download(ctx, g.session.UserID, g.content.file)
+	d, err := h.files.Download(files.WithContent(ctx, g.ref), g.session.UserID, g.content.file)
 	if err != nil {
 		http.NotFound(w, r)
 		return

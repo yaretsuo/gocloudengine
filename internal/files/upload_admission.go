@@ -60,19 +60,26 @@ func (r *UploadOperations) admitUpload(tx *UploadOperationTx, in UploadIntent) e
 	if err != nil {
 		return err
 	}
-	var pending, reserved int64
+	var pending, reserved, pendingFiles int64
 	// SUM(bigint) uses numeric; legacy reservations may include the old full
 	// quota per row. Saturate the observation, then do subtraction safely.
-	if err := tx.tx.QueryRowContext(ctx, `SELECT count(*),LEAST(COALESCE(sum(reserved_bytes),0),9223372036854775807)::bigint
-		FROM upload_operations WHERE owner_id=$1 AND state='pending'`, owner).Scan(&pending, &reserved); err != nil {
+	if err := tx.tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE replace_file_id IS NULL),LEAST(COALESCE(sum(reserved_bytes),0),9223372036854775807)::bigint
+		FROM upload_operations WHERE owner_id=$1 AND state='pending'`, owner).Scan(&pending, &pendingFiles, &reserved); err != nil {
 		return err
 	}
-	if r.maxFiles > 0 {
+	if in.Session != nil && in.Session.ReplaceFileID != nil {
+		if in.Session.ExpectedGeneration == nil {
+			return apperr.Validation("missing generation")
+		}
+		if err := tx.admitReplacement(*in.Session.ReplaceFileID, *in.Session.ExpectedGeneration); err != nil {
+			return err
+		}
+	} else if r.maxFiles > 0 {
 		var count int64
 		if err := tx.tx.QueryRowContext(ctx, `SELECT count(*) FROM files WHERE owner_id=$1`, owner).Scan(&count); err != nil {
 			return err
 		}
-		if count >= r.maxFiles || pending >= r.maxFiles-count {
+		if count >= r.maxFiles || pendingFiles >= r.maxFiles-count {
 			return resource.Denied("files")
 		}
 	}

@@ -228,6 +228,7 @@ function acceptSession(transfer, remote) {
 	if (!ownsTransfer(transfer) || transfer.controller?.signal.aborted) { throw abortError(); }
 	const previous = transfer.remote;
 	if (!validSession(remote) || transfer.size !== remote.size || (remote.folder_id ?? null) !== (transfer.folderId ?? null) ||
+		remote.replace_file_id !== transfer.target || remote.expected_generation !== transfer.expectedGeneration ||
 		(previous && (previous.id !== remote.id || previous.chunk_bytes !== remote.chunk_bytes ||
 			previous.confirmed_bytes > remote.confirmed_bytes))) {
 		throw transferError("invalid_session", "The server returned an invalid upload session.");
@@ -251,13 +252,14 @@ function applyUploadOutcome(transfer, remote) {
 			? `Uploaded as ${remote.published_name}` : "Uploaded");
 		transfer.file = null;
 		transferChannel?.postMessage(remote.id);
-		if (baseView === "home" && transfer.folderId === null) { void loadHomeFiles(); }
+		if (transfer.target) { versionChanged(transfer.target); }
+		else if (baseView === "home" && transfer.folderId === null) { void loadHomeFiles(); }
 		else { void reloadListing("file", transfer.folderId, true); }
 		void loadProfile();
 		return true;
 	case "aborted":
 	case "expired":
-		updateTransfer(transfer, "closed", remote.state === "expired" || remote.failure_code === "expired" ? "Session expired" : "Cancelled");
+		updateTransfer(transfer, "closed", remote.failure_code === "version_conflict" ? "File changed. Choose Replace file again." : remote.state === "expired" || remote.failure_code === "expired" ? "Session expired" : "Cancelled");
 		transfer.file = null;
 		transferChannel?.postMessage(remote.id);
 		return true;
@@ -467,7 +469,7 @@ async function createUpload(transfer, signal) {
 	return retryTransfer(transfer, signal, async () => {
 		updateTransfer(transfer, "preparing", "Creating upload session…");
 		const options = {
-			method: "POST", body: JSON.stringify({ request_id: transfer.requestID, name: transfer.name, size: transfer.size, folder_id: transfer.folderId }),
+			method: "POST", body: JSON.stringify({ request_id: transfer.requestID, name: transfer.name, size: transfer.size, folder_id: transfer.folderId, replace_file_id: transfer.target, expected_generation: transfer.expectedGeneration }),
 		};
 		const attempted = transfer.createAttempted;
 		transfer.createAttempted = true;
@@ -685,8 +687,8 @@ function updateTransfer(transfer, phase, message, progress = false) {
 	if (phase === "complete" && transfers.every(t => t.phase === "complete")) { setTransfersExpanded(false); }
 }
 
-function createTransfer({ file, remote, folderId, destination, epoch }) {
-	const transfer = { file, remote, folderId, destination, epoch, requestID: newUploadRequestID(),
+function createTransfer({ file, remote, folderId, destination, epoch, target = remote?.replace_file_id, expectedGeneration = remote?.expected_generation }) {
+	const transfer = { file, remote, folderId, destination, epoch, target, expectedGeneration, requestID: newUploadRequestID(),
 		name: file?.name ?? remote.name, size: file?.size ?? remote.size, sent: 0, rate: 0 };
 	const row = document.createElement("li");
 	row.className = "transfer-row";
@@ -769,7 +771,7 @@ function startUpload(files, destination, newFile = false) {
 	showTransfers();
 	buildingQueue = true;
 	for (const file of files) {
-		const transfer = createTransfer({ file, folderId: destination.folderId, destination: destination.name, epoch: destination.epoch });
+		const transfer = createTransfer({ file, folderId: destination.folderId, destination: destination.name, epoch: destination.epoch, target: destination.target, expectedGeneration: destination.generation });
 		transfer.newFile = newFile;
 		if (!Number.isSafeInteger(file.size)) { updateTransfer(transfer, "failed", "This browser cannot address all bytes of the file."); }
 		else { updateTransfer(transfer, "queued", "Queued"); }
@@ -831,6 +833,7 @@ function setTransfersExpanded(expanded) {
 }
 
 function discardTransfers() {
+	if (typeof closeVersions === "function") { closeVersions(); }
 	discovery?.abort();
 	for (const t of transfers) {
 		t.disposed = true;

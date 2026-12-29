@@ -10,6 +10,8 @@ import (
 // File is persisted metadata. The bytes live in storage under StorageKey; Name
 // is display-only and never used as a filesystem path.
 type File struct {
+	VersionID  uuid.UUID
+	Generation int64
 	Starred    bool
 	ID         uuid.UUID
 	OwnerID    uuid.UUID

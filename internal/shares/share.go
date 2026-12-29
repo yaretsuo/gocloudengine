@@ -10,11 +10,12 @@ import (
 // database stores only its SHA-256 hash, so a metadata dump cannot be used to
 // open links.
 type Share struct {
-	ID        uuid.UUID
-	FileID    uuid.UUID
-	TokenHash []byte
-	ExpiresAt time.Time
-	CreatedAt time.Time
+	Generation int64
+	ID         uuid.UUID
+	FileID     uuid.UUID
+	TokenHash  []byte
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
 }
 
 // Target is the result of resolving a public token. OwnerID comes from the file

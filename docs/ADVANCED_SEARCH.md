@@ -56,8 +56,8 @@ Schema 20 stores a nullable modification timestamp on each file and folder.
 A real rename sets it. Moving, starring, previewing, downloading and renaming
 to the same name leave it unchanged. New objects start with their creation
 time as the effective value. Legacy rows also fall back to creation time
-until a rename is recorded. **Earlier changes cannot be reconstructed.**
-Future content replacement and version restoration should set the timestamp
+until a rename or content change is recorded. **Earlier changes cannot be reconstructed.**
+Content replacement and version restoration set the timestamp
 in the same write as the change. [Migration and recovery](UPGRADE.md)
 
 A search reads active rows for the authenticated owner under the existing

@@ -1919,6 +1919,7 @@ function runItemAction(action, { batch, ...selection }) {
 	} else if (action === "preview") { void navigateTo(`/files/${selection.item.id}`, { trigger: selection.trigger }); }
 	else if (action === "open-folder") { openFolder(selection.item); }
 	else if (action === "download") { void downloadEntries(batch ? [...selectedEntries.values()] : [selection]); }
+	else if (action === "versions" || action === "replace") { void openVersions(selection, action); }
 	else if (action === "details") { openFileDetails(selection.item, selection.trigger); }
 	else if (action === "copy") {
 		openDirectoryBatch(action, selection.trigger, batch ? undefined : [selection]);
@@ -2371,7 +2372,7 @@ async function downloadFile(f) {
     const controller=new AbortController(), epoch=session.read()?.epoch;
     activeTransfers.add(controller);
     try {
-        const res=await fetchWithAuth(`/api/v1/files/${encodeURIComponent(f.id)}/download-ticket`,{method:"POST",signal:controller.signal});
+        const res=await fetchWithAuth(`/api/v1/files/${encodeURIComponent(f.id)}${f.historical ? "/versions/" + encodeURIComponent(f.version_id) : ""}/download-ticket`,{method:"POST",signal:controller.signal});
         if(!res.ok){await res.body?.cancel();throw new Error(`Download failed (${res.status})`);}
         const data=await res.json();
         checkAbort(controller.signal);

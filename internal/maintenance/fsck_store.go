@@ -5,13 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
 	"github.com/google/uuid"
+	"github.com/yaretsuo/gocloudengine/internal/database"
 )
 
 func (s *PostgresStore) FileScanEnd(ctx context.Context) (*uuid.UUID, error) {
 	var primary bool
 	var id uuid.NullUUID
-	err := s.db.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery(),(SELECT id FROM files ORDER BY id DESC LIMIT 1)`).Scan(&primary, &id)
+	err := s.db.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery(),(SELECT id FROM `+s.objectTable()+` ORDER BY id DESC LIMIT 1)`).Scan(&primary, &id)
 	if err != nil {
 		return nil, err
 	}
@@ -27,14 +29,14 @@ func (s *PostgresStore) FilesPage(ctx context.Context, after *uuid.UUID, end uui
 	if limit < 1 || limit > MaxFsckBatch {
 		return nil, fmt.Errorf("invalid fsck batch")
 	}
-	q := `SELECT id,storage_key,size,sha256,deleted_at FROM files WHERE id<=$1`
+	q := s.objectQuery() + ` WHERE v.id<=$1`
 	args := []any{end}
 	if after != nil {
 		args = append(args, *after)
-		q += ` AND id>$2`
+		q += ` AND v.id>$2`
 	}
 	args = append(args, limit)
-	q += fmt.Sprintf(` ORDER BY id LIMIT $%d`, len(args))
+	q += fmt.Sprintf(` ORDER BY v.id LIMIT $%d`, len(args))
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -51,7 +53,7 @@ func (s *PostgresStore) FilesPage(ctx context.Context, after *uuid.UUID, end uui
 	return result, rows.Err()
 }
 func (s *PostgresStore) CurrentFile(ctx context.Context, id uuid.UUID) (FileRecord, bool, error) {
-	r, err := scanFileRecord(s.db.QueryRowContext(ctx, `SELECT id,storage_key,size,sha256,deleted_at FROM files WHERE id=$1`, id))
+	r, err := scanFileRecord(s.db.QueryRowContext(ctx, s.objectQuery()+` WHERE v.id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
 	}
@@ -65,7 +67,7 @@ func (s *PostgresStore) Referenced(ctx context.Context, keys []string) (map[stri
 	if len(keys) == 0 {
 		return result, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT storage_key FROM files WHERE storage_key=ANY($1::text[]) UNION SELECT storage_key FROM upload_operations WHERE storage_key=ANY($1::text[])`, keys)
+	rows, err := s.db.QueryContext(ctx, `SELECT storage_key FROM `+s.objectTable()+` WHERE storage_key=ANY($1::text[]) UNION SELECT storage_key FROM upload_operations WHERE storage_key=ANY($1::text[])`, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -90,4 +92,24 @@ func scanFileRecord(row recordScanner) (FileRecord, error) {
 		rec.DeletedAt = &deleted.Time
 	}
 	return rec, err
+}
+
+// Older paired backups are checked before the explicit upgrade.
+func NewInspectionStore(ctx context.Context, db database.Querier) (*PostgresStore, error) {
+	s := NewPostgresStore(db)
+	err := db.QueryRowContext(ctx, `SELECT version<21 FROM schema_migrations WHERE NOT dirty`).Scan(&s.legacy)
+	return s, err
+}
+
+func (s *PostgresStore) objectTable() string {
+	if s.legacy {
+		return "files"
+	}
+	return "file_versions"
+}
+func (s *PostgresStore) objectQuery() string {
+	if s.legacy {
+		return `SELECT v.id,v.storage_key,v.size,v.sha256,v.deleted_at FROM files v`
+	}
+	return `SELECT v.id,v.storage_key,v.size,v.sha256,f.deleted_at FROM file_versions v JOIN files f ON f.id=v.file_id`
 }

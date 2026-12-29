@@ -13,13 +13,17 @@ import (
 
 // UploadSessionIntent augments immutable A02 intent with resumable parameters.
 type UploadSessionIntent struct {
-	RequestID        uuid.UUID
-	Size, ChunkBytes int64
-	IdleTimeout      time.Duration
+	ReplaceFileID      *uuid.UUID
+	ExpectedGeneration *int64
+	RequestID          uuid.UUID
+	Size, ChunkBytes   int64
+	IdleTimeout        time.Duration
 }
 
 // UploadSession is an owner-scoped view of durable progress and outcome.
 type UploadSession struct {
+	ReplaceFileID        *uuid.UUID
+	ExpectedGeneration   *int64
 	ID, FileID           uuid.UUID
 	StorageKey, Name     string
 	FolderID             *uuid.UUID
@@ -39,17 +43,17 @@ func (s UploadSession) Identity() storage.UploadIdentity {
 	return storage.UploadIdentity{OperationID: s.ID, Key: s.StorageKey}
 }
 
-const sessionSelect = `SELECT o.id,o.file_id,o.storage_key,o.name,o.folder_id,o.state,o.declared_size,
+const sessionSelect = `SELECT o.id,coalesce(o.replace_file_id,o.file_id),o.replace_file_id,o.expected_generation,o.storage_key,o.name,o.folder_id,o.state,o.declared_size,
 	o.chunk_bytes,o.confirmed_bytes,o.prefix_sha256,o.expires_at,o.idle_until,
 	GREATEST(0,FLOOR(EXTRACT(EPOCH FROM(LEAST(o.expires_at,o.idle_until)-clock_timestamp()))*1000000))::bigint,
 	COALESCE(o.failure_code,''),COALESCE(o.finalize_error,''),COALESCE(f.name,'')
-	FROM upload_operations o LEFT JOIN files f ON f.upload_operation_id=o.id AND f.owner_id=o.owner_id
+	FROM upload_operations o LEFT JOIN files f ON f.id=coalesce(o.replace_file_id,o.file_id) AND f.owner_id=o.owner_id
 	WHERE o.owner_id=$1 AND o.session_request_id IS NOT NULL AND NOT pg_is_in_recovery()`
 
 func scanSession(row interface{ Scan(...any) error }) (s UploadSession, err error) {
 	var folder uuid.NullUUID
 	var remaining int64
-	err = row.Scan(&s.ID, &s.FileID, &s.StorageKey, &s.Name, &folder, &s.State, &s.Size, &s.ChunkBytes, &s.ConfirmedBytes,
+	err = row.Scan(&s.ID, &s.FileID, &s.ReplaceFileID, &s.ExpectedGeneration, &s.StorageKey, &s.Name, &folder, &s.State, &s.Size, &s.ChunkBytes, &s.ConfirmedBytes,
 		&s.PrefixSHA256, &s.ExpiresAt, &s.IdleUntil, &remaining, &s.FailureCode, &s.FinalizeError, &s.PublishedName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, apperr.NotFound("upload session not found")
@@ -147,10 +151,13 @@ func (r *UploadOperations) ResolveSessionStart(ctx context.Context, owner, id uu
 	return s, nil
 }
 
+func sameOptional[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
 func (s UploadSession) matchIntent(in UploadIntent) error {
-	foldersMatch := s.FolderID == nil && in.FolderID == nil ||
-		s.FolderID != nil && in.FolderID != nil && *s.FolderID == *in.FolderID
-	if s.Name != in.Name || s.Size != in.Session.Size || !foldersMatch {
+	if s.Name != in.Name || s.Size != in.Session.Size || !sameOptional(s.FolderID, in.FolderID) ||
+		!sameOptional(s.ReplaceFileID, in.Session.ReplaceFileID) || !sameOptional(s.ExpectedGeneration, in.Session.ExpectedGeneration) {
 		return apperr.Conflict("upload request ID already belongs to a different file")
 	}
 	return nil
@@ -233,6 +240,13 @@ func (r *UploadOperations) SetFinalizeError(ctx context.Context, owner, id uuid.
 	return r.WithTx(ctx, owner, id, func(tx *UploadOperationTx) error {
 		_, err := tx.tx.ExecContext(ctx, `UPDATE upload_operations SET finalize_error=NULLIF($3,'')
 			WHERE owner_id=$1 AND id=$2 AND session_request_id IS NOT NULL AND state='pending'`, owner, id, code)
+		return err
+	})
+}
+
+func (r *UploadOperations) AbortConflict(ctx context.Context, owner, id uuid.UUID) error {
+	return r.WithResolutionTx(ctx, owner, id, func(tx *UploadOperationTx) error {
+		_, err := tx.Resolve("version_conflict")
 		return err
 	})
 }

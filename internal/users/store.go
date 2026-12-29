@@ -130,7 +130,7 @@ func (s *PostgresStore) ActivateOTPSecret(ctx context.Context, id uuid.UUID, pen
 func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, error) {
 	const query = `
 		SELECT u.id, u.email, u.quota_bytes, u.created_at,
-		       COALESCE((SELECT sum(size) FROM files WHERE owner_id=u.id), 0),
+		       COALESCE((SELECT sum(size) FROM file_versions WHERE owner_id=u.id), 0),
 		       LEAST(COALESCE((SELECT sum(reserved_bytes) FROM upload_operations
 		                     WHERE owner_id=u.id AND state='pending'),0),9223372036854775807)::bigint,
 		       COALESCE(u.otp_secret,'') <> ''

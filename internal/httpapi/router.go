@@ -168,6 +168,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Use(httpx.RequireAuth(d.Issuer))
 			if player != nil {
 				r.Post("/files/{id}/media", player.Issue)
+				r.Post("/files/{id}/versions/{vid}/media", player.Issue)
 				r.Put("/media/{grant}", player.Renew)
 			}
 			r.Get("/me", d.UserHandler.Me)
@@ -219,6 +220,12 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/files/{id}/content", d.FilesHandler.Download)
 			r.Head("/files/{id}/content", d.FilesHandler.Download)
 			r.Post("/files/{id}/download-ticket", native.Issue)
+			r.Get("/files/{id}/versions", d.FilesHandler.Versions)
+			r.Get("/files/{id}/versions/{vid}/content", d.FilesHandler.Download)
+			r.Head("/files/{id}/versions/{vid}/content", d.FilesHandler.Download)
+			r.Post("/files/{id}/versions/{vid}/download-ticket", native.Issue)
+			r.Post("/files/{id}/versions/{vid}/restore", d.FilesHandler.ChangeVersion)
+			r.Delete("/files/{id}/versions/{vid}", d.FilesHandler.ChangeVersion)
 			r.Post("/archives/download-ticket", native.IssueArchive)
 			r.Patch("/files/{id}", d.FilesHandler.Update)
 			r.Delete("/files/{id}", d.FilesHandler.Delete)

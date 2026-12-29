@@ -73,7 +73,7 @@ func (r *UploadOperations) DueUploads(ctx context.Context, state UploadState, af
 
 func (t *UploadOperationTx) unreferenced(op UploadOperation) error {
 	var referenced bool
-	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE upload_operation_id=$1 OR storage_key=$2 OR id=$3)`, op.ID, op.StorageKey, op.FileID).Scan(&referenced)
+	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM file_versions WHERE upload_operation_id=$1 OR storage_key=$2 OR id=$3)`, op.ID, op.StorageKey, op.FileID).Scan(&referenced)
 	if err != nil {
 		return err
 	}

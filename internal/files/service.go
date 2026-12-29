@@ -146,14 +146,25 @@ func (s *Service) List(ctx context.Context, ownerID uuid.UUID, folderID *uuid.UU
 }
 
 func (s *Service) Get(ctx context.Context, ownerID, id uuid.UUID) (File, error) {
-	return s.repo.FileByID(ctx, ownerID, id)
+	ref, _ := ctx.Value(contentKey{}).(ContentRef)
+	var f File
+	var err error
+	if ref.Version != uuid.Nil {
+		f, err = s.repo.VersionByID(ctx, ownerID, id, ref.Version)
+	} else {
+		f, err = s.repo.FileByID(ctx, ownerID, id)
+	}
+	if err == nil && ref.Generation != 0 && ref.Generation != f.Generation {
+		return File{}, apperr.NotFound("content changed")
+	}
+	return f, err
 }
 
 // Download acquires metadata/content under ctx. On success the caller owns
 // Body and must close it after serving (also HEAD/Range). The body outlives ctx
 // as specified by storage.Storage.Open; ctx is not a transfer deadline.
 func (s *Service) Download(ctx context.Context, ownerID, id uuid.UUID) (Download, error) {
-	f, err := s.repo.FileByID(ctx, ownerID, id)
+	f, err := s.Get(ctx, ownerID, id)
 	if err != nil {
 		return Download{}, err
 	}

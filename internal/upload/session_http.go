@@ -35,26 +35,28 @@ func (s *Sessions) GuardBodyAdmission(next http.Handler) http.Handler {
 }
 
 type sessionResponse struct {
-	ID             uuid.UUID  `json:"id"`
-	Name           string     `json:"name"`
-	FolderID       *uuid.UUID `json:"folder_id"`
-	Size           int64      `json:"size"`
-	ChunkBytes     int64      `json:"chunk_bytes"`
-	PartTimeoutMS  int64      `json:"part_timeout_ms"`
-	ConfirmedBytes int64      `json:"confirmed_bytes"`
-	PrefixSHA256   string     `json:"prefix_sha256"`
-	State          string     `json:"state"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	HardExpiresAt  time.Time  `json:"hard_expires_at"`
-	FailureCode    string     `json:"failure_code,omitempty"`
-	FinalizeError  string     `json:"finalize_error,omitempty"`
-	FileID         *uuid.UUID `json:"file_id,omitempty"`
-	PublishedName  string     `json:"published_name,omitempty"`
+	ReplaceFileID      *uuid.UUID `json:"replace_file_id,omitempty"`
+	ExpectedGeneration *int64     `json:"expected_generation,omitempty"`
+	ID                 uuid.UUID  `json:"id"`
+	Name               string     `json:"name"`
+	FolderID           *uuid.UUID `json:"folder_id"`
+	Size               int64      `json:"size"`
+	ChunkBytes         int64      `json:"chunk_bytes"`
+	PartTimeoutMS      int64      `json:"part_timeout_ms"`
+	ConfirmedBytes     int64      `json:"confirmed_bytes"`
+	PrefixSHA256       string     `json:"prefix_sha256"`
+	State              string     `json:"state"`
+	ExpiresAt          time.Time  `json:"expires_at"`
+	HardExpiresAt      time.Time  `json:"hard_expires_at"`
+	FailureCode        string     `json:"failure_code,omitempty"`
+	FinalizeError      string     `json:"finalize_error,omitempty"`
+	FileID             *uuid.UUID `json:"file_id,omitempty"`
+	PublishedName      string     `json:"published_name,omitempty"`
 }
 
 func (s *Sessions) response(state files.UploadSession) sessionResponse {
 	_, partTimeout, _ := s.policy.partBudgets(state.ChunkBytes)
-	out := sessionResponse{ID: state.ID, Name: state.Name, FolderID: state.FolderID, Size: state.Size, ChunkBytes: state.ChunkBytes,
+	out := sessionResponse{ReplaceFileID: state.ReplaceFileID, ExpectedGeneration: state.ExpectedGeneration, ID: state.ID, Name: state.Name, FolderID: state.FolderID, Size: state.Size, ChunkBytes: state.ChunkBytes,
 		PartTimeoutMS:  partTimeout.Milliseconds(),
 		ConfirmedBytes: state.ConfirmedBytes, PrefixSHA256: hex.EncodeToString(state.PrefixSHA256), State: string(state.State),
 		ExpiresAt: state.IdleUntil, HardExpiresAt: state.ExpiresAt, FailureCode: state.FailureCode, FinalizeError: state.FinalizeError}
@@ -107,10 +109,12 @@ func (s *Sessions) Routes(r chi.Router) {
 func (s *Sessions) createHTTP(w http.ResponseWriter, r *http.Request) {
 	owner, _ := httpx.UserID(r.Context())
 	var in struct {
-		RequestID uuid.UUID  `json:"request_id"`
-		Name      string     `json:"name"`
-		FolderID  *uuid.UUID `json:"folder_id"`
-		Size      *int64     `json:"size"`
+		ReplaceFileID      *uuid.UUID `json:"replace_file_id,omitempty"`
+		ExpectedGeneration *int64     `json:"expected_generation,omitempty"`
+		RequestID          uuid.UUID  `json:"request_id"`
+		Name               string     `json:"name"`
+		FolderID           *uuid.UUID `json:"folder_id"`
+		Size               *int64     `json:"size"`
 	}
 	if err := httpx.DecodeJSON(w, r, &in, 4096); err != nil {
 		httpx.WriteError(w, r, err)
@@ -120,7 +124,11 @@ func (s *Sessions) createHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.Validation("file size is required"))
 		return
 	}
-	state, err := s.start(r.Context(), owner, in.RequestID, in.Name, in.FolderID, *in.Size)
+	if (in.ReplaceFileID == nil) != (in.ExpectedGeneration == nil) || in.ReplaceFileID != nil && (*in.ReplaceFileID == uuid.Nil || *in.ExpectedGeneration < 1 || in.FolderID != nil) {
+		httpx.WriteError(w, r, apperr.Validation("replacement needs a file and generation, without a destination"))
+		return
+	}
+	state, err := s.start(r.Context(), owner, in.RequestID, in.Name, in.FolderID, *in.Size, in.ReplaceFileID, in.ExpectedGeneration)
 	if err != nil {
 		writeSessionError(w, r, err)
 		return

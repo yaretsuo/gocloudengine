@@ -178,8 +178,13 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. The development branch requires clean schema 20
+and maintenance binaries before migration and activation. The development branch requires clean schema 21
 on the primary. Released v1.1.0 requires schema 19. [Upgrade and rollback](docs/UPGRADE.md)
+
+Use **Replace file** in a file’s menu to save the previous content. **Version history**
+lets the owner preview, download, restore or permanently delete earlier versions.
+Replacement and restoration revoke public links. History counts against quota,
+including in Trash. [Retention, recovery and API](docs/FILE_VERSIONS.md)
 
 ### 2. Start the stack
 
@@ -434,7 +439,7 @@ storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier 
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
 CI runs the administration suite and all four real workspace E2E scenarios in
-Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 20.
+Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 21.
 The workspace checks cover the file lifecycle, partial group Copy, native ZIP
 and independent public sharing and revocation. Both browsers also cover password change and Account
 Settings Back/Forward, with required back-forward cache restores in selected Chromium

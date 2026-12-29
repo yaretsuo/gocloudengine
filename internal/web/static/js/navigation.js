@@ -68,6 +68,7 @@ function showFolderForAction() {
 }
 
 function dismissPreview() {
+	if (preview.active?.file?.historical) { closePreview(); return; }
 	if (!document.getElementById("preview-modal").open) { return; }
 	closePreview();
 	const entry = history.state;

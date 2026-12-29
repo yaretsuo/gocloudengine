@@ -18,6 +18,9 @@ import (
 // Repository is declared by the consumer (the files service). Every method
 // that touches an owner-scoped resource takes ownerID and filters in SQL.
 type Repository interface {
+	VersionByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (File, error)
+	Versions(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, int) ([]Version, error)
+	ChangeVersion(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, VersionAction, bool) error
 	WithTx(q database.Querier) Repository
 	Search(context.Context, uuid.UUID, searchFilters, *searchPosition, int) ([]SearchResult, error)
 	ListStarred(context.Context, uuid.UUID, objectCursor, int) ([]StarredItem, error)
@@ -55,7 +58,7 @@ type Repository interface {
 }
 
 const (
-	fileColumns   = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at, starred_at IS NOT NULL`
+	fileColumns   = `id, owner_id, folder_id, name, size, mime, sha256, storage_key, created_at, deleted_at, starred_at IS NOT NULL,current_version_id,content_generation`
 	folderColumns = `id, owner_id, parent_id, name, created_at, deleted_at, lower(name), starred_at IS NOT NULL`
 )
 
@@ -162,7 +165,7 @@ func (r *PostgresRepository) QuotaUsage(ctx context.Context, ownerID uuid.UUID) 
 	const query = `
 		SELECT u.quota_bytes, COALESCE(SUM(f.size), 0)
 		FROM users u
-		LEFT JOIN files f ON f.owner_id = u.id
+		LEFT JOIN file_versions f ON f.owner_id = u.id
 		WHERE u.id = $1
 		GROUP BY u.id`
 
@@ -195,7 +198,7 @@ func (r *PostgresRepository) UsedBytes(ctx context.Context, ownerID uuid.UUID) (
 	// physically deletes the row and its object.
 	const query = `
 		SELECT COALESCE(SUM(size), 0)
-		FROM files
+		FROM file_versions
 		WHERE owner_id = $1`
 	var used int64
 	if err := r.db.QueryRowContext(ctx, query, ownerID).Scan(&used); err != nil {
@@ -410,7 +413,7 @@ func scanFile(row rowScanner) (File, error) {
 	)
 	err := row.Scan(
 		&f.ID, &f.OwnerID, &folderID, &f.Name, &f.Size, &f.MIME,
-		&f.SHA256, &f.StorageKey, &f.CreatedAt, &deletedAt, &f.Starred,
+		&f.SHA256, &f.StorageKey, &f.CreatedAt, &deletedAt, &f.Starred, &f.VersionID, &f.Generation,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, apperr.NotFound("file not found")

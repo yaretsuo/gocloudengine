@@ -93,7 +93,7 @@ func (r *PostgresRepository) Create(ctx context.Context, s Share) (result Share,
 		return Share{}, err
 	}
 	var live bool
-	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL)`, s.FileID, owner).Scan(&live); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL AND (content_generation=$3 OR $3=0))`, s.FileID, owner, s.Generation).Scan(&live); err != nil {
 		return Share{}, err
 	}
 	if !live {
@@ -127,7 +127,7 @@ func (r *PostgresRepository) Create(ctx context.Context, s Share) (result Share,
 // ByTokenHash resolves an active link to a live file of an unblocked owner.
 func (r *PostgresRepository) ByTokenHash(ctx context.Context, hash []byte, now time.Time) (Target, error) {
 	const query = `
-		SELECT ` + shareColumns + `, f.owner_id
+		SELECT ` + shareColumns + `, f.owner_id,f.content_generation
 		FROM shares s
 		JOIN files f ON f.id = s.file_id
 		JOIN users u ON u.id = f.owner_id
@@ -138,7 +138,7 @@ func (r *PostgresRepository) ByTokenHash(ctx context.Context, hash []byte, now t
 
 	var t Target
 	err := r.db.QueryRowContext(ctx, query, hash, now).Scan(
-		&t.Share.ID, &t.Share.FileID, &t.Share.ExpiresAt, &t.Share.CreatedAt, &t.OwnerID,
+		&t.Share.ID, &t.Share.FileID, &t.Share.ExpiresAt, &t.Share.CreatedAt, &t.OwnerID, &t.Share.Generation,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Target{}, apperr.NotFound("share not found")

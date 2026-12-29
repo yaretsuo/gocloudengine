@@ -44,6 +44,8 @@ type UploadIntent struct {
 }
 
 type UploadOperation struct {
+	ReplaceFileID       *uuid.UUID
+	ExpectedGeneration  *int64
 	ID, OwnerID, FileID uuid.UUID
 	StorageKey, Name    string
 	FolderID            *uuid.UUID
@@ -119,7 +121,7 @@ func (r *UploadOperations) ConfirmAbortedUpload(ctx context.Context, ownerID, op
 		var referenced bool
 		// Include trash, legacy rows, and inconsistent identities. Never repair a
 		// metadata inconsistency by deleting bytes.
-		err = tx.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files
+		err = tx.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_versions
 			WHERE upload_operation_id=$1 OR storage_key=$2 OR id=$3)`, op.ID, op.StorageKey, op.FileID).Scan(&referenced)
 		if err != nil {
 			return fmt.Errorf("check upload references: %w", err)
@@ -247,7 +249,7 @@ func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err err
 	// cannot detect a collision with their identities. Future publication must
 	// additionally enforce no-overwrite in storage.
 	var collision bool
-	err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE id=$1 OR storage_key=$2)`, in.FileID, in.StorageKey).Scan(&collision)
+	err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (SELECT 1 FROM file_versions WHERE id=$1 OR storage_key=$2)`, in.FileID, in.StorageKey).Scan(&collision)
 	if err != nil {
 		return op, fmt.Errorf("check upload identity: %w", err)
 	}
@@ -255,19 +257,20 @@ func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err err
 		return op, apperr.Conflict("upload file ID or storage key is already in use")
 	}
 	// Timestamp is sampled once, after the owner lock. No Go/DB clock mixing.
-	var requestID, size, chunk, idle, prefix any
+	var requestID, size, chunk, idle, prefix, target, generation any
 	if in.Session != nil {
 		requestID, size, chunk, idle = in.Session.RequestID, in.Session.Size, in.Session.ChunkBytes, in.Session.IdleTimeout.Microseconds()
 		prefix = make([]byte, 32)
+		target, generation = in.Session.ReplaceFileID, in.Session.ExpectedGeneration
 	}
 	_, err = t.tx.ExecContext(t.ctx, `WITH admission AS MATERIALIZED (SELECT clock_timestamp() AS ts)
 		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at,reserved_bytes,
-		    disk_reserved_bytes,session_request_id,declared_size,chunk_bytes,idle_timeout_us,idle_until,prefix_sha256)
+		    disk_reserved_bytes,session_request_id,declared_size,chunk_bytes,idle_timeout_us,idle_until,prefix_sha256,replace_file_id,expected_generation)
 		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond',$8,
-		    $9,$10,$11,$12,$13,CASE WHEN $13::bigint IS NOT NULL THEN ts + LEAST($7::bigint,$13::bigint) * interval '1 microsecond' END,$14
+		    $9,$10,$11,$12,$13,CASE WHEN $13::bigint IS NOT NULL THEN ts + LEAST($7::bigint,$13::bigint) * interval '1 microsecond' END,$14,$15,$16
 		FROM admission`,
 		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds(), t.reserved,
-		t.diskReserved, requestID, size, chunk, idle, prefix)
+		t.diskReserved, requestID, size, chunk, idle, prefix, target, generation)
 	if err != nil {
 		return op, fmt.Errorf("create upload operation: %w", err)
 	}
@@ -280,9 +283,9 @@ func (t *UploadOperationTx) Lock() (op UploadOperation, err error) {
 		return op, t.err
 	}
 	var folder uuid.NullUUID
-	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at,reserved_bytes
+	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at,reserved_bytes,replace_file_id,expected_generation
 		FROM upload_operations WHERE id=$1 AND owner_id=$2 FOR UPDATE`, t.id, t.ownerID).Scan(
-		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt, &op.ReservedBytes)
+		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt, &op.ReservedBytes, &op.ReplaceFileID, &op.ExpectedGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return op, apperr.NotFound("upload operation not found")
 	}
@@ -337,34 +340,38 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 	if op.ReservedBytes != nil && content.Size > *op.ReservedBytes {
 		return f, apperr.QuotaExceeded("upload exceeds its reservation")
 	}
-	if t.maxFiles > 0 {
-		var n int64
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM files WHERE owner_id=$1`, t.ownerID).Scan(&n); err != nil {
-			return f, err
+	if op.ReplaceFileID != nil {
+		f, err = t.replace(op, content)
+	} else {
+		if t.maxFiles > 0 {
+			var n int64
+			if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM files WHERE owner_id=$1`, t.ownerID).Scan(&n); err != nil {
+				return f, err
+			}
+			if n >= t.maxFiles {
+				return f, resource.Denied("files")
+			}
 		}
-		if n >= t.maxFiles {
-			return f, resource.Denied("files")
+		if op.FolderID != nil {
+			owned, err := repo.FolderOwned(t.ctx, t.ownerID, *op.FolderID)
+			if err != nil {
+				return f, err
+			}
+			if !owned {
+				return f, apperr.NotFound("folder not found")
+			}
 		}
-	}
-	if op.FolderID != nil {
-		owned, err := repo.FolderOwned(t.ctx, t.ownerID, *op.FolderID)
+		// Keep the journal intent immutable. T2 resolves the visible name alongside
+		// the file row, so retry and unknown COMMIT recovery still use the same ID.
+		name, err := repo.availableFileName(t.ctx, t.ownerID, op.FolderID, op.Name)
 		if err != nil {
 			return f, err
 		}
-		if !owned {
-			return f, apperr.NotFound("folder not found")
-		}
-	}
-	// Keep the journal intent immutable. T2 resolves the visible name alongside
-	// the file row, so retry and unknown COMMIT recovery still use the same ID.
-	name, err := repo.availableFileName(t.ctx, t.ownerID, op.FolderID, op.Name)
-	if err != nil {
-		return f, err
-	}
-	f, err = scanFile(t.tx.QueryRowContext(t.ctx, `INSERT INTO files
+		f, err = scanFile(t.tx.QueryRowContext(t.ctx, `INSERT INTO files
 		(id, owner_id, folder_id, name, size, mime, sha256, storage_key, upload_operation_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+fileColumns,
-		op.FileID, t.ownerID, nullUUID(op.FolderID), name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
+			op.FileID, t.ownerID, nullUUID(op.FolderID), name, content.Size, content.MIME, content.SHA256, op.StorageKey, t.id))
+	}
 	if err != nil {
 		return File{}, err
 	}
@@ -422,4 +429,47 @@ func (t *UploadOperationTx) Abort(code string, expiredOnly bool) (op UploadOpera
 		return op, ErrUploadNotExpired
 	}
 	return t.Lock()
+}
+
+// Pending replacements reserve one history slot in addition to the complete
+// incoming byte length. Fenced rows count until durable removal. Two spare
+// per-file slots allow janitor lag without an unbounded purge backlog.
+func (t *UploadOperationTx) admitReplacement(id uuid.UUID, generation int64) error {
+	var actual int64
+	err := t.tx.QueryRowContext(t.ctx, `SELECT content_generation FROM files WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, t.ownerID, id).Scan(&actual)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperr.NotFound("file not found")
+	}
+	if err != nil {
+		return err
+	}
+	if actual != generation {
+		return apperr.Conflict("file changed, refresh version history")
+	}
+	var account, local int
+	err = t.tx.QueryRowContext(t.ctx, `SELECT count(*),count(*) FILTER(WHERE file_id=$2) FROM (
+ SELECT file_id FROM file_versions WHERE owner_id=$1 AND archived_at IS NOT NULL
+ UNION ALL SELECT replace_file_id FROM upload_operations WHERE owner_id=$1 AND replace_file_id IS NOT NULL AND state='pending'
+ ) slots`, t.ownerID, id).Scan(&account, &local)
+	if err != nil {
+		return err
+	}
+	if account >= 10000 || local >= 12 {
+		return resource.Denied("versions")
+	}
+	return nil
+}
+
+func (t *UploadOperationTx) replace(op UploadOperation, content UploadedContent) (File, error) {
+	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO file_versions(id,owner_id,file_id,storage_key,upload_operation_id,size,mime,sha256,archived_at,cleanup_next_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp(),clock_timestamp()+interval '30 days')`, op.FileID, t.ownerID, op.ReplaceFileID, op.StorageKey, op.ID, content.Size, content.MIME, content.SHA256)
+	if err != nil {
+		return File{}, err
+	}
+	f, err := scanFile(t.tx.QueryRowContext(t.ctx, `UPDATE files SET current_version_id=$3
+ WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL AND content_generation=$4 RETURNING `+fileColumns, t.ownerID, op.ReplaceFileID, op.FileID, op.ExpectedGeneration))
+	if apperr.IsNotFound(err) {
+		return File{}, apperr.New(409, "version_conflict", "file changed, refresh version history")
+	}
+	return f, err
 }

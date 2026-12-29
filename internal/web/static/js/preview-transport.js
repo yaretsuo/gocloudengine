@@ -117,7 +117,7 @@ function createPreviewTransport({ file, epoch, signal, current, limit }) {
 		busy = true;
 		let response;
 		try {
-			response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(id)}/content`, {
+			response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(id)}${file.historical ? "/versions/" + encodeURIComponent(file.version_id) : ""}/content`, {
 				headers, signal, cache: "no-store", redirect: "error",
 			}, check);
 			check();

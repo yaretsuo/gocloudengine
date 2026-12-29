@@ -193,6 +193,9 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log).
 		WithAdminCleanup(confirmations, cfg.AuditRetention).
 		WithAccountDeletion(db, journal, store)
+	if sessions != nil {
+		sessions.SetVersionCleanupWake(maintenanceSvc.Wake)
+	}
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
 	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
 		WithSearchSecret(cfg.JWTSecret).WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)

@@ -344,6 +344,14 @@
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 						<span>Download</span>
 					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="replace" data-file-only aria-haspopup="dialog">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#upload"></use></svg>
+						<span>Replace file</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="versions" data-file-only aria-haspopup="dialog">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg>
+						<span>Version history</span>
+					</button>
 					<div class="context-menu-sep" role="separator"></div>
 					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="rename">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#pencil"></use></svg>
@@ -374,6 +382,22 @@
 						<span data-menu-label>Move to Trash</span>
 					</button>
 				</div>
+
+				<dialog id="versions" class="app-dialog workspace-dialog" aria-labelledby="versions-title" hidden>
+					<section class="modal-card">
+						<header class="modal-head">
+							<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg></span>
+							<div class="min-w-0">
+								<h2 id="versions-title" class="modal-title">Version history</h2>
+								<p id="versions-name" class="modal-subtitle"></p>
+							</div>
+							<button type="button" class="icon-btn" id="versions-close" aria-label="Close version history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
+						</header>
+						<div id="versions-body"></div>
+						<p role="status" id="versions-status" class="field-hint"></p>
+						<div id="versions-actions" class="modal-actions"></div>
+					</section>
+				</dialog>
 
 				<dialog id="advanced-search" class="app-dialog" aria-labelledby="advanced-title" hidden>
 					<form id="filter-form" class="modal-card" autocomplete="off">
@@ -422,7 +446,7 @@
 							<label><span class="field-label">Created through</span><input class="input" type="date" name="created_before"></label>
 							<label><span class="field-label">Modified from</span><input class="input" type="date" name="modified_from"></label>
 							<label><span class="field-label">Modified through</span><input class="input" type="date" name="modified_before"></label>
-							<p class="field-hint filter-wide">Dates include both days in your local time. Older items use their creation date until renamed.</p>
+							<p class="field-hint filter-wide">Dates include both days in your local time. Older items use their creation date until renamed, replaced or restored.</p>
 							<label><span class="field-label">Sort by</span>
 								<select class="input" name="sort">
 									<option value="created">Date created</option><option value="modified">Date modified</option>
@@ -725,6 +749,7 @@
 	<script src="/static/js/advanced-search.js"></script>
 	<script src="/static/js/catalog.js"></script>
 	<script src="/static/js/home.js"></script>
+	<script src="/static/js/versions.js"></script>
 	<script src="/static/js/navigation.js"></script>
 	<script src="/static/js/drag-drop.js"></script>
 </body>
