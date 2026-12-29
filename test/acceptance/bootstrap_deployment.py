@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+import time
 import urllib.parse
 
 from compose_deployment import Stack
@@ -90,6 +91,7 @@ def public_case(stack):
 
 def browser_case(stack):
     from playwright.sync_api import expect, sync_playwright
+    from b7_e2e import totp
 
     stack.start()
     token = stack.setup_token()
@@ -98,38 +100,58 @@ def browser_case(stack):
         engine = os.environ.get("GCE_BOOTSTRAP_BROWSER", "chromium")
         browser = {"chromium": playwright.chromium, "firefox": playwright.firefox}[engine].launch()
         try:
-            # Independent browser session models a pre-existing, stale setup page.
+            errors, opened, urls, posts = [], [], [], []
             stale = browser.new_page()
-            stale.goto(stack.url + "/login")
+            stale.goto(stack.url + "/")
             expect(stale).to_have_url(stack.url + "/setup")
-            page = browser.new_page(viewport={"width": 390, "height": 844}, color_scheme="dark")
-            opened, urls = [], []
-            page.on("request", lambda request: urls.append(request.url))
+            page = browser.new_page(viewport={"width": 390, "height": 844}, color_scheme="dark", locale="en-US")
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda r: (urls.append(r.url), posts.append(r.url) if r.method == "POST" else None))
             page.context.on("page", lambda tab: opened.append(tab))
-            page.goto(stack.url + "/")
-            expect(page).to_have_url(stack.url + "/setup")
+
+            def check_layout():
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                expect(page.locator(".brand-art").first).to_be_visible()
+
             def capture(name):
+                check_layout()
                 if output := os.environ.get("GCE_RC37_SCREENSHOTS"):
                     Path(output).mkdir(parents=True, exist_ok=True)
+                    page.evaluate("document.fonts.ready")
                     page.screenshot(path=Path(output) / (name + ".png"), full_page=True, animations="disabled")
+
+            page.goto(stack.url + "/login")
+            expect(page.locator("#initial-setup")).to_be_visible()
+            capture("login-mobile-dark")
+            page.locator("#initial-setup").press("Enter")
+            expect(page).to_have_url(stack.url + "/setup")
+            expect(page.locator("#welcome")).to_be_visible()
             capture("setup-dark")
-            expect(page.get_by_role("heading", name="Create administrator")).to_be_visible()
             expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
             page.locator("#theme-toggle").click()
             expect(page.locator("html")).not_to_have_class(re.compile(r"\bdark\b"))
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert token not in page.content()
-            page.locator('input[name="token"]').focus()
-            page.keyboard.press("Tab")
+            page.locator("#start").press("Enter")
+            field = page.locator('input[name="token"]')
+            expect(field).to_be_focused()
+            field.fill("abc")
+            field.press("Enter")
+            expect(page.locator("#token-step")).to_be_visible()
+            for item in page.locator(".command").all():
+                item.locator("button").click()
+                expect(page.locator("#copy-result")).to_have_text(re.compile("Copied|Copy the selected"))
+            expect(page.locator(".command code").last).to_have_text(stack.url + "/setup")
+            page.locator("#token-step .btn-ghost").press("Enter")
+            expect(page.locator("#welcome h1")).to_be_focused()
+            page.locator("#start").press("Enter")
+            field.fill("0"*64)
+            field.press("Enter")
+            assert not posts
             expect(page.locator('input[name="email"]')).to_be_focused()
             expect(page.locator('input[name="name"]')).to_have_count(0)
-            page.locator('input[name="email"]').focus()
-            page.keyboard.press("Tab")
-            expect(page.locator('input[name="password"]')).to_be_focused()
-            page.keyboard.press("Tab")
-            expect(page.locator('input[name="confirm_password"]')).to_be_focused()
-            page.keyboard.press("Tab")
-            expect(page.get_by_label("Unlimited storage")).to_be_focused()
+            for name in ("password", "confirm_password", "quota_mode"):
+                page.keyboard.press("Tab")
+                expect(page.locator('input[name="'+name+'"]').first).to_be_focused()
             page.keyboard.press("ArrowRight")
             limit = page.get_by_label("Storage limit in GiB")
             expect(limit).to_be_visible()
@@ -141,26 +163,35 @@ def browser_case(stack):
             capture("setup-light-custom")
             page.get_by_label("Unlimited storage").check()
             expect(limit).to_be_disabled()
-            page.locator('input[name="token"]').fill(token)
             page.get_by_label("Email").fill(email)
             page.locator('input[name="password"]').fill(password)
             page.get_by_label("Confirm password").fill("different-password")
-            with page.expect_request(lambda request: request.method == "POST") as submitted:
-                page.get_by_role("button", name="Create account").click()
-            assert submitted.value.headers.get("origin") == stack.url
-            expect(page.get_by_role("alert")).to_contain_text("Passwords do not match")
-            page.locator('input[name="token"]').fill(token)
-            page.get_by_label("Email").fill(email)
-            page.locator('input[name="password"]').fill(password)
-            page.get_by_label("Confirm password").fill(password)
-            page.get_by_label("Custom storage limit").check()
-            page.get_by_label("Storage limit in GiB").fill("3")
             page.get_by_role("button", name="Create account").click()
-            expect(page).to_have_url(stack.url + "/login", timeout=15000)
-            expect(page.get_by_label("Email")).to_be_visible()
-            assert not opened and all(token not in url and url.startswith(stack.url + "/") for url in urls)
+            expect(page.get_by_role("alert")).to_contain_text("Passwords do not match")
+            assert not posts
+            page.get_by_label("Confirm password").fill(password)
+            with page.expect_response(lambda r: r.request.method == "POST") as submitted:
+                page.get_by_role("button", name="Create account").click()
+            assert submitted.value.status == 403, submitted.value.status
+            assert submitted.value.request.header_value("origin") == stack.url
+            expect(field).to_be_focused()
+            expect(field).to_have_value("")
+            assert stack.sql("SELECT count(*) FROM users") == b"0"
+            field.fill(token)
+            field.press("Enter")
+            page.get_by_label("Custom storage limit").check()
+            limit.fill("3")
+            page.get_by_role("button", name="Create account").click()
+            expect(page.locator("#finished")).to_be_visible(timeout=15000)
+            assert posts == [stack.url + "/setup"] * 2
+            assert page.evaluate("['token','password','confirm_password'].every(k => !document.forms.install.elements[k].value)")
+            assert all(value not in page.evaluate("JSON.stringify([localStorage,sessionStorage])") for value in (password, token))
             assert stack.sql("SELECT quota_bytes FROM users") == b"3221225472"
             stack.setup_token(2)
+            page.locator("#finished a").press("Enter")
+            expect(page).to_have_url(stack.url + "/login")
+            expect(page.locator("#initial-setup")).to_have_count(0)
+            expect(page.get_by_label("Email")).to_be_visible()
             stale.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
             expect(stale).to_have_url(stack.url + "/login")
             page.goto(stack.url + "/setup")
@@ -168,6 +199,9 @@ def browser_case(stack):
             stale.goto(stack.url + "/")
             expect(stale).to_have_url(stack.url + "/login?return=%2F")
             page.locator("#email").fill(email)
+            page.locator("#show-password").click()
+            expect(page.locator("#password")).to_have_attribute("type", "text")
+            page.locator("#show-password").click()
             page.locator("#password").fill(password)
             page.locator("#login-submit").click()
             expect(page).to_have_url(stack.url + "/files")
@@ -181,10 +215,33 @@ def browser_case(stack):
             expect(page).to_have_url(stack.url + "/admin")
             assert stack.wizard(token, "another@example.invalid", password) == 404
             assert stack.sql("SELECT count(*) FROM users") == b"1"
-            assert not opened and all(token not in url and url.startswith(stack.url + "/") for url in urls)
+
+            def otp(action, **data):
+                status, raw = stack.request("/api/v1/auth/otp/" + action, token=access,
+                                            headers={"Content-Type": "application/json"}, data=json.dumps(data).encode())
+                assert status == 200
+                return json.loads(raw)
+
+            access = page.evaluate("session.read().access")
+            secret = otp("setup", password=password)["otp_secret"]
+            step = int(time.time()) // 30
+            otp("confirm", code=totp(secret, step))
+            page.goto(stack.url + "/login")
+            expect(page.locator("#login-form:not([inert])")).to_be_visible()
+            page.locator("#email").fill(email)
+            page.locator("#password").fill(password)
+            page.locator("#login-submit").press("Enter")
+            expect(page.locator("#totp")).to_be_focused()
+            page.locator("#totp").fill(totp(secret, step))
+            page.locator("#login-submit").press("Enter")
+            expect(page.locator("#login-error")).to_contain_text("already used")
+            page.locator("#totp").fill(totp(secret, step+1))
+            page.locator("#login-submit").press("Enter")
+            expect(page).to_have_url(stack.url + "/files")
+            assert not errors and not opened and all(token not in url and url.startswith(stack.url + "/") for url in urls)
         finally:
             browser.close()
-    print(f"PASS: {engine} Graphite Glass dark/light, mobile viewport, keyboard navigation, validation and same-origin Login redirect", flush=True)
+    print(f"PASS: {engine} wizard, validation, quota, same-origin login, one-time token and TOTP replay", flush=True)
 
 
 def main():

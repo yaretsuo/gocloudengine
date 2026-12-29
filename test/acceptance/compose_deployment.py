@@ -214,7 +214,8 @@ def drill(source, restored, archive):
     assert source.sql("SELECT version, dirty FROM schema_migrations") == b"21|f"
     assert source.sql("SHOW server_version_num") == b"160016"
     assert source.sql("SELECT has_table_privilege('gce_runtime','users','DELETE,TRUNCATE')") == b"f"
-    assert source.request("/login")[0] == 303
+    status, login = source.request("/login")
+    assert status == 200 and b'href="/setup"' in login
     status, page = source.request("/setup")
     assert status == 200 and b"Create administrator" in page
     assert source.request("/setup", headers={"Host": "invalid.example"})[0] == 421

@@ -97,10 +97,11 @@ docker compose exec app /app setup-token
 ```
 
 Open the printed **Setup URL** on the Docker host. By default this is
-`http://127.0.0.1:18473/setup`. Until setup finishes, both `/` and `/login`
-redirect to `/setup`. Setup, Login, My Drive and Administration use one origin.
+`http://127.0.0.1:18473/setup`. Until setup finishes, `/` redirects to `/setup`
+and `/login` offers an **Initial setup** link. Setup, Login, My Drive and Administration use one origin.
 Enter the one-time token, email and password, confirm the password and choose
-a quota. Creating the administrator invalidates the token and opens Login.
+a quota. The server verifies the token when you create the account. This invalidates
+the token. Select **Continue to sign in** to open Login.
 Keep the token out of URLs and logs. Public access requires a domain, TLS
 certificate and trusted reverse proxy. Keep the app port on loopback.
 GoCloudEngine has no built-in ACME client.

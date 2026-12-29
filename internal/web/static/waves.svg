@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 836 940" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="glass" x1=".52" y1=".4" x2="1" y2=".85">
+      <stop stop-color="#989bd1" stop-opacity="0"/><stop offset="1" stop-color="#dcd7ff" stop-opacity=".23"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#9a7aff" stop-opacity=".12"/><stop offset=".16" stop-color="#f8eeff"/>
+      <stop offset=".34" stop-color="#c074ff"/><stop offset=".66" stop-color="#cbb9ff" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#c7c1ff" stop-opacity=".12"/>
+    </linearGradient>
+    <radialGradient id="shine">
+      <stop stop-color="#f9edff" stop-opacity=".96"/><stop offset=".2" stop-color="#b261ff" stop-opacity=".8"/>
+      <stop offset=".52" stop-color="#8134fc" stop-opacity=".3"/><stop offset="1" stop-color="#874efb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="silver">
+      <stop stop-color="#eeeaff"/><stop offset=".36" stop-color="#d1c9ff" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#b7aaff" stop-opacity="0"/>
+    </radialGradient>
+    <path id="top" d="M-5 349C141 112 404 146 663-10H-5Z"/>
+    <path id="base" d="M244 947C559 631 679 880 844 647V947Z"/>
+    <clipPath id="upper"><use href="#top"/></clipPath>
+    <clipPath id="lower"><use href="#base"/></clipPath>
+  </defs>
+  <path d="M234 180C490 379 633 201 837 151V-1H665" fill="url(#glass)" opacity=".7"/>
+  <path d="M-1 678Q206 718 551 945H-1Z" fill="url(#glass)" stroke="#ae96eb" stroke-opacity=".16" stroke-width="2"/>
+  <ellipse rx="255" ry="78" fill="url(#shine)" transform="translate(229 864) rotate(-13)"/>
+  <path d="M40 945Q251 800 513 892L599 945Z" fill="#171626" fill-opacity=".72" stroke="url(#edge)" stroke-width="2"/>
+  <ellipse rx="337" ry="67" fill="url(#shine)" opacity=".6" transform="translate(178 183) rotate(-29)"/>
+  <use href="#top" fill="#7c72a0" fill-opacity=".09"/>
+  <g clip-path="url(#upper)">
+    <ellipse rx="342" ry="124" fill="url(#shine)" transform="translate(181 194) rotate(-29)"/>
+    <ellipse rx="244" ry="92" fill="url(#silver)" transform="translate(122 81) rotate(-51)"/>
+    <path d="M-2 233Q110 121 187-10H-2Z" fill="#1c1e31" fill-opacity=".64" stroke="url(#edge)" stroke-width="2"/>
+  </g>
+  <use href="#top" fill="none" stroke="url(#edge)" stroke-width="2.6"/>
+  <ellipse rx="248" ry="65" fill="url(#shine)" transform="translate(736 743) rotate(-22)"/>
+  <use href="#base" fill="#161524" fill-opacity=".88"/>
+  <g clip-path="url(#lower)">
+    <ellipse rx="350" ry="120" fill="url(#silver)" transform="translate(403 816) rotate(-25)"/>
+    <ellipse rx="155" ry="46" fill="url(#shine)" transform="translate(746 727) rotate(-25)"/>
+    <path d="M677 946Q774 905 845 809V946Z" fill="url(#glass)" stroke="#9382b6" stroke-opacity=".2"/>
+  </g>
+  <use href="#base" stroke="url(#edge)" fill="none" stroke-width="2.4"/>
+</svg>

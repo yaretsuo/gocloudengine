@@ -1,73 +1,53 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{.Lang}}">
 <head>
-	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Sign in — GoCloudEngine</title>
-	<script src="/static/js/theme-init.js"></script>
-	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
-	<link rel="stylesheet" href="/static/css/app.css">
+	{{template "auth-head"}}
+	<title>{{.Text "Sign in" "Вход"}} — GoCloudEngine</title>
 </head>
-<body class="entry-page access-page">
-	<header class="entry-header">
-		<span class="brand">
-			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-			<span>GoCloudEngine</span>
-		</span>
-		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
-		</button>
-	</header>
+<body class="auth-page">
+	{{template "auth-side" .}}
+	<main class="auth-main">
+		<section class="auth-panel" aria-labelledby="login-title">
+			<h1 id="login-title">{{.Text "Sign in" "Вход в аккаунт"}}</h1>
+			<p id="login-welcome">{{.Text "Welcome to GoCloudEngine" "Добро пожаловать в GoCloudEngine"}}</p>
+			<p id="password-change-instructions" hidden>{{.Text "Replace your temporary password to finish signing in." "Для входа замените временный пароль постоянным."}}</p>
+			<p id="login-instructions" hidden>{{.Text "Enter the 6-digit code from your authenticator app." "Введите шестизначный код из приложения для аутентификации."}}</p>
 
-	<main class="access-main">
-		<section class="access-card glass-panel" aria-labelledby="login-title">
-			<div class="access-heading">
-				<h1 id="login-title" class="page-title">Sign in</h1>
-				<p id="password-change-instructions" class="muted" hidden>Replace your temporary password to finish signing in.</p>
-				<p id="login-instructions" class="muted" hidden>Enter the 6-digit code from your authenticator app.</p>
-			</div>
-
-			<form class="access-form" id="login-form" method="post" action="/login" inert>
+			<form id="login-form" method="post" action="/login" inert>
 				<div id="login-credentials">
-					<label class="field">
-						<span class="field-label">Email</span>
-						<input class="input" type="email" name="email" id="email" value="{{.Email}}" autocomplete="username" required>
+					<label class="auth-input">
+						{{template "icon" "mail"}}
+						<span class="visually-hidden">{{.Text "Email" "Электронная почта"}}</span>
+						<input class="input" type="email" name="email" id="email" value="{{.Email}}" placeholder="{{.Text "Email" "Электронная почта"}}" autocomplete="username" required>
 					</label>
-
-					<label class="field">
-						<span class="field-label">Password</span>
-						<input class="input" type="password" name="password" id="password" autocomplete="current-password" required>
-					</label>
+					<div class="auth-input">
+						{{template "icon" "lock-keyhole"}}
+						<label for="password" class="visually-hidden">{{.Text "Password" "Пароль"}}</label>
+						<input class="input" type="password" name="password" id="password" placeholder="{{.Text "Password" "Пароль"}}" autocomplete="current-password" required>
+						<button type="button" class="icon-btn" id="show-password" aria-controls="password" aria-pressed="false" aria-label="{{.Text "Show password" "Показать пароль"}}">{{template "icon" "eye"}}</button>
+					</div>
 				</div>
-
 				<div id="password-change-group" hidden>
 					<label class="field">
-						<span class="field-label">New password</span>
+						<span class="field-label">{{.Text "New password" "Новый пароль"}}</span>
 						<input class="input" type="password" id="new-password" autocomplete="new-password" minlength="8" aria-describedby="new-password-hint">
-						<span id="new-password-hint" class="field-hint">Use at least eight characters and choose a different password.</span>
+						<span id="new-password-hint" class="field-hint">{{.Text "Use at least eight characters and choose a different password." "Выберите другой пароль длиной от восьми символов."}}</span>
 					</label>
 				</div>
-
 				<div id="totp-group" class="hidden">
 					<label class="field">
-						<span class="field-label">Two-factor code</span>
+						<span class="field-label">{{.Text "Two-factor code" "Код двухфакторной аутентификации"}}</span>
 						<input class="input input-code" type="text" name="totp" id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="login-instructions">
 					</label>
 				</div>
-
-				<p id="login-error" class="form-error" role="alert" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg><span></span></p>
-
-				<div class="modal-actions">
-					<button id="login-back" class="btn btn-secondary" type="button" hidden>Back to sign in</button>
-					<button id="login-submit" class="btn btn-primary" type="submit"><span>Sign in</span></button>
-				</div>
+				<p id="login-error" class="form-error" role="alert" hidden>{{template "icon" "circle-alert"}}<span></span></p>
+				<p id="login-help">{{if .Pending}}{{.Text "Set up your server before signing in." "Перед первым входом настройте сервер."}}{{else}}{{.Text "Need an account? Contact your administrator." "Для получения доступа обратитесь к администратору."}}{{end}}</p>
+				<button id="login-submit" class="btn auth-primary" type="submit">{{template "icon" "arrow-right"}}<span>{{.Text "Sign in" "Войти"}}</span></button>
+				<button id="login-back" class="btn btn-ghost" type="button" hidden>{{.Text "Back to sign in" "Вернуться ко входу"}}</button>
 			</form>
-
-			<p id="login-help" class="access-help muted">Need an account? Contact your administrator.</p>
+			{{if .Pending}}<a id="initial-setup" href="/setup">{{template "icon" "sliders-horizontal"}}{{.Text "Initial setup" "Первоначальная настройка"}}{{template "icon" "chevron-right"}}</a>{{end}}
 		</section>
 	</main>
-
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/app.js"></script>
 </body>

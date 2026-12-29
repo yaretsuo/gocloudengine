@@ -20,7 +20,9 @@
 		}
 		root.classList.toggle("dark", dark);
 		toggle?.setAttribute("aria-pressed", String(dark));
-		toggle?.setAttribute("title", dark ? "Switch to light theme" : "Switch to dark theme");
+		const ru = root.lang === "ru";
+		toggle?.setAttribute("title", ru ? (dark ? "Включить светлую тему" : "Включить тёмную тему") :
+			dark ? "Switch to light theme" : "Switch to dark theme");
 	}
 
 	applyTheme();

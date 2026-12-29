@@ -338,7 +338,6 @@
 	.admin-sidebar { position: static; height: auto; overflow: visible; padding: 4px 10px; border-inline-end: 0; border-block-end: var(--border); }
 	.admin-brand { padding: 0; }
 	.admin-brand .brand { margin-inline-end: auto; min-height: var(--touch-target); }
-	.admin-brand .brand-mark { width: 28px; height: 28px; }
 	#admin-menu-toggle { display: inline-flex; }
 	.admin-bar { display: none; }
 	.admin-main { padding: var(--space-3) var(--space-3) var(--space-6); }

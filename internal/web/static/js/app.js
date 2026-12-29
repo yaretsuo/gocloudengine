@@ -357,6 +357,15 @@ function showFormError(element, message) {
 	element.hidden = false;
 }
 
+function loginText(en, ru) {
+	return document.documentElement.lang === "ru" ? ru : en;
+}
+
+function maskLoginPassword() {
+	document.getElementById("password").type = "password";
+	document.getElementById("show-password").setAttribute("aria-pressed", "false");
+}
+
 function setLoginButtonLabel(label) {
 	const button = document.getElementById("login-submit");
 	const text = button ? button.querySelector("span") : null;
@@ -367,17 +376,19 @@ let replacingPassword = false;
 
 function setLoginStep(twoFactor, passwordChange = false) {
 	replacingPassword = passwordChange;
+	maskLoginPassword();
 	document.getElementById("totp-group").classList.toggle("hidden", !twoFactor);
 	document.getElementById("login-instructions").hidden = !twoFactor;
 	document.getElementById("login-back").hidden = !twoFactor && !passwordChange;
-	for (const id of ["login-credentials", "login-help"]) {
+	for (const id of ["login-credentials", "login-help", "login-welcome"]) {
 		document.getElementById(id).hidden = twoFactor || passwordChange;
 	}
 	document.getElementById("password-change-group").hidden = !passwordChange;
 	document.getElementById("password-change-instructions").hidden = !passwordChange;
-	document.getElementById("login-title").textContent = passwordChange ? "Change temporary password" :
-		twoFactor ? "Two-factor authentication" : "Sign in";
-	setLoginButtonLabel(passwordChange ? "Set password and sign in" : twoFactor ? "Verify code" : "Sign in");
+	document.getElementById("login-title").textContent = passwordChange ? loginText("Change temporary password", "Смена временного пароля") :
+		twoFactor ? loginText("Two-factor authentication", "Двухфакторная аутентификация") : loginText("Sign in", "Вход в аккаунт");
+	setLoginButtonLabel(passwordChange ? loginText("Set password and sign in", "Сохранить пароль и войти") :
+		twoFactor ? loginText("Verify code", "Проверить код") : loginText("Sign in", "Войти"));
 	const field = document.getElementById("totp");
 	const newPassword = document.getElementById("new-password");
 	field.required = twoFactor;
@@ -399,6 +410,7 @@ async function handleLogin(e) {
 	const totpField = document.getElementById("totp");
 	const email = emailField.value.trim();
 	const password = passwordField.value;
+	maskLoginPassword();
 	const totp = totpField.value.trim();
 
 	let res;
@@ -412,7 +424,7 @@ async function handleLogin(e) {
 			? await session.completePasswordChange({ email, temporary_password: password, new_password: newPassword.value, totp_code: totp })
 			: await session.login({ email, password, totp_code: totp });
 	} catch {
-		showFormError(errorEl, "Sign in could not complete. Please try again.");
+		showFormError(errorEl, loginText("Sign in could not complete. Please try again.", "Не удалось войти. Попробуйте ещё раз."));
 		return;
 	} finally {
 		submit.disabled = back.disabled = false;
@@ -444,13 +456,13 @@ async function handleLogin(e) {
 			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
-		showFormError(errorEl, invalidOTPMessage);
+		showFormError(errorEl, loginText(invalidOTPMessage, "Код неверный, просрочен или уже использован. Введите новый код."));
 		totpField.focus();
 		totpField.select();
 	} else {
 		const message = errorMessage(res.data);
 		showFormError(errorEl, code === "unauthorized" && message === invalidCredentialsMessage
-			? "Incorrect email or password." : message);
+			? loginText("Incorrect email or password.", "Неверная почта или пароль.") : message);
 	}
 }
 
@@ -2603,6 +2615,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 	if (loginForm) {
 		if (await continueIfSignedIn()) { return; }
 		loginForm.addEventListener("submit", handleLogin);
+		document.getElementById("show-password").addEventListener("click", event => {
+			const password = document.getElementById("password");
+			if (password.type === "text") { maskLoginPassword(); return; }
+			password.type = "text";
+			event.currentTarget.setAttribute("aria-pressed", "true");
+		});
+		const setup = document.getElementById("initial-setup");
+		if (setup) {
+			document.addEventListener("visibilitychange", async () => {
+				if (document.hidden || setup.hidden) { return; }
+				try {
+					const response = await fetch("/setup", { redirect: "manual", cache: "no-store" });
+					if (response.type === "opaqueredirect") { setup.hidden = true; }
+				} catch { /* The server rechecks installation state at /setup. */ }
+			});
+		}
 		window.addEventListener("pagehide", () => {
 			loginForm.reset();
 			setLoginStep(false);

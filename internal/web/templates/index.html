@@ -3,6 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 	<title>GoCloudEngine</title>
 
 	<script src="/static/js/theme-init.js"></script>
@@ -18,8 +19,7 @@
 			<aside id="sidebar" class="sidebar" aria-label="File manager menu">
 				<div class="sidebar-head">
 					<a id="files-home" href="/" class="brand" aria-label="GoCloudEngine home">
-						<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-						<span>GoCloudEngine</span>
+						{{template "brand"}}
 					</a>
 					<button id="sidebar-close" type="button" class="icon-btn" aria-label="Close menu">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
@@ -600,7 +600,7 @@
 				<dialog id="preview-modal" class="app-dialog modal-backdrop" aria-labelledby="preview-title" aria-describedby="preview-file-name preview-meta image-position" hidden>
 					<div class="preview-card">
 						<header class="preview-head">
-							<div class="brand"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span><span>GoCloudEngine</span></div>
+							<div class="brand">{{template "brand"}}</div>
 							<div class="preview-identity">
 								<span class="preview-badge relative end-1" aria-hidden="true">PDF</span>
 								<div>

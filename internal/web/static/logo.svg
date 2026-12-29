@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1724 260" role="img" aria-label="gocloudengine">
+  <defs>
+    <linearGradient id="cloud" x1=".26" y1=".1" x2=".73" y2=".94">
+      <stop stop-color="#fff"/><stop offset=".27" stop-color="#c1c6d6"/>
+      <stop offset=".55" stop-color="#747e94"/><stop offset="1" stop-color="#b38cf4"/>
+    </linearGradient>
+    <linearGradient id="violet">
+      <stop stop-color="#9152ef" stop-opacity="0"/><stop offset="1" stop-color="#a24aff"/>
+    </linearGradient>
+    <linearGradient id="type" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#9499b0"/>
+    </linearGradient>
+    <linearGradient id="accent" x2="0" y2="1">
+      <stop stop-color="#c68aff"/><stop offset="1" stop-color="#7036ea"/>
+    </linearGradient>
+    <path id="mark" d="M145 258H76C-40 258-16 74 110 79C154-22 291-28 317 80C417 97 416 258 302 258H258L292 224H302C371 224 372 112 300 113H291Q285 113 285 107C282 17 167 8 135 107Q133 113 127 113H107C29 113 10 224 78 224H130L200 153H247ZM177 258L281 153H328L224 258Z"/>
+    <path id="g" fill-rule="evenodd" d="M80 10H104V104C104 159 47 168 5 138L19 121C48 143 80 134 80 105V96A46 51 0 1 1 80 21ZM80 59A28 30 0 1 0 24 59A28 30 0 1 0 80 59Z"/>
+    <path id="o" fill-rule="evenodd" d="M0 60a54 53 0 1 0 108 0a54 53 0 1 0-108 0M25 60a29 31 0 1 0 58 0a29 31 0 1 0-58 0"/>
+    <path id="e" fill-rule="evenodd" d="M100 68H25C29 95 64 98 81 81L96 96C64 129 0 114 0 60C0-10 110-15 100 68ZM25 50H76C73 20 30 20 25 50Z"/>
+    <path id="n" d="M0 10H24V22C44-5 94 4 94 46V111H69V54C69 19 25 24 25 54V111H0Z"/>
+  </defs>
+  <use href="#mark" fill="url(#cloud)"/><use href="#mark" fill="url(#violet)"/>
+  <g transform="translate(432 73)" fill="url(#type)">
+    <use href="#g"/><use href="#o" x="115"/>
+    <path d="M323 24L308 40C288 19 256 32 256 60S288 101 308 80L323 96C291 132 231 111 231 60S291-12 323 24Z"/>
+    <rect x="334" y="-30" width="25" height="141" rx="2"/>
+    <use href="#o" x="370"/>
+    <path d="M489 10H514V65C514 100 558 100 558 65V10H583V66C583 129 489 129 489 66Z"/>
+    <path fill-rule="evenodd" d="M676-30H701V111H676V99A46 52 0 1 1 676 21ZM676 60A28 31 0 1 0 620 60A28 31 0 1 0 676 60Z"/>
+  </g>
+  <g transform="translate(1141 73)" fill="url(#accent)">
+    <use href="#e"/><use href="#n" x="111"/><use href="#g" x="216"/>
+    <circle cx="349" cy="-17" r="14"/><rect x="337" y="10" width="25" height="101" rx="2"/>
+    <use href="#n" x="378"/><use href="#e" x="483"/>
+  </g>
+</svg>

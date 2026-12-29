@@ -4,6 +4,7 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<meta name="color-scheme" content="light dark">
+	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 	<title>Administration — GoCloudEngine</title>
 	<script src="/static/js/theme-init.js"></script>
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
@@ -23,8 +24,7 @@
 		<aside class="admin-sidebar">
 			<div class="admin-brand">
 				<a href="/files" class="brand" aria-label="GoCloudEngine files">
-					<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-					<span>GoCloudEngine</span>
+					{{template "brand"}}
 				</a>
 				<button id="admin-menu-toggle" type="button" class="icon-btn" aria-label="Open administration menu" aria-controls="admin-drawer" aria-expanded="false" aria-haspopup="dialog" hidden>
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
@@ -92,6 +92,6 @@
 			<div id="admin-dialog-body"></div>
 		</div>
 	</dialog>
-	<template id="admin-quota">{{template "quota.html" true}}</template>
+	<template id="admin-quota">{{template "quota.html" "admin"}}</template>
 </body>
 </html>

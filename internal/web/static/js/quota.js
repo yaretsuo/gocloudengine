@@ -1,6 +1,7 @@
 // The administration API uses exact decimal bytes, including zero and limits
 // that aren't whole GiB. Never round an existing quota through Number.
 function storageQuota(group, initial = null) {
+	const ru = document.documentElement.lang === "ru";
 	const gib = 1n << 30n;
 	const limit = group.querySelector(".quota-limit input");
 	const unit = group.querySelector("select");
@@ -18,12 +19,12 @@ function storageQuota(group, initial = null) {
 			: /^[1-9][0-9]{0,9}$/.test(limit.value) && BigInt(limit.value) <= 8589934591n;
 		limit.setCustomValidity(valid || !custom.checked ? "" : bytes
 			? "Enter a whole number from 0 to 9223372036854775807 bytes."
-			: "Enter a whole number from 1 to 8589934591 GiB.");
+			: ru ? "Введите целое число от 1 до 8589934591 ГиБ." : "Enter a whole number from 1 to 8589934591 GiB.");
 	}
 	function update() {
 		limit.parentElement.hidden = limit.disabled = !custom.checked;
 		limit.required = custom.checked;
-		limit.setAttribute("aria-label", unit?.value === "Bytes" ? "Quota in bytes" : "Storage limit in GiB");
+		limit.setAttribute("aria-label", unit?.value === "Bytes" ? "Quota in bytes" : ru ? "Лимит хранилища в ГиБ" : "Storage limit in GiB");
 		validate();
 	}
 	group.addEventListener("change", update);

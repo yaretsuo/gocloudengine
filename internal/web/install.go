@@ -18,7 +18,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 )
 
-var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install.html", "templates/quota.html"))
+var installTmpl = template.Must(template.ParseFS(templatesFS, "templates/install.html", "templates/quota.html", "templates/auth.html", "templates/brand.html"))
 
 // Installation is enabled only by the OCI deployment.
 type Installation struct {
@@ -29,7 +29,7 @@ type Installation struct {
 	Origin    string
 }
 
-// Entry redirects the home and login pages while installation is pending.
+// Entry directs the home page to setup and offers setup on the sign-in page only while pending.
 func (i *Installation) Entry(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -41,6 +41,10 @@ func (i *Installation) Entry(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if pending {
+			if r.URL.Path == "/login" {
+				renderLogin(w, r, true)
+				return
+			}
 			http.Redirect(w, r, "/setup", http.StatusSeeOther)
 			return
 		}
@@ -52,7 +56,7 @@ func (i *Installation) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	render := func(status int, message string) {
-		renderInstallation(w, r, status, installationData{Error: message})
+		renderInstallation(w, r, status, installationData{authView: authPage(r), Error: message, SetupURL: i.Origin + "/setup"})
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -158,12 +162,15 @@ func installationComplete(w http.ResponseWriter, r *http.Request) {
 }
 
 type installationData struct {
-	Error string
+	authView
+	SetupURL string
+	Error    string
 }
 
 func renderInstallation(w http.ResponseWriter, r *http.Request, status int, data installationData) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
+	data.Wizard = true
 	if err := installTmpl.Execute(w, data); err != nil {
 		httpx.LoggerFrom(r.Context()).Error("write setup page", "error", err)
 	}

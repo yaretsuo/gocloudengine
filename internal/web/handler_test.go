@@ -223,3 +223,48 @@ func TestSharedDownloadPageRendersFileDetails(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `href="?download=1"`)
 	require.NotContains(t, rec.Body.String(), "sample-token")
 }
+
+func TestLoginSetupLinkAndLanguage(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/login?setup=1&email=%22%3E%3Cscript%3E", nil)
+	req.Header.Set("Accept-Language", "ru-RU, en;q=0.5")
+	for _, pending := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		renderLogin(rec, req, pending)
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		body := rec.Body.String()
+		require.Contains(t, body, `lang="ru"`)
+		require.Contains(t, body, "Вход в аккаунт")
+		require.Equal(t, pending, strings.Contains(body, `href="/setup"`))
+		require.NotContains(t, body, "<script>")
+		require.NotContains(t, body, "setup-token")
+	}
+}
+
+func TestWizardUsesConfiguredOrigin(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://untrusted.invalid/setup?token=never-echo", nil)
+	rec := httptest.NewRecorder()
+	renderInstallation(rec, req, http.StatusOK, installationData{
+		authView: authPage(req), SetupURL: "https://cloud.example.org/setup",
+	})
+	body := rec.Body.String()
+	require.Contains(t, body, `lang="en"`)
+	require.Contains(t, body, "https://cloud.example.org/setup")
+	require.NotContains(t, body, "untrusted.invalid")
+	require.NotContains(t, body, "never-echo")
+	require.Contains(t, body, "docker compose exec app /app setup-token")
+	require.Contains(t, body, "gce exec app /app setup-token")
+	require.Equal(t, 1, strings.Count(body, `action="/setup"`))
+	require.Contains(t, body, `type="password" name="token" autocomplete="off"`)
+	require.NotContains(t, body, "Quota unit")
+}
+
+func TestBrandAssets(t *testing.T) {
+	h := NewHandler()
+	for _, path := range []string{"logo.svg", "favicon.svg", "waves.svg"} {
+		rec := httptest.NewRecorder()
+		h.Static(rec, httptest.NewRequest(http.MethodGet, "/static/"+path, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "image/svg+xml", rec.Header().Get("Content-Type"))
+		require.NotContains(t, rec.Body.String(), "<script")
+	}
+}
