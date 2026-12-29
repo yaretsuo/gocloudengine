@@ -49,8 +49,8 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 - 📤 **Resumable uploads** — the browser sends 32 MiB parts and resumes from the confirmed byte offset after a connection loss. Transfers shows sent and confirmed bytes, pause, resume, cancel, and server verification.
   New installations have no fixed per-file size limit by default. Local disk, staging, quota and the A02 journal govern admission. [Large-file settings and acceptance](docs/BETA7_LARGE_FILES.md)
 - 📥 **Native downloads** — single files support Range. Folder and group downloads stream a Store ZIP with ZIP64 support. An interrupted ZIP needs a new ticket.
-- 🖼️ **Image and PDF preview** — inspect a file in the browser with bounded preview transfers.
-  JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
+- 🖼️ **Fullscreen preview** — browse image galleries, search PDFs, play supported audio and video,
+  and read text within preview limits. File cards cache thumbnails.
 - 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before recording a reservation. New accounts default to Unlimited.
@@ -63,11 +63,16 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
+Use **Replace file** in a file’s menu to save the previous content. **Version history**
+lets the owner preview, download, restore or permanently delete earlier versions.
+Replacement and restoration revoke public links. History counts against quota,
+including in Trash. [Retention, recovery and API](docs/FILE_VERSIONS.md)
+
 ## Deployment
 
 ### Quick Start
 
-For v1.1.0 use Linux amd64, rootful Docker Engine 29.7+ with cgroup v2,
+For v1.2.0 use Linux amd64, rootful Docker Engine 29.7+ with cgroup v2,
 Docker Compose 2.34+, at least 1 GiB RAM and 1 vCPU. Allow local disk space
 for files, staging, PostgreSQL and backups. For existing data, follow the
 [upgrade procedure](docs/UPGRADE.md) first.
@@ -108,14 +113,14 @@ See [local access and port conflicts](docs/DOCKER_DEPLOYMENT.md#локальны
 [HTTPS on a VPS](docs/DOCKER_DEPLOYMENT.md#публичный-https).
 
 Only `app` and `db` stay running. Compose pulls both images, generates
-persistent secrets and prepares PostgreSQL 16.16 with clean schema 19.
+persistent secrets and prepares PostgreSQL 16.16 with clean schema 21.
 [Online and offline installation](docs/DOCKER_DEPLOYMENT.md#установка) ·
 [Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
 
-The v1.1.0 candidate passed 10/10 F.2.2 checks on 1 vCPU with about 900 MiB
+Minimum-profile acceptance for v1.2.0 is **PENDING**. The v1.1.0 candidate passed 10/10 F.2.2 checks on 1 vCPU with about 900 MiB
 visible RAM and no swap. VM usage peaked at 600.9 MiB. Allow 2 GiB RAM for
 more headroom and measure public TLS proxy overhead and sustained loads
-separately. [Release notes and sizing](docs/RELEASE_NOTES.md#v110)
+separately. [Release notes and sizing](docs/RELEASE_NOTES.md#v120)
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
@@ -178,13 +183,8 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. The development branch requires clean schema 21
+and maintenance binaries before migration and activation. v1.2.0 requires clean schema 21
 on the primary. Released v1.1.0 requires schema 19. [Upgrade and rollback](docs/UPGRADE.md)
-
-Use **Replace file** in a file’s menu to save the previous content. **Version history**
-lets the owner preview, download, restore or permanently delete earlier versions.
-Replacement and restoration revoke public links. History counts against quota,
-including in Trash. [Retention, recovery and API](docs/FILE_VERSIONS.md)
 
 ### 2. Start the stack
 
@@ -275,7 +275,7 @@ enrolled. Creating another administrator and all other administrative writes
 in the panel require both the password and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
 password and must choose a permanent password before a session is issued.
 
-With schema 19, **Administration → Users → Delete account** permanently disables another
+Since schema 19, **Administration → Users → Delete account** permanently disables another
 account after password/TOTP confirmation. Sessions, new downloads, shares and
 new writes are denied as soon as the deletion is committed. Already-open download
 streams may finish within their existing HTTP deadlines. Background cleanup
@@ -470,7 +470,7 @@ OCI finalization workflow signs the verified App, DB and Stack manifest mapping
 with read-only registry access. Signing uses GitHub OIDC; staging and publication
 remain owner-controlled. The hosted synthetic OIDC smoke succeeded, and signing
 and verification of the actual Stable release must pass on its exact release SHA.
-[Release checklist and owner commands](docs/RELEASE_VERIFICATION.md#v110-release-checklist).
+[Release checklist and owner commands](docs/RELEASE_VERIFICATION.md#v120-release-checklist).
 For a local uncommitted dry-run use `python3 scripts/ci/release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 The Linux amd64 executable uses CGO off, trimmed paths, an empty build ID
@@ -515,11 +515,10 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-For a known v1.0.0 source deployment or v1.0.1, keep PostgreSQL 16.16 and
-upgrade clean schema 18 to 19. Stop writers and maintenance, verify a paired
+Keep PostgreSQL 16.16 and upgrade clean schema 19 or 20 to 21. From v1.0.x,
+complete the upgrade to 19 first. Stop writers and maintenance, verify a paired
 backup with the original tools and check migrations and grants before reopening
-access. For rollback, restore the original pair on fresh volumes. Migration
-downgrade is blocked once account deletion starts.
+access. For rollback, restore the original pair on fresh volumes. Do not run older writers on schema 21.
 
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with

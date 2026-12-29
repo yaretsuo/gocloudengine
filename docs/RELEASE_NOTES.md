@@ -1,5 +1,36 @@
 # GoCloudEngine release notes
 
+## v1.2.0
+
+### Compatibility and recovery
+
+| Source | Procedure on PostgreSQL 16.16 |
+| --- | --- |
+| New standalone installation | Bootstrap a clean schema 21 with the matching App and DB images. |
+| v1.1.0, clean 19 | Stop writers, back up with v1.1.0, migrate through 20 to 21 and reapply grants. |
+| Intermediate build, clean 20 | Back up with its own tools, migrate to 21 and reapply grants. |
+| v1.0.x, clean 18 | Complete the documented upgrade to 19 first. |
+| v1.2.0 OCI archive | Restore clean 21 into empty volumes. Restore older pairs with their matching tools before upgrading. |
+
+Never mix writer versions. Roll back from the original pair. Keep the same project,
+secrets and public origin. See [upgrade checks](UPGRADE.md).
+
+### Changes and limits
+
+The fullscreen viewer supports image galleries, PDF navigation and search,
+native media and bounded text. Codec support depends on the browser. Large PDFs
+can generate repeated thumbnail requests. Cached metadata can still be revalidated.
+Resume transfers from the confirmed offset. ZIP downloads restart with a new ticket.
+
+[Search](ADVANCED_SEARCH.md) sees current files and can change between pages.
+Existing files start with one version. A normal name collision still gets a suffix.
+Explicit replacement and restore invalidate shares. Up to ten previous versions
+remain available for 30 days each, including time in Trash. Budget quota for
+history, pending uploads and delayed cleanup. [Version rules](FILE_VERSIONS.md)
+
+Minimum-profile acceptance is **PENDING** for 1 GiB RAM, 1 vCPU and no swap.
+Allow 2 GiB for headroom. The v1.1.0 measurements below apply only to that build.
+
 ## v1.1.0
 
 **GoCloudEngine 1.1.0 Stable**

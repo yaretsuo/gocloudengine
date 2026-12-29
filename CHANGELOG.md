@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.0
+
+- Preview images in a fullscreen gallery, navigate and search PDFs, play supported media and inspect bounded text. Validate image formats and dimensions before decoding and cache thumbnails.
+- Manage transfers and resume interrupted uploads from confirmed offsets.
+- Filter and sort files with advanced search. Schema 20 records modification dates.
+- Replace files explicitly and manage previous versions. Schema 21 tracks generations, quota and expiry. Replacing or restoring content revokes public links.
+- Include search and history guides in the deployment kit. Upgrade with a paired backup and stopped writers.
+
 ## v1.1.0
 
 - Install from a verified standalone Compose file with two long-lived services, App and PostgreSQL. The release page includes the digest-pinned online configuration. The signed kit retains version tags for offline loading.

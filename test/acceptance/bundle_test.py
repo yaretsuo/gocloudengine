@@ -58,6 +58,7 @@ class InstallationKit(unittest.TestCase):
                     self.assertCountEqual(tar.getnames(), ["gocloudengine/" + n for n in bundle.KIT_FILES])
                     self.assertTrue(all(m.isfile() for m in tar))
                     tar.extractall(output, filter="data")
+                self.assertEqual((kit / "VERSION").read_text(), version + "\n")
                 for name in ("scripts/backup.py", "scripts/prod-secrets.py", "scripts/ci/compose_release.py",
                              "deploy/postgres/roles.sh", "deploy/postgres/roles.sql", "deploy/postgres/lightweight.conf",
                              "docs/RC1_ACCEPTANCE.md", "docs/INSTALL.md", "docs/DOCKER_DEPLOYMENT.md", "docs/UPGRADE.md"):

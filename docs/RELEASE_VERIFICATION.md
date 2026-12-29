@@ -13,28 +13,29 @@ publicly visible. Production credentials and private diagnostic logs are
 excluded from the signing payload. No GitHub Enterprise Cloud attestation
 entitlement is required by this workflow.
 
-## v1.1.0 release checklist
+## v1.2.0 release checklist
 
 Use this checklist for owner review. Record approvals and completed runs in
 the release record. Local acceptance alone cannot authorize publication.
 
-- [x] F.2.2 full system acceptance passed 10/10 at
-  `f96fe17bb5e9ba47d21328e92220819b24f6dfbe`. The owner retains
-  `artifacts/v11f2/runs/20261221T182808Z-73a6a8/report.json`.
-- [ ] Review the [notes](RELEASE_NOTES.md#v110), [upgrade](UPGRADE.md) and
+- [ ] **PENDING** Run the exact unsigned local candidate on a dedicated Debian 13
+  amd64 VM with 1 GiB RAM, one vCPU and no swap. Record image identities,
+  confirmed upload resume, version history and quota across paired restore,
+  planned restarts, OOM events and memory samples. Retain the report and SHA.
+- [ ] Review the [notes](RELEASE_NOTES.md#v120), [upgrade](UPGRADE.md) and
   changes since acceptance. Integrate through the reviewed PR and approve
   the resulting full `main` SHA containing these docs. Confirm PR checks
   and main push CI. Keep the existing v1.0.0 tag untouched.
 - [ ] Record the owner-run standalone audit, [OIDC smoke](#oidc-smoke) and
   build-only results. Verify the exported archives locally before tagging.
-- [ ] Approve the new v1.1.0 tag. Require all five reusable CI jobs, candidate,
+- [ ] Approve the new v1.2.0 tag. Require all five reusable CI jobs, candidate,
   `sign` and `verify-signatures`. Verify the downloaded signed payload.
 - [ ] Approve staging. Record App, DB and Stack manifest digests, run the
   tag finalizer and verify the signed mapping against staging.
 - [ ] Explicitly approve promotion and release. Independently download and
   verify the published assets, tags and online Compose. Run Published Smoke.
 
-The acceptance report records 811 samples, zero sampling errors and 950.601 s
+Historical v1.1.0 baseline only. The F.2.2 report records 811 samples, zero sampling errors and 950.601 s
 elapsed. The Debian 13 VM ran Docker Engine 29.10.2 and Compose 5.8.1.
 On 1 vCPU with about 900 MiB visible and no swap, VM usage peaked
 at 600.9 MiB, minimum MemAvailable was 299.3 MiB and sampled aggregate cgroup
@@ -69,7 +70,7 @@ Do not regenerate SHA256SUMS after signing.
 
 The original v1.0.0 tag remains at its original commit. Its tagged workflow
 failed at archive verification and no GitHub Release was published for it.
-Use the new v1.1.0 tag only after the approved build-only archive gate passes
+Use the new v1.2.0 tag only after the approved build-only archive gate passes
 on the exact new release commit.
 
 ## Owner preflight
@@ -95,7 +96,7 @@ the actual invocation, event, ref and approved SHA, never by position alone.
 set -euo pipefail
 umask 077
 repo=yaretsuo/gocloudengine
-version=v1.1.0
+version=v1.2.0
 : "${approved_sha:?set the owner-approved full main commit after integration}"
 trusted_source=$(git rev-parse --show-toplevel)
 cd "$trusted_source"
@@ -108,7 +109,7 @@ check_main() {
   test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$approved_sha"
 }
 check_main
-git diff --stat f96fe17bb5e9ba47d21328e92220819b24f6dfbe "$approved_sha"
+git diff --stat "${accepted_sha:?set the full v1.2.0 VM-tested commit}" "$approved_sha"
 gh pr checks "${pr_number:?set the reviewed PR number}" --repo "$repo"
 gh run list -R "$repo" -w ci.yml -e push -b main -c "$approved_sha"
 ```
@@ -263,7 +264,7 @@ or scripts from the downloaded distribution.
 
 ```bash
 set -euo pipefail
-version=v1.1.0
+version=v1.2.0
 : "${approved_sha:?set approved full Stable SHA}"
 : "${approved_run:?set approved producer run ID}"
 : "${approved_attempt:?set approved producer run attempt}"
@@ -458,7 +459,7 @@ Download into a fresh directory and export outside it.
 ```bash
 set -euo pipefail
 repo=yaretsuo/gocloudengine
-version=v1.1.0
+version=v1.2.0
 : "${trusted_source:?set absolute path to the trusted clean checkout}"
 : "${approved_sha:?set approved full release SHA}"
 : "${approved_run:?set approved tag producer run ID}"
@@ -513,7 +514,7 @@ PYTHON
 python3 "$trusted_source/test/acceptance/compose_deployment.py" "$online_compose"
 ```
 
-Record readiness, setup and replay rejection, clean schema 19, transfers,
+Record readiness, setup and replay rejection, clean schema 21, transfers,
 restart and paired recovery. Preserve the approved release record, bundles,
 digests and smoke outcome. Investigate any discrepancy before rollout.
 
