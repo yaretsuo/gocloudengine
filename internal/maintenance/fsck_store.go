@@ -94,7 +94,7 @@ func scanFileRecord(row recordScanner) (FileRecord, error) {
 	return rec, err
 }
 
-// Older paired backups are checked before the explicit upgrade.
+// NewInspectionStore selects the object registry for the clean schema being checked.
 func NewInspectionStore(ctx context.Context, db database.Querier) (*PostgresStore, error) {
 	s := NewPostgresStore(db)
 	err := db.QueryRowContext(ctx, `SELECT version<21 FROM schema_migrations WHERE NOT dirty`).Scan(&s.legacy)

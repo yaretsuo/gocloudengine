@@ -363,7 +363,8 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 		}
 		// Keep the journal intent immutable. T2 resolves the visible name alongside
 		// the file row, so retry and unknown COMMIT recovery still use the same ID.
-		name, err := repo.availableFileName(t.ctx, t.ownerID, op.FolderID, op.Name)
+		var name string
+		name, err = repo.availableFileName(t.ctx, t.ownerID, op.FolderID, op.Name)
 		if err != nil {
 			return f, err
 		}

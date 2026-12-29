@@ -244,6 +244,7 @@ func (r *UploadOperations) SetFinalizeError(ctx context.Context, owner, id uuid.
 	})
 }
 
+// AbortConflict resolves a pending replacement whose expected generation is stale.
 func (r *UploadOperations) AbortConflict(ctx context.Context, owner, id uuid.UUID) error {
 	return r.WithResolutionTx(ctx, owner, id, func(tx *UploadOperationTx) error {
 		_, err := tx.Resolve("version_conflict")

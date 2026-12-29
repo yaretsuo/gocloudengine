@@ -22,9 +22,12 @@ type ContentRef struct {
 }
 type contentKey struct{}
 
+// WithContent binds a content reference to a read request.
 func WithContent(ctx context.Context, ref ContentRef) context.Context {
 	return context.WithValue(ctx, contentKey{}, ref)
 }
+
+// RequestContent parses the optional version ID from the route.
 func RequestContent(r *http.Request) (ContentRef, error) {
 	var ref ContentRef
 	if raw := chi.URLParam(r, "vid"); raw != "" {
@@ -37,6 +40,7 @@ func RequestContent(r *http.Request) (ContentRef, error) {
 	return ref, nil
 }
 
+// Version describes a visible file revision and its retention dates.
 type Version struct {
 	fileResponse
 	ArchivedAt *time.Time `json:"archived_at"`
@@ -48,11 +52,13 @@ const visibleVersions = ` FROM files f JOIN file_versions v ON v.owner_id=f.owne
  AND u.deletion_started_at IS NULL AND NOT v.purge_started
  AND (v.archived_at IS NULL OR v.archived_at>clock_timestamp()-interval '30 days')`
 
+// VersionByID returns the requested visible revision of an owned file.
 func (r *PostgresRepository) VersionByID(ctx context.Context, owner, id, version uuid.UUID) (File, error) {
 	return scanFile(r.db.QueryRowContext(ctx, `SELECT f.id,f.owner_id,f.folder_id,f.name,v.size,v.mime,v.sha256,v.storage_key,
  v.created_at,f.deleted_at,f.starred_at IS NOT NULL,v.id,f.content_generation`+visibleVersions+` AND v.id=$3`, owner, id, version))
 }
 
+// Versions lists visible revisions with the current one first.
 func (r *PostgresRepository) Versions(ctx context.Context, owner, id uuid.UUID, after *uuid.UUID, limit int) ([]Version, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT f.name,v.size,v.mime,encode(v.sha256,'hex'),v.created_at,v.id,f.content_generation,v.archived_at,
  v.archived_at+interval '30 days'`+visibleVersions+`
@@ -64,7 +70,7 @@ func (r *PostgresRepository) Versions(ctx context.Context, owner, id uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	list := make([]Version, 0, limit)
 	for rows.Next() {
 		var v Version
@@ -84,12 +90,14 @@ func (r *PostgresRepository) Versions(ctx context.Context, owner, id uuid.UUID, 
 	return list, nil
 }
 
+// VersionAction identifies a mutation and the file generation it expects.
 type VersionAction struct {
 	RequestID  uuid.UUID `json:"request_id"`
 	Generation int64     `json:"expected_generation"`
 }
 
-// The caller holds the owner lock. Receipts and the mutation commit together.
+// ChangeVersion restores or marks an archive for purge under the caller's owner lock.
+// Receipts and the mutation commit together.
 // After receipt expiry, generation CAS or the irreversible purge fence still
 // prevents replay of a successful mutation.
 func (r *PostgresRepository) ChangeVersion(ctx context.Context, owner, id, vid uuid.UUID, a VersionAction, restore bool) error {
@@ -145,6 +153,7 @@ func (r *PostgresRepository) ChangeVersion(ctx context.Context, owner, id, vid u
 	return err
 }
 
+// Versions serves one page of file history.
 func (h *Handler) Versions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	owner, id, ok := h.ownerAndID(w, r, "file")
@@ -188,6 +197,7 @@ func (h *Handler) Versions(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, 200, versions)
 }
 
+// ChangeVersion handles a request to restore or delete an archived revision.
 func (h *Handler) ChangeVersion(w http.ResponseWriter, r *http.Request) {
 	owner, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {

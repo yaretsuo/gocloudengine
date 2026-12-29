@@ -165,6 +165,21 @@ func TestUploadCreateRejectsLegacyIdentityCollision(t *testing.T) {
 	}
 }
 
+func TestUploadFinalizePreservesInsertError(t *testing.T) {
+	r, owner, id, _ := operationFixture(t, time.Hour)
+	installUploadTestTrigger(t, "files", fmt.Sprintf(`IF NEW.upload_operation_id = '%s'::uuid THEN
+		RAISE EXCEPTION 'injected insert failure' USING ERRCODE = '23514';
+	END IF;`, id))
+	err := r.WithTx(t.Context(), owner, id, func(tx *files.UploadOperationTx) error {
+		_, err := tx.Finalize(operationContent())
+		return err
+	})
+	requireSQLState(t, err, "23514")
+	var state string
+	require.NoError(t, testDB.QueryRow("SELECT state FROM upload_operations WHERE id=$1", id).Scan(&state))
+	require.Equal(t, "pending", state)
+}
+
 func TestUploadOperationTransitionsRollbackTogether(t *testing.T) {
 	for _, finalize := range []bool{false, true} {
 		t.Run(fmt.Sprintf("finalize=%v", finalize), func(t *testing.T) {

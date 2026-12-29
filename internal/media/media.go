@@ -66,6 +66,7 @@ type grant struct {
 	expires time.Time // protected by Handler.mu
 }
 
+// Handler manages session-bound grants and concurrent native media streams.
 type Handler struct {
 	files   source
 	check   func(context.Context, httpx.SessionIdentity) error
@@ -78,6 +79,7 @@ type Handler struct {
 	owners  map[uuid.UUID]int
 }
 
+// New creates a media handler with a process-local binding key.
 func New(db *sql.DB, files source, secure bool) *Handler {
 	h := &Handler{files: files, secure: secure, now: time.Now, grants: make(map[uuid.UUID]*grant), owners: make(map[uuid.UUID]int)}
 	rand.Read(h.key[:])
@@ -102,6 +104,7 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, g *grant) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"id": g.id, "ttl": int(lifetime.Seconds())})
 }
 
+// Issue creates a playback grant for the requested content.
 func (h *Handler) Issue(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	s, ok := httpx.SessionFrom(r.Context())
@@ -176,6 +179,7 @@ func (h *Handler) valid(ctx context.Context, g *grant) bool {
 	return err == nil && ok && f.OwnerID == g.session.UserID && current == g.content
 }
 
+// Renew extends a live grant after rechecking the session and content identity.
 func (h *Handler) Renew(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	g := h.lookup(r)
@@ -195,6 +199,7 @@ func (h *Handler) Renew(w http.ResponseWriter, r *http.Request) {
 	h.respond(w, r, g)
 }
 
+// Revoke invalidates a grant on a bound browser's explicit teardown request.
 func (h *Handler) Revoke(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	// Cookie-bound teardown also works during pagehide and session replacement.
@@ -286,6 +291,7 @@ func validRange(r *http.Request) bool {
 	return true
 }
 
+// Serve streams the authorized content or a single byte range.
 func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -317,7 +323,7 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	defer d.Body.Close()
+	defer func() { _ = d.Body.Close() }()
 	cancel()
 	current, ok := identify(d.File)
 	h.mu.Lock()

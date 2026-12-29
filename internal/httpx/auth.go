@@ -86,12 +86,13 @@ func bearerToken(r *http.Request) string {
 	return parts[1]
 }
 
+// MediaCookieName identifies the browser binding for native playback.
 const MediaCookieName = "gce_media"
 
 // SetMediaBinding limits the browser credential to native playback requests.
 // A new sign-in removes any previous account's binding, even if logout failed.
 func SetMediaBinding(w http.ResponseWriter, r *http.Request, value string, seconds int, secure bool) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows TLS ingress and request scheme to support local HTTP.
 		Name: MediaCookieName, Value: value, HttpOnly: true,
 		Secure: secure || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		Path:   "/api/v1/media/", SameSite: http.SameSiteStrictMode, MaxAge: seconds,

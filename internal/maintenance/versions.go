@@ -17,7 +17,7 @@ func (pg *PostgresStore) HistoryKeys(ctx context.Context, victim FileRef) ([]str
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var keys []string
 	for rows.Next() {
 		var key string
@@ -29,13 +29,14 @@ func (pg *PostgresStore) HistoryKeys(ctx context.Context, victim FileRef) ([]str
 	return keys, rows.Err()
 }
 
+// DueVersions lists a bounded batch of archived versions due for cleanup.
 func (pg *PostgresStore) DueVersions(ctx context.Context) ([]FileRef, error) {
 	rows, err := pg.db.QueryContext(ctx, `SELECT id,owner_id FROM file_versions
     WHERE archived_at IS NOT NULL AND cleanup_next_at<=now() ORDER BY cleanup_next_at,id LIMIT 32`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var victims []FileRef
 	for rows.Next() {
 		var f FileRef
@@ -47,6 +48,7 @@ func (pg *PostgresStore) DueVersions(ctx context.Context) ([]FileRef, error) {
 	return victims, rows.Err()
 }
 
+// ClaimVersion marks an eligible archive for purge and schedules a retry.
 func (pg *PostgresStore) ClaimVersion(ctx context.Context, f FileRef) (bool, error) {
 	res, err := pg.db.ExecContext(ctx, `UPDATE file_versions SET purge_started=true,cleanup_next_at=now()+interval '1 minute'
     WHERE owner_id=$1 AND id=$2 AND archived_at IS NOT NULL AND cleanup_next_at<=now()
@@ -58,6 +60,7 @@ func (pg *PostgresStore) ClaimVersion(ctx context.Context, f FileRef) (bool, err
 	return n == 1, err
 }
 
+// LockedVersion locks a claimed archive and returns its storage key.
 func (pg *PostgresStore) LockedVersion(ctx context.Context, f FileRef) (string, error) {
 	var key string
 	err := pg.db.QueryRowContext(ctx, `SELECT storage_key FROM file_versions
@@ -65,6 +68,7 @@ func (pg *PostgresStore) LockedVersion(ctx context.Context, f FileRef) (string, 
 	return key, err
 }
 
+// DeleteVersion removes the claimed version record after durable unlink.
 func (pg *PostgresStore) DeleteVersion(ctx context.Context, owner, id uuid.UUID) error {
 	_, err := pg.db.ExecContext(ctx, `DELETE FROM file_versions WHERE owner_id=$1 AND id=$2 AND purge_started`, owner, id)
 	return err
