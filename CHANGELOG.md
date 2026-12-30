@@ -7,7 +7,9 @@
 - Filter and sort files with advanced search. Schema 20 records modification dates.
 - Replace files explicitly and manage previous versions. Schema 21 tracks generations, quota and expiry. Replacing or restoring content revokes public links.
 - Choose Home (default) or My Drive in Account settings → Preferences. Schema 22 stores the start page per account.
-- Include search and history guides in the deployment kit. Upgrade with a paired backup and stopped writers.
+- Create expiring personal API keys in Settings. Confirm with the account password and TOTP when enabled. Grant Upload, Read, Write and Delete independently. Schema 23 binds upload sessions and version actions to the issuing key.
+- Restrict upload receipts without Read, keep download errors private and limit concurrent downloads across keys.
+- Include search, version history and API key guides in the deployment kit. Upgrade with stopped writers and a verified paired backup. Both restore procedures invalidate restored keys and cancel their unfinished uploads.
 
 ## v1.1.0
 

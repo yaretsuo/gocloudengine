@@ -42,6 +42,7 @@ KIT_FILES = (
     "VERSION",
     "docs/ADVANCED_SEARCH.md",
     "docs/FILE_VERSIONS.md",
+    "docs/API_KEYS.md",
     "docs/UPGRADE.md",
     "docs/RC3_DESIGN.md",
     "docs/RC3_ACCEPTANCE.md",

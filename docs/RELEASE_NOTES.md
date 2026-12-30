@@ -32,7 +32,8 @@ Explicit replacement and restore invalidate shares. Up to ten previous versions
 remain available for 30 days each, including time in Trash. Budget quota for
 history, pending uploads and delayed cleanup. [Version rules](FILE_VERSIONS.md)
 
-Minimum-profile acceptance is **PENDING** for 1 GiB RAM, 1 vCPU and no swap.
+The minimum-profile test uses 1 GiB RAM, 1 vCPU and no swap. Use the report
+for the exact candidate revision to check its result and measured headroom.
 Allow 2 GiB for headroom. The v1.1.0 measurements below apply only to that build.
 
 ## v1.1.0

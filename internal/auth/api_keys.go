@@ -40,6 +40,7 @@ func keyError(w http.ResponseWriter, r *http.Request, err error) {
 	httpx.WriteError(w, r, apperr.New(503, "key_unavailable", "API key operation unavailable; refresh the list"))
 }
 
+// ListKeys lists credential metadata for the current browser session.
 func (h *Handler) ListKeys(w http.ResponseWriter, r *http.Request) {
 	session, ok := httpx.SessionFrom(r.Context())
 	if !ok {
@@ -49,14 +50,14 @@ func (h *Handler) ListKeys(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 	defer cancel()
 	items := []keyView{}
-	err := h.svc.withTx(ctx, func(ctx context.Context, q database.Querier) error {
+	err := h.svc.withTx(ctx, func(ctx context.Context, q database.Querier) (err error) {
 		rows, err := q.QueryContext(ctx, `SELECT id,creation_request_id,name,permissions,created_at,expires_at,last_used_at,revoked_at,
  CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at<=statement_timestamp() THEN 'expired' ELSE 'active' END AS status
  FROM personal_api_keys WHERE owner_id=$1 ORDER BY (revoked_at IS NULL AND expires_at>statement_timestamp()) DESC,created_at DESC LIMIT 100`, session.UserID)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { err = errors.Join(err, rows.Close()) }()
 		for rows.Next() {
 			var item keyView
 			var mask apikey.Mask
@@ -84,6 +85,7 @@ type keyRequest struct {
 	OTP         string    `json:"totp_code"`
 }
 
+// CreateKey returns the secret once, after reauthentication and commit.
 func (h *Handler) CreateKey(w http.ResponseWriter, r *http.Request) {
 	session, ok := httpx.SessionFrom(r.Context())
 	if !ok {
@@ -171,6 +173,7 @@ func (s *Service) createKey(ctx context.Context, session httpx.SessionIdentity, 
 	return view, raw, nil
 }
 
+// RevokeKey revokes a key belonging to the current session owner.
 func (h *Handler) RevokeKey(w http.ResponseWriter, r *http.Request) {
 	session, ok := httpx.SessionFrom(r.Context())
 	if !ok {

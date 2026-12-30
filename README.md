@@ -35,7 +35,7 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## ✨ Features
 
-- **[Personal API keys](docs/API_KEYS.md)** let scripts use the file API and resumable uploads with independent Upload, Read, Write and Delete permissions.
+- **[Personal API keys](docs/API_KEYS.md)** let scripts use the REST API and resumable uploads. Issue a separate expiring key per client in Settings → API Keys. Choose Upload, Read, Write and Delete independently. The secret appears once.
 
 - 🖥️ **Graphite Glass UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
   context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
@@ -121,8 +121,8 @@ persistent secrets and prepares PostgreSQL 16.16 with clean schema 23.
 [Online and offline installation](docs/DOCKER_DEPLOYMENT.md#установка) ·
 [Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
 
-Minimum-profile acceptance for v1.2.0 is **PENDING**. The v1.1.0 candidate passed 10/10 F.2.2 checks on 1 vCPU with about 900 MiB
-visible RAM and no swap. VM usage peaked at 600.9 MiB. Allow 2 GiB RAM for
+The minimum test profile is 1 GiB RAM, 1 vCPU and no swap on Debian. Check
+the acceptance report for the exact revision and measured workload. Allow 2 GiB RAM for
 more headroom and measure public TLS proxy overhead and sustained loads
 separately. [Release notes and sizing](docs/RELEASE_NOTES.md#v120)
 
@@ -546,8 +546,11 @@ artifacts, and arbitrary data volumes are outside that measurement.
 
 ### Authentication and transfers
 
-Passwords use Argon2id. Private API requests use bearer access tokens with
-rotating refresh tokens. Rate limits and runtime admission are process-local.
+Passwords use Argon2id. Browser sessions use bearer access tokens with
+rotating refresh tokens. Scripts send a personal key as a bearer token over
+HTTPS. Keys cannot manage accounts, security settings or other keys.
+After either restore procedure, sign in and replace the credentials in your
+scripts. Rate limits and runtime admission are process-local.
 After an uncertain password change, sign in again to check the outcome.
 The password update and session revocation commit together. A lost response
 does not establish which password applies. Do not retry the change automatically.

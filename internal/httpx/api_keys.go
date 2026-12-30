@@ -74,6 +74,7 @@ func GuardKeyBodies(next http.Handler) http.Handler {
 	})
 }
 
+// PersonalKeys authenticates personal credentials and enforces the route allowlist.
 func PersonalKeys(router chi.Router, db *sql.DB) func(http.Handler) http.Handler {
 	ip, key, owner := NewRateLimiter(40, 80), NewRateLimiter(10, 20), NewRateLimiter(20, 40)
 	return func(next http.Handler) http.Handler {

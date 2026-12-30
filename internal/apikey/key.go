@@ -18,18 +18,23 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/database"
 )
 
+// Mask represents the independent permissions of a personal API key.
 type Mask int16
 
+// The bit values are persisted in credentials and audit records.
 const (
 	Upload Mask = 1 << iota
 	Read
 	Write
 	Delete
 )
+
+// Prefix identifies the current wire format of a personal API key.
 const Prefix = "gce_pat_v1_"
 
 var names = [...]string{"upload", "read", "write", "delete"}
 
+// ParsePermissions accepts a nonempty list of distinct permission names.
 func ParsePermissions(values []string) (Mask, error) {
 	var mask Mask
 	for _, value := range values {
@@ -49,6 +54,8 @@ func ParsePermissions(values []string) (Mask, error) {
 	}
 	return mask, nil
 }
+
+// Names returns the granted permissions in their canonical order.
 func (m Mask) Names() []string {
 	var result []string
 	for i, name := range names {
@@ -58,8 +65,11 @@ func (m Mask) Names() []string {
 	}
 	return result
 }
+
+// Allows requires every requested bit and rejects an empty requirement.
 func (m Mask) Allows(required Mask) bool { return required != 0 && m&required == required }
 
+// Generate returns a public ID, a one-time credential and its storage digest.
 func Generate() (uuid.UUID, string, []byte) {
 	id := uuid.New()
 	var secret [32]byte
@@ -84,6 +94,7 @@ func parse(raw string) (uuid.UUID, bool) {
 	return id, err == nil && len(decoded) == 32
 }
 
+// Identity describes an authenticated key without retaining its secret.
 type Identity struct {
 	ID, Owner   uuid.UUID
 	Permissions Mask
@@ -91,19 +102,26 @@ type Identity struct {
 }
 type contextKey struct{}
 
+// With binds a verified key to the request context.
 func With(ctx context.Context, p Identity) context.Context {
 	return context.WithValue(ctx, contextKey{}, p)
 }
+
+// From returns the authenticated personal key, if present.
 func From(ctx context.Context) (Identity, bool) {
 	p, ok := ctx.Value(contextKey{}).(Identity)
 	return p, ok
 }
+
+// ID returns the key ID for journal attribution or nil for session requests.
 func ID(ctx context.Context) *uuid.UUID {
 	if p, ok := From(ctx); ok {
 		return &p.ID
 	}
 	return nil
 }
+
+// Denied reports an operation outside the key's allowed permissions.
 func Denied() error { return apperr.New(403, "insufficient_permissions", "API key permission denied") }
 func unavailable() error {
 	return apperr.New(503, "key_unavailable", "API key verification unavailable")
@@ -115,6 +133,7 @@ const active = ` FROM personal_api_keys k JOIN users u ON u.id=k.owner_id
  AND u.blocked_at IS NULL AND u.deletion_started_at IS NULL AND NOT u.password_change_required
  AND k.security_version=u.security_version`
 
+// Verify authenticates a credential against the current primary and records use.
 func Verify(ctx context.Context, db *sql.DB, raw string) (Identity, error) {
 	id, ok := parse(raw)
 	if !ok {
