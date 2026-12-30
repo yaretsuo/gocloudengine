@@ -172,6 +172,7 @@ func NewRouter(d Deps) http.Handler {
 				r.Put("/media/{grant}", player.Renew)
 			}
 			r.Get("/me", d.UserHandler.Me)
+			r.Patch("/me/preferences", d.UserHandler.UpdatePreferences)
 			r.With(passwordIPLimit, passwordAccountLimit.AccountMiddleware).
 				Post("/auth/password/change", d.AuthHandler.ChangePassword)
 			if d.Confirmations != nil {

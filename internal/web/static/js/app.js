@@ -130,7 +130,7 @@ const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh",
 const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"]);
 const settingsRoute = "/settings/2fa";
-const settingsSections = new Set(["#general", "#two-factor", "#password-settings"]);
+const settingsSections = new Set(["#general", "#preferences", "#two-factor", "#password-settings"]);
 let redirectingToLogin = false;
 let observedEpoch;
 let pageParked = false;
@@ -170,6 +170,8 @@ window.addEventListener("pageshow", event => {
 	// entry when credentials changed so bootstrap reads the current IndexedDB
 	// record and renders fresh UI without consuming Back or Forward entries.
 	if (reloadIfSessionChanged()) { return; }
+	// A parked root can still be waiting for its initial profile and have no router yet.
+	if (document.getElementById("app")?.hidden) { reloadSessionPage(); return; }
 	if (document.getElementById("settings-nav")) {
 		if (setupBusy || document.getElementById("password-change-form").hasAttribute("aria-busy") ||
 			!document.getElementById("password-change-result").hidden || !document.getElementById("setup-success").hidden) {
@@ -194,6 +196,7 @@ function parseFileRoute(path) {
 }
 
 function loginReturnPath(path) {
+	if (!path) { return "/"; }
 	if (path === settingsRoute || adminRoutes.has(path)) { return path; }
 	if (path?.startsWith(settingsRoute) && settingsSections.has(path.slice(settingsRoute.length))) { return path; }
 	return parseFileRoute(path)?.path ?? "/files";
@@ -210,8 +213,8 @@ function redirectToLogin(preserve = true) {
 	const admin = document.querySelector(".admin-shell");
 	if (admin) { admin.hidden = true; }
 	const section = location.pathname === settingsRoute && settingsSections.has(location.hash) ? location.hash : "";
-	const target = preserve ? loginReturnPath(location.pathname + section) : "/files";
-	location.replace(target === "/files" ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
+	const target = preserve ? loginReturnPath(location.pathname + section) : null;
+	location.replace(!target ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
 }
 
 function abortError() { return new DOMException("Operation cancelled", "AbortError"); }
@@ -357,7 +360,7 @@ function showFormError(element, message) {
 	element.hidden = false;
 }
 
-function loginText(en, ru) {
+function localizedText(en, ru) {
 	return document.documentElement.lang === "ru" ? ru : en;
 }
 
@@ -385,10 +388,10 @@ function setLoginStep(twoFactor, passwordChange = false) {
 	}
 	document.getElementById("password-change-group").hidden = !passwordChange;
 	document.getElementById("password-change-instructions").hidden = !passwordChange;
-	document.getElementById("login-title").textContent = passwordChange ? loginText("Change temporary password", "Смена временного пароля") :
-		twoFactor ? loginText("Two-factor authentication", "Двухфакторная аутентификация") : loginText("Sign in", "Вход в аккаунт");
-	setLoginButtonLabel(passwordChange ? loginText("Set password and sign in", "Сохранить пароль и войти") :
-		twoFactor ? loginText("Verify code", "Проверить код") : loginText("Sign in", "Войти"));
+	document.getElementById("login-title").textContent = passwordChange ? localizedText("Change temporary password", "Смена временного пароля") :
+		twoFactor ? localizedText("Two-factor authentication", "Двухфакторная аутентификация") : localizedText("Sign in", "Вход в аккаунт");
+	setLoginButtonLabel(passwordChange ? localizedText("Set password and sign in", "Сохранить пароль и войти") :
+		twoFactor ? localizedText("Verify code", "Проверить код") : localizedText("Sign in", "Войти"));
 	const field = document.getElementById("totp");
 	const newPassword = document.getElementById("new-password");
 	field.required = twoFactor;
@@ -424,7 +427,7 @@ async function handleLogin(e) {
 			? await session.completePasswordChange({ email, temporary_password: password, new_password: newPassword.value, totp_code: totp })
 			: await session.login({ email, password, totp_code: totp });
 	} catch {
-		showFormError(errorEl, loginText("Sign in could not complete. Please try again.", "Не удалось войти. Попробуйте ещё раз."));
+		showFormError(errorEl, localizedText("Sign in could not complete. Please try again.", "Не удалось войти. Попробуйте ещё раз."));
 		return;
 	} finally {
 		submit.disabled = back.disabled = false;
@@ -434,11 +437,7 @@ async function handleLogin(e) {
 	if (res.ok) {
 		passwordField.value = newPassword.value = totpField.value = "";
 		submit.disabled = back.disabled = true;
-		if (replacingPassword) {
-			location.replace("/files");
-		} else {
-			continueAfterSignIn();
-		}
+		continueAfterSignIn();
 		return;
 	}
 
@@ -456,17 +455,17 @@ async function handleLogin(e) {
 			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
-		showFormError(errorEl, loginText(invalidOTPMessage, "Код неверный, просрочен или уже использован. Введите новый код."));
+		showFormError(errorEl, localizedText(invalidOTPMessage, "Код неверный, просрочен или уже использован. Введите новый код."));
 		totpField.focus();
 		totpField.select();
 	} else {
 		const message = errorMessage(res.data);
 		showFormError(errorEl, code === "unauthorized" && message === invalidCredentialsMessage
-			? loginText("Incorrect email or password.", "Неверная почта или пароль.") : message);
+			? localizedText("Incorrect email or password.", "Неверная почта или пароль.") : message);
 	}
 }
 
-/* ---------------- 2FA setup ---------------- */
+/* ---------------- account settings ---------------- */
 
 function bindSettingsNavigation() {
 	const nav = document.getElementById("settings-nav");
@@ -514,15 +513,67 @@ function bindSettingsNavigation() {
 	void document.fonts.ready.then(revealCurrent);
 }
 
+let settingsRequest = 0;
+
+function startPage(profile) {
+	return profile?.start_page === "files" ? "files" : "home";
+}
+
+function showStartPage(page, message, failed = false, busy = false) {
+	const group = document.getElementById("start-page");
+	for (const input of group.elements) { input.checked = input.value === page; }
+	group.disabled = busy || !page;
+	const status = document.getElementById("start-page-status");
+	status.classList.toggle("is-error", failed);
+	status.textContent = message;
+}
+
+async function saveStartPage(event) {
+	const group = event.currentTarget;
+	if (group.disabled) { return; }
+	if (!session.read()) { redirectToLogin(); return; }
+	const page = event.target.value;
+	const request = ++settingsRequest;
+	showStartPage(page, localizedText("Saving…", "Сохранение…"), false, true);
+	const response = await api("/api/v1/me/preferences", {
+		method: "PATCH",
+		body: JSON.stringify({ start_page: page }),
+		signal: AbortSignal.timeout(15000),
+	}).catch(() => null);
+	if (request !== settingsRequest || pageParked || reloadIfSessionChanged()) { return; }
+	let saved = page;
+	if (!response?.ok) {
+		// A lost response can follow a committed write. Read the actual selection.
+		const profile = await readProfile();
+		if (request !== settingsRequest || pageParked || reloadIfSessionChanged()) { return; }
+		saved = profile && startPage(profile);
+	}
+	if (saved === page) {
+		showStartPage(saved, localizedText("Start page saved.", "Стартовая страница сохранена."));
+	} else if (saved) {
+		showStartPage(saved, localizedText("Could not save your start page. Try again.", "Не удалось сохранить стартовую страницу. Попробуйте ещё раз."), true);
+	} else {
+		showStartPage(null, localizedText("Could not confirm the change. Reload to check your start page.", "Не удалось подтвердить изменение. Обновите страницу для проверки."), true);
+	}
+	if (document.activeElement === document.body) { group.querySelector(":checked")?.focus(); }
+}
+
 async function loadSetupProfile() {
+	const request = ++settingsRequest;
+	showStartPage(null, localizedText("Loading…", "Загрузка…"));
 	const passwordForm = document.getElementById("password-change-form");
 	const passwordSubmit = passwordForm.querySelector("button");
 	document.getElementById("setup-actions").hidden = passwordForm.hidden = true;
 	document.getElementById("password-change-status").hidden = false;
 	// Firefox can restore a previously enabled button after reload.
 	passwordSubmit.disabled = true;
-	const res = await api("/api/v1/me").catch(() => null);
-	const profile = res?.ok ? res.data : null;
+	const profile = await readProfile();
+	if (request !== settingsRequest || pageParked || reloadIfSessionChanged()) { return; }
+	if (profile) {
+		showStartPage(startPage(profile), localizedText("Changes are saved automatically.", "Изменения сохраняются автоматически."));
+	} else {
+		showStartPage(null, localizedText("Could not load preferences. Reload to try again.", "Не удалось загрузить настройки. Обновите страницу."), true);
+	}
 	const state = document.getElementById("setup-state");
 	if (profile) {
 		document.getElementById("setup-account").textContent = profile.email || "—";
@@ -1660,15 +1711,19 @@ function bindPreview() {
 	});
 }
 
+async function readProfile() {
+	const res = await api("/api/v1/me", { signal: AbortSignal.timeout(15000) }).catch(() => null);
+	return res?.ok ? res.data : null;
+}
+
 let profileRequest = 0;
 
 async function loadProfile() {
 	const request = ++profileRequest;
-	const res = await api("/api/v1/me").catch(() => null);
+	const profile = await readProfile();
 	if (request !== profileRequest) { return; }
 	const adminLink = document.getElementById("admin-link");
-	if (adminLink) { adminLink.hidden = !res?.ok || res.data?.role !== "admin"; }
-	const profile = res?.ok ? res.data : null;
+	if (adminLink) { adminLink.hidden = profile?.role !== "admin"; }
 	document.getElementById("profile-role").textContent = profile?.role === "admin" ? "Administrator" : "Account";
 	const email = profile?.email || "";
 	if (email) {
@@ -2436,8 +2491,14 @@ function formatDate(value) {
 
 async function initIndex() {
 	if (!getToken()) { redirectToLogin(); return; }
+	const loading = loadProfile();
+	// Only a fresh root entry needs the profile before rendering. An existing
+	// entry at / is an explicit Home visit, including reload and history restore.
+	const freshRoot = location.pathname === "/" && !(history.state?.path === "/" && history.state.key);
+	const path = freshRoot && startPage(await loading) === "files" ? "/files" : location.pathname;
+	if (redirectingToLogin || pageParked || reloadIfSessionChanged()) { return; }
 	document.getElementById("app").hidden = false;
-	const [, profile] = await Promise.all([initNavigation(), loadProfile()]);
+	const [, profile] = await Promise.all([initNavigation(path), loading]);
 	const epoch = session.read()?.epoch;
 	const restored = profile?.id && await restoreTransfers(profile.id, epoch);
 	if (session.read()?.epoch === epoch) { renderHomeTransfers(restored ? "ready" : "error"); }
@@ -2653,6 +2714,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	if (setupForm) {
 		if (!getToken()) { redirectToLogin(); return; }
 		bindSettingsNavigation();
+		document.getElementById("start-page").addEventListener("change", saveStartPage);
 		const target = new URLSearchParams(location.search).get("return");
 		if (adminRoutes.has(target)) {
 			document.getElementById("setup-sign-in").href = "/login?" + new URLSearchParams({ return: target });

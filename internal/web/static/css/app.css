@@ -2376,6 +2376,42 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 	border-block-end: var(--border);
 }
 .settings-section-head .modal-icon { background: var(--selection-surface); }
+#start-page { min-width: 0; }
+#start-page legend { font-weight: var(--weight-semibold); font-size: var(--type-label); }
+#start-page-hint { margin-block: var(--space-1) var(--space-4); }
+.start-page-options {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+	gap: var(--space-3);
+}
+.start-page-options label {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-4);
+	border: var(--border);
+	border-radius: var(--workspace-radius);
+	box-shadow: inset 0 1px var(--glass-edge);
+	font-weight: var(--weight-medium);
+	cursor: pointer;
+}
+.start-page-options svg { width: 20px; height: 20px; color: var(--muted); }
+.start-page-options input {
+	margin-inline-start: auto;
+	width: 18px;
+	height: 18px;
+	accent-color: var(--accent-text);
+	cursor: inherit;
+}
+.start-page-options label:has(:disabled) { cursor: wait; }
+.start-page-options label:hover { background: var(--workspace-card-hover); }
+.start-page-options label:has(:checked) {
+	border-color: var(--selection-line);
+	background: var(--selection-surface);
+}
+.start-page-options label:has(:checked) svg { color: var(--accent-text); }
+#start-page-status { font-size: var(--type-sm); }
+#start-page-status.is-error { color: var(--danger); }
 .settings-section .settings-facts > div:first-child { border-block-start: 0; }
 .settings-section .settings-facts dd { font-weight: var(--weight-medium); }
 :is(.settings-facts, .file-details-facts) { margin: 0; }
@@ -2472,7 +2508,7 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 	.settings-page { --page-gutter: var(--space-4); --toolbar-height: 57px; --type-title: 24px; }
 	.settings-page .content-wrap { padding-block-start: var(--space-3); }
 	.settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); margin-block-start: var(--space-3); }
-	.settings-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: var(--space-1); }
+	.settings-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: var(--space-1); }
 	.settings-nav .sidebar-link {
 		flex-direction: column;
 		justify-content: center;

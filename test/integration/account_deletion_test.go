@@ -428,6 +428,7 @@ func TestAccountDeletionDelayedMultipartCannotPublish(t *testing.T) {
 
 func TestAccountDeletionSchema18UpgradePreservesContent(t *testing.T) {
 	f := newRecoveryFixture(t)
+	require.NoError(t, database.Down(t.Context(), f.db)) // schema 21
 	require.NoError(t, database.Down(t.Context(), f.db)) // schema 20
 	require.NoError(t, database.Down(t.Context(), f.db)) // schema 19
 	require.NoError(t, database.Down(t.Context(), f.db))

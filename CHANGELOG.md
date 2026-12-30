@@ -6,6 +6,7 @@
 - Manage transfers and resume interrupted uploads from confirmed offsets.
 - Filter and sort files with advanced search. Schema 20 records modification dates.
 - Replace files explicitly and manage previous versions. Schema 21 tracks generations, quota and expiry. Replacing or restoring content revokes public links.
+- Choose Home (default) or My Drive in Account settings → Preferences. Schema 22 stores the start page per account.
 - Include search and history guides in the deployment kit. Upgrade with a paired backup and stopped writers.
 
 ## v1.1.0

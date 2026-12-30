@@ -16,7 +16,8 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
-RESUMABLE_SCHEMAS = (15, 16, 17, 18, 19, 20, 21)
+RESUMABLE_SCHEMAS = (15, 16, 17, 18, 19, 20, 21, 22)
+VERSIONED_SCHEMAS = (21, 22)
 KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
@@ -148,7 +149,7 @@ def verify(path):
     targets = {}
     current = set()
     for row in rows(path / "files.csv"):
-        if version == 21:
+        if version in VERSIONED_SCHEMAS:
             logical = (row["owner_id"], row["file_id"])
             pointer = row["current_version_id"]
             if targets.setdefault(logical, pointer) != pointer or (row["id"] == pointer) != (not row["archived_at"]):
@@ -167,7 +168,7 @@ def verify(path):
             if operation in references:
                 raise ValueError("file/upload journal invariant violation")
             references[operation] = (row["id"], row["owner_id"], key, row["size"], expected[1])
-            if version == 21:
+            if version in VERSIONED_SCHEMAS:
                 references[operation] += (row["file_id"],)
     if current != targets.keys():
         raise ValueError("missing current version")
@@ -182,7 +183,7 @@ def verify(path):
         expected = references.pop(operation, None)
         if expected is not None:
             identity = (op["file_id"], op["owner_id"], op["storage_key"], op["size"], op["sha256"].removeprefix("\\x").lower())
-            if version == 21:
+            if version in VERSIONED_SCHEMAS:
                 identity += (op["replace_file_id"] or op["file_id"],)
             if op["state"] != "committed" or identity != expected:
                 raise ValueError("file/upload journal invariant violation")
@@ -257,14 +258,14 @@ def backup(deployment, path):
     deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
     schema = deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip()
-    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false", b"17:false", b"18:false", b"19:false", b"20:false", b"21:false"):
-        raise ValueError("backup requires a clean schema between 12 and 21")
+    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false", b"17:false", b"18:false", b"19:false", b"20:false", b"21:false", b"22:false"):
+        raise ValueError("backup requires a clean schema between 12 and 22")
     version = int(schema.split(b":", 1)[0])
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
     with (path / "storage.tar").open("wb") as out:
         deployment.storage("tar -C /data -cf - .", out=out)
-    for filename, query in (("files.csv", VERSIONS_SQL if version == 21 else FILES_SQL), ("journal.csv", JOURNAL_SQL)):
+    for filename, query in (("files.csv", VERSIONS_SQL if version in VERSIONED_SCHEMAS else FILES_SQL), ("journal.csv", JOURNAL_SQL)):
         with (path / filename).open("wb") as out:
             deployment.sql(query, out=out)
     deployment.assert_quiescent()
@@ -300,7 +301,7 @@ def restore(deployment, path):
     deployment.compose("run", "--rm", "--no-deps", "db-bootstrap")
     with (path / "storage.tar").open("rb") as source:
         deployment.storage("tar -C /data -xof -", source=source)
-    for filename, query in (("files.csv", VERSIONS_SQL if version == 21 else FILES_SQL), ("journal.csv", JOURNAL_SQL)):
+    for filename, query in (("files.csv", VERSIONS_SQL if version in VERSIONED_SCHEMAS else FILES_SQL), ("journal.csv", JOURNAL_SQL)):
         if deployment.sql(query) != (path / filename).read_bytes():
             raise ValueError("restored metadata differs: " + filename)
     # Hash a fresh tar stream from the restored volume, including staging.

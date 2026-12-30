@@ -61,11 +61,11 @@ func renderLogin(w http.ResponseWriter, r *http.Request, pending bool) {
 	}
 }
 
-// Setup renders the two-factor enrollment page: the user enters credentials,
-// the client then requests the enrollment challenge and confirms the code.
+// Setup renders account settings in the preferred browser language.
 func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := setupTmpl.ExecuteTemplate(w, "setup.html", nil); err != nil {
+	w.Header().Add("Vary", "Accept-Language")
+	if err := setupTmpl.ExecuteTemplate(w, "setup.html", authPage(r)); err != nil {
 		httpx.WriteError(w, r, apperr.Internal(err))
 	}
 }

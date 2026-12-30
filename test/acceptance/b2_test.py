@@ -83,11 +83,12 @@ class BackupVerification(unittest.TestCase):
             obj.size = len(self.body)
             archive.addfile(obj, io.BytesIO(self.body))
         self.write_rows()
-        self.seal(21)
-        backup.verify(self.root)
+        for version in (21, 22):
+            self.seal(version)
+            backup.verify(self.root)
         self.journal[-1]["replace_file_id"] = "foreign"
         self.write_rows()
-        self.seal(21)
+        self.seal(22)
         with self.assertRaisesRegex(ValueError, "invariant"):
             backup.verify(self.root)
         self.journal[-1]["replace_file_id"] = "file"

@@ -231,8 +231,8 @@ async function renderRoute(trigger, focus = true, gallery) {
 	}
 }
 
-function initNavigation() {
-	const path = parseFileRoute(location.pathname)?.path ?? "/files";
+function initNavigation(initialPath) {
+	const path = parseFileRoute(initialPath)?.path ?? "/files";
 	const entry = history.state?.path === path && history.state?.key ? history.state : newRouteEntry(path, null);
 	history.replaceState(entry, "", path);
 	window.addEventListener("popstate", () => {

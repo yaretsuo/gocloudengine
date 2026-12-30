@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{.Lang}}">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<meta name="color-scheme" content="light dark">
 	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-	<title>Account settings — GoCloudEngine</title>
+	<title>{{.Text "Account settings" "Настройки аккаунта"}} — GoCloudEngine</title>
 	<script src="/static/js/theme-init.js"></script>
 	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
 	<link rel="stylesheet" href="/static/css/app.css">
@@ -13,10 +13,10 @@
 <body class="entry-page access-page settings-page">
 	<header class="entry-header workspace-header">
 		<div class="workspace-toolbar">
-			<a href="/files" class="brand" aria-label="GoCloudEngine home">
+			<a href="/files" class="brand" aria-label="{{.Text "GoCloudEngine home" "Главная GoCloudEngine"}}">
 				{{template "brand"}}
 			</a>
-			<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
+			<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="{{.Text "Dark theme" "Тёмная тема"}}" title="Switch to dark theme">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
 			</button>
@@ -25,14 +25,15 @@
 
 	<main class="content-wrap">
 		<div class="settings-content">
-			<a href="/files" class="back-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-left"></use></svg> Back to files</a>
-			<h1 class="page-title">Account settings</h1>
+			<a href="/files" class="back-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#arrow-left"></use></svg> {{.Text "Back to files" "К файлам"}}</a>
+			<h1 class="page-title">{{.Text "Account settings" "Настройки аккаунта"}}</h1>
 
 			<div class="settings-layout">
-				<nav id="settings-nav" class="settings-nav" aria-label="Account settings">
-					<a class="sidebar-link" href="#general"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#user-round"></use></svg> General</a>
-					<a class="sidebar-link" href="#two-factor" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg> Two-factor authentication</a>
-					<a class="sidebar-link" href="#password-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#key-round"></use></svg> Password</a>
+				<nav id="settings-nav" class="settings-nav" aria-label="{{.Text "Account settings" "Настройки аккаунта"}}">
+					<a class="sidebar-link" href="#general"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#user-round"></use></svg> {{.Text "General" "Общие"}}</a>
+					<a class="sidebar-link" href="#preferences"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#sliders-horizontal"></use></svg> {{.Text "Preferences" "Предпочтения"}}</a>
+					<a class="sidebar-link" href="#two-factor" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#shield-check"></use></svg> {{.Text "Two-factor authentication" "Двухфакторная аутентификация"}}</a>
+					<a class="sidebar-link" href="#password-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#key-round"></use></svg> {{.Text "Password" "Пароль"}}</a>
 				</nav>
 
 				<section id="general" class="settings-section" aria-labelledby="settings-account-title" hidden>
@@ -58,6 +59,30 @@
 							<dd id="settings-quota">—</dd>
 						</div>
 					</dl>
+				</section>
+
+				<section id="preferences" class="settings-section" aria-labelledby="preferences-title" hidden>
+					<header class="settings-section-head">
+						<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#sliders-horizontal"></use></svg></span>
+						<h2 id="preferences-title" class="modal-title" tabindex="-1">{{.Text "Preferences" "Предпочтения"}}</h2>
+					</header>
+					<fieldset id="start-page" aria-describedby="start-page-hint" disabled>
+						<legend>{{.Text "Start Page" "Стартовая страница"}}</legend>
+						<p class="muted" id="start-page-hint">{{.Text "Choose which page opens when you sign in or visit the site’s main address." "Выберите страницу, которая откроется при входе в аккаунт или переходе по основному адресу сайта."}}</p>
+						<div class="start-page-options">
+							<label>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#home"></use></svg>
+								{{.Text "Home" "Главная"}}
+								<input type="radio" name="start_page" value="home">
+							</label>
+							<label>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#folder-closed"></use></svg>
+								{{.Text "My Drive" "Мой диск"}}
+								<input type="radio" name="start_page" value="files">
+							</label>
+						</div>
+					</fieldset>
+					<p class="muted" id="start-page-status" role="status">{{.Text "Loading…" "Загрузка…"}}</p>
 				</section>
 
 				<section id="two-factor" class="settings-section" aria-labelledby="settings-security-title">

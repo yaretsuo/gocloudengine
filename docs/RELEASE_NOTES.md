@@ -6,11 +6,11 @@
 
 | Source | Procedure on PostgreSQL 16.16 |
 | --- | --- |
-| New standalone installation | Bootstrap a clean schema 21 with the matching App and DB images. |
-| v1.1.0, clean 19 | Stop writers, back up with v1.1.0, migrate through 20 to 21 and reapply grants. |
-| Intermediate build, clean 20 | Back up with its own tools, migrate to 21 and reapply grants. |
+| New standalone installation | Bootstrap a clean schema 22 with the matching App and DB images. |
+| v1.1.0, clean 19 | Stop writers, back up with v1.1.0, migrate through 20 and 21 to 22 and reapply grants. |
+| Intermediate build, clean 20 or 21 | Back up with its own tools, migrate to 22 and reapply grants. |
 | v1.0.x, clean 18 | Complete the documented upgrade to 19 first. |
-| v1.2.0 OCI archive | Restore clean 21 into empty volumes. Restore older pairs with their matching tools before upgrading. |
+| v1.2.0 OCI archive | Restore clean 22 into empty volumes. Restore older pairs with their matching tools before upgrading. |
 
 Never mix writer versions. Roll back from the original pair. Keep the same project,
 secrets and public origin. See [upgrade checks](UPGRADE.md).

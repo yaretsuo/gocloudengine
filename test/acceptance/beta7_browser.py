@@ -182,7 +182,7 @@ class Beta7(BackendFixture):
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
             field.fill(totp(secret, int(time.time()) // 30))
             field.press("Enter")
-            page.wait_for_url(self.url + "/files")
+            page.wait_for_url(self.url + "/")
 
     def test_upload_size_boundaries_and_server_errors(self):
         page = self.page

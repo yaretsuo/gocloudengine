@@ -142,7 +142,7 @@ func (i *Installation) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func installationComplete(w http.ResponseWriter, r *http.Request) {
-	// Login verifies the browser's bearer session and continues to My Drive.
+	// Login verifies the browser's bearer session and continues to the account’s start page.
 	destination := "/login"
 	if r.Method == http.MethodGet {
 		http.Redirect(w, r, destination, http.StatusSeeOther)

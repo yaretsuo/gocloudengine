@@ -97,7 +97,8 @@ def exercise(url, password, filename, reject):
                 };
             })()""")
             page = context.new_page()
-            page.goto(url+"/login")
+            page.goto(url+"/files")
+            page.wait_for_url(url+"/login?return=%2Ffiles")
             page.locator("#email").fill("upload-fixture@example.test")
             page.locator("#password").fill(password)
             page.locator("#login-submit").click()

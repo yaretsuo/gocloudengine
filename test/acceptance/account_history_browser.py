@@ -39,7 +39,7 @@ def expect_settings(page, url, category, enabled, check_reauthentication=False):
         }""")
 
 
-def back_and_forward(page, url, category, enabled, require_bfcache):
+def back_and_forward(page, url, category, enabled, require_bfcache, destination="/"):
     expect(page.locator("#app")).to_be_visible()
     signed_in_epoch = page.evaluate("session.read()?.epoch")
     assert signed_in_epoch
@@ -50,7 +50,7 @@ def back_and_forward(page, url, category, enabled, require_bfcache):
         restores = page.evaluate("JSON.parse(sessionStorage.getItem('historyRestores') || '{}')")
         assert restores.get(SETTINGS + category), restores
     page.go_forward(wait_until="commit")
-    expect(page).to_have_url(url + "/files")
+    expect(page).to_have_url(url + destination)
     expect(page.locator("#app")).to_be_visible()
     assert page.evaluate("session.read()?.epoch") == signed_in_epoch
 
@@ -70,7 +70,7 @@ def login_with_fresh_code(page, url, email, password, secret, confirmed_step):
     time.sleep(max(0, confirmed_step * 30 + .1 - time.time()))
     otp.fill(totp(secret, confirmed_step + 1))
     otp.press("Enter")
-    expect(page).to_have_url(url + "/files")
+    expect(page).to_have_url(url + "/")
 
 
 def run(page, url, scenario, require_bfcache):
@@ -95,19 +95,20 @@ def run(page, url, scenario, require_bfcache):
         assert page.evaluate("session.read() === null")
         page.locator("#new-password").fill(NEW)
         page.locator("#login-submit").press("Enter")
-        expect(page).to_have_url(url + "/files")
-        expect(page.locator("#profile-email")).to_have_text(TEMPORARY)
+        expect_settings(page, url, "#general", False)
+        expect(page.locator("#setup-account")).to_have_text(TEMPORARY)
         signed_in_epoch = page.evaluate("session.read()?.epoch")
         assert signed_in_epoch
         page.go_back(wait_until="commit")
-        expect(page).to_have_url(url + "/files")
+        expect(page).to_have_url(url + "/")
         expect(page.locator("#app")).to_be_visible()
         page.go_forward(wait_until="commit")
-        expect(page).to_have_url(url + "/files")
-        expect(page.locator("#profile-email")).to_have_text(TEMPORARY)
+        expect_settings(page, url, "#general", False)
+        expect(page.locator("#setup-account")).to_have_text(TEMPORARY)
         assert page.evaluate("session.read()?.epoch") == signed_in_epoch
 
         # Normal sign-in after the mandatory change still honors the return path.
+        page.get_by_role("link", name="Back to files").click()
         page.locator("#sign-out").click()
         expect(page).to_have_url(url + "/login")
         page.goto(url + SETTINGS + "#general")
@@ -178,9 +179,9 @@ def run(page, url, scenario, require_bfcache):
         page.go_back(wait_until="commit")
         expect(page).to_have_url(url + "/files")
         expect(page.locator("#app")).to_be_visible()
-        back_and_forward(page, url, category, False, require_bfcache)
+        back_and_forward(page, url, category, False, require_bfcache, destination="/files")
         page.go_forward(wait_until="commit")
-        expect(page).to_have_url(url + "/files")
+        expect(page).to_have_url(url + "/")
     else:
         # Keep older Settings and Files entries to exercise both signed-out
         # and reauthenticated history traversals.
@@ -199,7 +200,7 @@ def run(page, url, scenario, require_bfcache):
         page.go_back(wait_until="commit")
         expect(page).to_have_url(url + "/files")
         expect(page.locator("#app")).to_be_visible()
-        back_and_forward(page, url, category, False, require_bfcache)
+        back_and_forward(page, url, category, False, require_bfcache, destination="/files")
 
 
 if __name__ == "__main__":

@@ -208,6 +208,24 @@ func TestSetupPageRenders(t *testing.T) {
 	require.Contains(t, body, "/static/vendor/lucide.svg#shield-check")
 }
 
+func TestStartPageLanguages(t *testing.T) {
+	for _, tt := range []struct{ lang, title, home, drive string }{
+		{"en", "Start Page", "Home", "My Drive"},
+		{"ru", "Стартовая страница", "Главная", "Мой диск"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/settings/2fa", nil)
+		req.Header.Set("Accept-Language", tt.lang)
+		rec := httptest.NewRecorder()
+		NewHandler().Setup(rec, req)
+		body := rec.Body.String()
+		require.Contains(t, body, `lang="`+tt.lang+`"`)
+		require.Contains(t, body, `href="#preferences"`)
+		require.Contains(t, body, "<legend>"+tt.title+"</legend>")
+		require.Contains(t, body, tt.home)
+		require.Contains(t, body, tt.drive)
+	}
+}
+
 func TestSharedDownloadPageRendersFileDetails(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/s/sample-token", nil)

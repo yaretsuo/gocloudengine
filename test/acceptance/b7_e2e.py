@@ -136,9 +136,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "21:false":
-                raise RuntimeError("E2E backend schema is not clean version 21")
-            print(f"Real backend schema=21, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "22:false":
+                raise RuntimeError("E2E backend schema is not clean version 22")
+            print(f"Real backend schema=22, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -225,6 +225,8 @@ class BackendFixture(unittest.TestCase):
             expect(page.locator("#totp-group")).to_be_visible()
             page.locator("#totp").fill(code)
         page.locator("#login-submit").click()
+        page.wait_for_url((origin or self.url)+"/")
+        page.locator("#home-open-drive").click()
         page.wait_for_url((origin or self.url)+"/files")
         expect(page.locator("#folder-count")).to_have_text("200" if self.paginated else "0")
 
