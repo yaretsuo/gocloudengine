@@ -31,8 +31,8 @@ trap 'exit 1' HUP INT TERM
 cd "$work"
 
 check_state() {
-    test "$(sql "SELECT version::text||':'||dirty::text FROM public.schema_migrations")" = 22:false ||
-        die "Backup and restore require clean schema 22."
+    test "$(sql "SELECT version::text||':'||dirty::text FROM public.schema_migrations")" = 23:false ||
+        die "Backup and restore require clean schema 23."
 }
 
 if test "$1" = backup; then
@@ -62,7 +62,7 @@ pg_restore --no-password --single-transaction --exit-on-error --no-owner --no-ac
     --dbname="$PGDATABASE" database.dump
 check_state
 # The target has its own signing key and uses new login sessions.
-sql "TRUNCATE public.refresh_tokens"
+sql "UPDATE public.personal_api_keys SET revoked_at=clock_timestamp(),revocation_reason='restore' WHERE revoked_at IS NULL; DELETE FROM public.personal_api_keys; TRUNCATE public.refresh_tokens"
 /app fsck --grace 0s
 sync -f /data
 rm /data/.gce-restore-incomplete

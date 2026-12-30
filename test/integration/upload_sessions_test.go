@@ -45,7 +45,7 @@ type sessionView struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
-func sessionFixture(t *testing.T, journal *files.UploadOperations, store *storage.Local, limits resource.Limits, probe resource.Probe) *upload.Sessions {
+func sessionFixture(t *testing.T, journal *files.UploadOperations, store upload.SessionStorage, limits resource.Limits, probe resource.Probe) *upload.Sessions {
 	t.Helper()
 	budget, err := resource.NewUploadBudget(limits, 0, probe)
 	require.NoError(t, err)

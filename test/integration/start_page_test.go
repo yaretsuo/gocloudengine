@@ -25,6 +25,7 @@ func TestStartPageMigration(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, store.SetStartPage(t.Context(), owner, "files"))
 	require.NoError(t, database.Down(t.Context(), db))
+	require.NoError(t, database.Down(t.Context(), db))
 	v, dirty, err := database.Version(t.Context(), db)
 	require.NoError(t, err)
 	require.False(t, dirty)

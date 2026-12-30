@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 )
 
@@ -25,7 +26,7 @@ const (
 	accessIdentityKey
 )
 
-type accessIdentity struct{ userID uuid.UUID }
+type accessIdentity struct{ userID, keyID uuid.UUID }
 
 func WithUserID(ctx context.Context, id uuid.UUID) context.Context {
 	return context.WithValue(ctx, sessionIdentityKey, SessionIdentity{UserID: id})
@@ -39,6 +40,9 @@ func RequestIDFrom(ctx context.Context) string {
 
 // UserID returns the owner admitted by Bearer authentication or a download ticket.
 func UserID(ctx context.Context) (uuid.UUID, bool) {
+	if p, ok := apikey.From(ctx); ok {
+		return p.Owner, true
+	}
 	session, ok := SessionFrom(ctx)
 	return session.UserID, ok
 }
@@ -92,6 +96,9 @@ func RequestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 				"duration_ms", time.Since(start).Milliseconds(),
 				"remote", r.RemoteAddr,
 			)
+			if identity.keyID != uuid.Nil {
+				attrs = append(attrs, "api_key_id", identity.keyID.String())
+			}
 			if identity.userID != uuid.Nil {
 				attrs = append(attrs, "user_id", identity.userID.String())
 			}

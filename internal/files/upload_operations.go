@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
@@ -44,6 +45,7 @@ type UploadIntent struct {
 }
 
 type UploadOperation struct {
+	APIKeyID            *uuid.UUID
 	ReplaceFileID       *uuid.UUID
 	ExpectedGeneration  *int64
 	ID, OwnerID, FileID uuid.UUID
@@ -179,6 +181,9 @@ func (r *UploadOperations) withTx(ctx context.Context, ownerID, operationID uuid
 	if err != nil {
 		return err
 	}
+	if err := apikey.Check(ctx, tx, ownerID, apikey.ID(ctx)); err != nil {
+		return err
+	}
 	var primary, deleting bool
 	if err := tx.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery(), deletion_started_at IS NOT NULL FROM users WHERE id=$1`, ownerID).Scan(&primary, &deleting); err != nil {
 		return err
@@ -263,14 +268,18 @@ func (t *UploadOperationTx) Create(in UploadIntent) (op UploadOperation, err err
 		prefix = make([]byte, 32)
 		target, generation = in.Session.ReplaceFileID, in.Session.ExpectedGeneration
 	}
+	var keyExpiry *time.Time
+	if p, ok := apikey.From(t.ctx); ok {
+		keyExpiry = &p.ExpiresAt
+	}
 	_, err = t.tx.ExecContext(t.ctx, `WITH admission AS MATERIALIZED (SELECT clock_timestamp() AS ts)
 		INSERT INTO upload_operations (id, owner_id, file_id, storage_key, name, folder_id, created_at, updated_at, expires_at,reserved_bytes,
-		    disk_reserved_bytes,session_request_id,declared_size,chunk_bytes,idle_timeout_us,idle_until,prefix_sha256,replace_file_id,expected_generation)
-		SELECT $1,$2,$3,$4,$5,$6,ts,ts,ts + $7::bigint * interval '1 microsecond',$8,
-		    $9,$10,$11,$12,$13,CASE WHEN $13::bigint IS NOT NULL THEN ts + LEAST($7::bigint,$13::bigint) * interval '1 microsecond' END,$14,$15,$16
+		    disk_reserved_bytes,session_request_id,declared_size,chunk_bytes,idle_timeout_us,idle_until,prefix_sha256,replace_file_id,expected_generation,api_key_id)
+		SELECT $1,$2,$3,$4,$5,$6,ts,ts,LEAST(ts + $7::bigint * interval '1 microsecond',$18::timestamptz),$8,
+		    $9,$10,$11,$12,$13,CASE WHEN $13::bigint IS NOT NULL THEN LEAST(ts + LEAST($7::bigint,$13::bigint) * interval '1 microsecond',$18::timestamptz) END,$14,$15,$16,$17
 		FROM admission`,
 		t.id, t.ownerID, in.FileID, in.StorageKey, name, nullUUID(in.FolderID), in.TTL.Microseconds(), t.reserved,
-		t.diskReserved, requestID, size, chunk, idle, prefix, target, generation)
+		t.diskReserved, requestID, size, chunk, idle, prefix, target, generation, apikey.ID(t.ctx), keyExpiry)
 	if err != nil {
 		return op, fmt.Errorf("create upload operation: %w", err)
 	}
@@ -283,9 +292,9 @@ func (t *UploadOperationTx) Lock() (op UploadOperation, err error) {
 		return op, t.err
 	}
 	var folder uuid.NullUUID
-	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at,reserved_bytes,replace_file_id,expected_generation
-		FROM upload_operations WHERE id=$1 AND owner_id=$2 FOR UPDATE`, t.id, t.ownerID).Scan(
-		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt, &op.ReservedBytes, &op.ReplaceFileID, &op.ExpectedGeneration)
+	err = t.tx.QueryRowContext(t.ctx, `SELECT id, owner_id, file_id, storage_key, name, folder_id, state, created_at, expires_at,reserved_bytes,replace_file_id,expected_generation,api_key_id
+		FROM upload_operations WHERE id=$1 AND owner_id=$2 AND ($3::uuid IS NULL OR api_key_id=$3) FOR UPDATE`, t.id, t.ownerID, apikey.ID(t.ctx)).Scan(
+		&op.ID, &op.OwnerID, &op.FileID, &op.StorageKey, &op.Name, &folder, &op.State, &op.CreatedAt, &op.ExpiresAt, &op.ReservedBytes, &op.ReplaceFileID, &op.ExpectedGeneration, &op.APIKeyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return op, apperr.NotFound("upload operation not found")
 	}
@@ -319,6 +328,9 @@ func (t *UploadOperationTx) Finalize(content UploadedContent) (f File, err error
 	}
 	if op.Expired {
 		return f, ErrUploadExpired
+	}
+	if err := apikey.Check(t.ctx, t.tx, t.ownerID, op.APIKeyID); err != nil {
+		return f, err
 	}
 	if content.Size < 0 || content.MIME == "" || len(content.SHA256) != 32 {
 		return f, apperr.Validation("invalid upload result")

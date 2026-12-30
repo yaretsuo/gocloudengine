@@ -57,7 +57,7 @@ func TestRC3CleanSchema(t *testing.T) {
 	}
 	_, err = db.Exec(`UPDATE schema_migrations SET dirty=true`)
 	require.NoError(t, err)
-	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 22")
+	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 23")
 }
 
 // Create a B4 family and rotate it through the real service so both bearer and
@@ -110,7 +110,7 @@ func rc3LegacySession(t *testing.T, db *sql.DB, owner uuid.UUID) auth.TokenPair 
 
 func TestRC3UpgradePreservesUsersAndSessions(t *testing.T) {
 	db, owner := legacyMigrationFixture(t, 15)
-	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 22")
+	require.ErrorContains(t, upload.CheckReady(t.Context(), db), "clean schema 23")
 	_, err := db.Exec(`UPDATE users SET quota_bytes=-1,otp_last_step=123,
 		otp_secret_pending='PENDING',otp_pending_until=now()+interval '10 minutes' WHERE id=$1`, owner)
 	require.NoError(t, err)
@@ -306,12 +306,16 @@ func TestRC3RuntimeGrants(t *testing.T) {
 		`UPDATE admin_confirmations SET expires_at=now()`,
 		`DELETE FROM upload_operations`,
 		`UPDATE schema_migrations SET dirty=true`,
+		`UPDATE personal_api_keys SET permissions=15`,
+		`UPDATE personal_api_keys SET secret_hash=decode(repeat('00',32),'hex')`,
+		`UPDATE personal_api_keys SET expires_at=now()`,
+		`TRUNCATE personal_api_keys`,
 	} {
 		_, err := runtime.Exec(statement)
 		requireSQLState(t, err, "42501")
 	}
 
-	for _, signature := range []string{"prune_admin_audit(bigint,integer)", "guard_security_change()"} {
+	for _, signature := range []string{"prune_admin_audit(bigint,integer)", "guard_security_change()", "invalidate_user_keys()", "record_key_change()", "protect_upload_key()"} {
 		var publicExecute bool
 		require.NoError(t, migration.QueryRow(`SELECT EXISTS (SELECT FROM aclexplode(coalesce(proacl,acldefault('f',proowner)))
 			WHERE grantee=0 AND privilege_type='EXECUTE')

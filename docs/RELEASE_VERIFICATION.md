@@ -514,7 +514,7 @@ PYTHON
 python3 "$trusted_source/test/acceptance/compose_deployment.py" "$online_compose"
 ```
 
-Record readiness, setup and replay rejection, clean schema 22, transfers,
+Record readiness, setup and replay rejection, clean schema 23, transfers,
 restart and paired recovery. Preserve the approved release record, bundles,
 digests and smoke outcome. Investigate any discrepancy before rollout.
 

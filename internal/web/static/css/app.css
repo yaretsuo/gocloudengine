@@ -2670,3 +2670,44 @@ body.modal-open, body.sidebar-open { overflow: hidden; }
 	#versions .modal-card { width: 100%; height: 100%; border-radius: 0; padding: var(--space-4); }
 	#versions-actions { position: sticky; bottom: 0; padding-bottom: var(--space-2); background: var(--panel); }
 }
+
+/* Personal credentials use the account card and workspace dialog surfaces. */
+#api-keys .settings-section-head { flex-wrap: wrap; }
+#key-new { margin-inline-start: auto; }
+#keys-list, #key-dialog .modal-card, .key-entry { display: grid; gap: var(--space-3); min-width: 0; }
+#keys-list:empty, #keys-status:empty, #key-notice:empty { display: none; }
+.key-entry {
+	padding: var(--space-4);
+	border: var(--border);
+	border-radius: var(--workspace-radius);
+	box-shadow: inset 0 1px var(--glass-edge);
+}
+.key-entry header, .key-badges, #key-dialog .modal-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.key-entry h3 { font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.key-entry button { margin-inline-start: auto; color: var(--danger); }
+.key-badges span, .key-entry small {
+	padding: var(--space-1) var(--space-2);
+	background: var(--selection-surface);
+	color: var(--accent-text);
+	border-radius: var(--radius-control);
+	font-size: var(--type-xs);
+	font-weight: var(--weight-medium);
+}
+.key-entry small { color: var(--muted); background: var(--workspace-card-hover); }
+.key-entry small.active { color: var(--accent-text); }
+.key-entry dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(130px,100%),1fr)); gap: var(--space-2); font-size: var(--type-sm); }
+.key-entry dt { color: var(--muted); font-size: var(--type-xs); }
+.key-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-2); margin-block: var(--space-2); }
+.key-options label { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border: var(--border); border-radius: var(--workspace-radius); cursor: pointer; }
+.key-options label:has(:checked) { background: var(--selection-surface); }
+.key-options input { width: 18px; height: 18px; accent-color: var(--accent-text); }
+#key-form fieldset { margin-block-end: var(--space-3); }
+#key-dialog .modal-actions { justify-content: flex-end; margin-block-start: var(--space-1); }
+#key-dialog .muted, #key-notice { font-size: var(--type-sm); }
+#key-notice { color: var(--danger); }
+#key-warning, #key-value { overflow-wrap: anywhere; }
+#key-value { display: block; padding: var(--space-3); background: var(--selection-surface); border-radius: var(--workspace-radius); margin-block-start: var(--space-3); user-select: all; }
+@media (max-width: 767px) {
+	.settings-nav a[href="#api-keys"] { grid-column: 1 / -1; }
+	#key-dialog .modal-card { padding: var(--space-4); }
+}

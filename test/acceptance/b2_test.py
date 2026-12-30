@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("backup", ROOT / "scripts/backup.py")
@@ -83,7 +84,7 @@ class BackupVerification(unittest.TestCase):
             obj.size = len(self.body)
             archive.addfile(obj, io.BytesIO(self.body))
         self.write_rows()
-        for version in (21, 22):
+        for version in (21, 22, 23):
             self.seal(version)
             backup.verify(self.root)
         self.journal[-1]["replace_file_id"] = "foreign"
@@ -97,6 +98,38 @@ class BackupVerification(unittest.TestCase):
         self.seal(21)
         with self.assertRaisesRegex(ValueError, "missing/corrupt blob"):
             backup.verify(self.root)
+
+    def test_key_invalidation_precedes_runtime_grants(self):
+        for op in self.journal:
+            op.update(session_request_id="", replace_file_id="", api_key_id="")
+        self.files[0].update(file_id="file", current_version_id="file", archived_at="")
+        self.write_rows()
+        self.seal(23)
+        deployment = Mock(spec=backup.Deployment)
+        deployment.storage.return_value = b""
+        deployment.restored_storage_hashes.return_value = backup.verify(self.root)
+        steps = []
+
+        def sql(query):
+            if query == backup.VERSIONS_SQL:
+                return (self.root / "files.csv").read_bytes()
+            if query == backup.JOURNAL_SQL:
+                steps.append("original journal")
+                return (self.root / "journal.csv").read_bytes()
+            if "schema_migrations" in query:
+                return b"23:false"
+            if "personal_api_keys" in query:
+                self.assertIn("revocation_reason='restore'", query)
+                self.assertIn("DELETE FROM public.personal_api_keys", query)
+                self.assertIn("TRUNCATE public.refresh_tokens", query)
+                steps.append("invalidate")
+            return b"0"
+
+        deployment.sql.side_effect = sql
+        deployment.compose.side_effect = lambda *args: steps.append(args[-1])
+        backup.restore(deployment, self.root)
+        self.assertEqual(steps, ["db", "db-bootstrap", "version", "original journal",
+                                 "invalidate", "db-bootstrap", "fsck"])
 
     def test_corrupt_dump(self):
         (self.root / "database.dump").write_bytes(b"damaged")

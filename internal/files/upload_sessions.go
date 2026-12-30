@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
@@ -51,7 +52,7 @@ const sessionSelect = `SELECT o.id,coalesce(o.replace_file_id,o.file_id),o.repla
 	GREATEST(0,FLOOR(EXTRACT(EPOCH FROM(LEAST(o.expires_at,o.idle_until)-clock_timestamp()))*1000000))::bigint,
 	COALESCE(o.failure_code,''),COALESCE(o.finalize_error,''),COALESCE(f.name,'')
 	FROM upload_operations o LEFT JOIN files f ON f.id=coalesce(o.replace_file_id,o.file_id) AND f.owner_id=o.owner_id
-	WHERE o.owner_id=$1 AND o.session_request_id IS NOT NULL AND NOT pg_is_in_recovery()`
+	WHERE o.owner_id=$1 AND ($3::uuid IS NULL OR o.api_key_id=$3) AND o.session_request_id IS NOT NULL AND NOT pg_is_in_recovery()`
 
 func scanSession(row interface{ Scan(...any) error }) (s UploadSession, err error) {
 	var folder uuid.NullUUID
@@ -70,7 +71,7 @@ func scanSession(row interface{ Scan(...any) error }) (s UploadSession, err erro
 
 // ReadSession returns a status snapshot from the primary.
 func (r *UploadOperations) ReadSession(ctx context.Context, owner, id uuid.UUID) (UploadSession, error) {
-	return scanSession(r.db.QueryRowContext(ctx, sessionSelect+` AND o.id=$2`, owner, id))
+	return scanSession(r.db.QueryRowContext(ctx, sessionSelect+` AND o.id=$2`, owner, id, apikey.ID(ctx)))
 }
 
 // FindSessionByRequest resolves a lost create response under the owner lock.
@@ -89,7 +90,7 @@ func (r *UploadOperations) FindSessionByRequest(ctx context.Context, owner, key 
 // ListSessions returns a bounded page of open sessions to the owner.
 func (r *UploadOperations) ListSessions(ctx context.Context, owner uuid.UUID, limit int) ([]UploadSession, error) {
 	rows, err := r.db.QueryContext(ctx, sessionSelect+` AND o.state='pending' AND LEAST(o.expires_at,o.idle_until)>clock_timestamp()
-		ORDER BY o.created_at,o.id LIMIT $2`, owner, limit)
+		ORDER BY o.created_at,o.id LIMIT $2`, owner, limit, apikey.ID(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +161,15 @@ func (r *UploadOperations) StartSession(ctx context.Context, owner, id uuid.UUID
 			}
 			return s.matchIntent(in)
 		}
+		if apikey.ID(ctx) != nil {
+			var used bool
+			if err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM upload_operations WHERE owner_id=$1 AND session_request_id=$2)`, owner, in.Session.RequestID).Scan(&used); err != nil {
+				return err
+			}
+			if used {
+				return apperr.Conflict("upload request ID already used")
+			}
+		}
 		if maxBytes > 0 && in.Session.Size > maxBytes {
 			return apperr.PayloadTooLarge("file exceeds the maximum upload size")
 		}
@@ -212,11 +222,11 @@ func (s UploadSession) matchIntent(in UploadIntent) error {
 }
 
 func (t *UploadOperationTx) sessionByRequest(key uuid.UUID) (UploadSession, error) {
-	return scanSession(t.tx.QueryRowContext(t.ctx, sessionSelect+` AND o.session_request_id=$2`, t.ownerID, key))
+	return scanSession(t.tx.QueryRowContext(t.ctx, sessionSelect+` AND o.session_request_id=$2`, t.ownerID, key, apikey.ID(t.ctx)))
 }
 
 func (t *UploadOperationTx) session() (UploadSession, error) {
-	return scanSession(t.tx.QueryRowContext(t.ctx, sessionSelect+` AND o.id=$2`, t.ownerID, t.id))
+	return scanSession(t.tx.QueryRowContext(t.ctx, sessionSelect+` AND o.id=$2`, t.ownerID, t.id, apikey.ID(t.ctx)))
 }
 
 // ConfirmSession waits for any conflicting COMMIT on the primary.
@@ -261,9 +271,9 @@ func (r *UploadOperations) AcknowledgePart(ctx context.Context, owner, id uuid.U
 		result, e := tx.tx.ExecContext(ctx, `UPDATE upload_operations SET confirmed_bytes=$4,prefix_sha256=$5,
 			idle_until=LEAST(expires_at,clock_timestamp()+idle_timeout_us*interval '1 microsecond'),updated_at=clock_timestamp()
 			WHERE owner_id=$1 AND id=$2 AND session_request_id IS NOT NULL AND state='pending'
-			AND LEAST(expires_at,idle_until)>clock_timestamp() AND confirmed_bytes=$3
+			AND LEAST(expires_at,idle_until)>clock_timestamp() AND confirmed_bytes=$3 AND ($6::uuid IS NULL OR api_key_id=$6)
 			AND $4>confirmed_bytes AND $4-confirmed_bytes=LEAST(chunk_bytes,declared_size-confirmed_bytes)`,
-			owner, id, from, to, hash)
+			owner, id, from, to, hash, apikey.ID(ctx))
 		if e != nil {
 			return e
 		}
@@ -287,7 +297,7 @@ func (r *UploadOperations) AcknowledgePart(ctx context.Context, owner, id uuid.U
 func (r *UploadOperations) SetFinalizeError(ctx context.Context, owner, id uuid.UUID, code string) error {
 	return r.WithTx(ctx, owner, id, func(tx *UploadOperationTx) error {
 		_, err := tx.tx.ExecContext(ctx, `UPDATE upload_operations SET finalize_error=NULLIF($3,'')
-			WHERE owner_id=$1 AND id=$2 AND session_request_id IS NOT NULL AND state='pending'`, owner, id, code)
+			WHERE owner_id=$1 AND id=$2 AND session_request_id IS NOT NULL AND state='pending' AND ($4::uuid IS NULL OR api_key_id=$4)`, owner, id, code, apikey.ID(ctx))
 		return err
 	})
 }

@@ -130,7 +130,7 @@ const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh",
 const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"]);
 const settingsRoute = "/settings/2fa";
-const settingsSections = new Set(["#general", "#preferences", "#two-factor", "#password-settings"]);
+const settingsSections = new Set(["#general", "#preferences", "#two-factor", "#password-settings", "#api-keys"]);
 let redirectingToLogin = false;
 let observedEpoch;
 let pageParked = false;
@@ -142,6 +142,7 @@ function reloadSessionPage() {
 	closePreview();
 	thumbnailObserver?.reset();
 	if (typeof discardTransfers === "function") { discardTransfers(); }
+	keySettings?.close();
 	reloadingSessionPage = true;
 	document.body.hidden = true;
 	location.reload();
@@ -467,6 +468,178 @@ async function handleLogin(e) {
 
 /* ---------------- account settings ---------------- */
 
+let keySettings;
+
+function bindKeySettings() {
+	const get = id => document.getElementById(id);
+	const text = localizedText;
+	const path = "/api/v1/me/api-keys";
+	const dialog = get("key-dialog"), form = get("key-form"), list = get("keys-list");
+	const secret = get("key-value"), notice = get("key-notice"), status = get("keys-status");
+	const otp = get("key-otp"), create = get("key-new"), submit = get("key-submit");
+	const revoke = get("key-revoke"), copy = get("key-copy"), dismiss = get("key-close");
+	const labels = new Map([...form.querySelectorAll("input[type=checkbox]")].map(input => [input.value, input.parentElement.textContent]));
+	const states = { active: text("Active", "Активен"), expired: text("Expired", "Истёк"), revoked: text("Revoked", "Отозван") };
+	const formatter = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: "medium", timeStyle: "short" });
+	let trigger, target, request = 0, generation = 0;
+	function close() {
+		generation++;
+		form.reset();
+		secret.textContent = notice.textContent = "";
+		target = null;
+		hideDialog(dialog, trigger);
+	}
+	function open(button, item) {
+		trigger = button;
+		target = item;
+		generation++;
+		form.hidden = submit.hidden = !!item;
+		get("key-warning").hidden = revoke.hidden = !item;
+		get("key-once").hidden = copy.hidden = true;
+		submit.disabled = revoke.disabled = false;
+		dismiss.textContent = text("Cancel", "Отмена");
+		get("key-title").textContent = item ? text("Revoke API key?", "Отозвать API-ключ?") : text("Create API key", "Создать API-ключ");
+		if (item) {
+			get("key-warning").textContent = text(
+				`“${item.name}” will stop working immediately. Pending uploads will be cancelled.`,
+				`Ключ «${item.name}» сразу перестанет работать. Незавершённые загрузки будут отменены.`);
+		}
+		showDialog(dialog);
+		(item ? dismiss : get("key-name")).focus();
+	}
+	function element(tag, value, style) {
+		const el = document.createElement(tag);
+		if (value) { el.textContent = value; }
+		if (style) { el.className = style; }
+		return el;
+	}
+	function card(item) {
+		const entry = element("article", "", "key-entry");
+		const head = element("header");
+		head.append(element("h3", item.name), element("small", states[item.status], item.status));
+		if (item.status === "active") {
+			const button = element("button", text("Revoke", "Отозвать"), "btn btn-ghost");
+			button.addEventListener("click", () => open(button, item));
+			head.append(button);
+		}
+		const badges = element("div", "", "key-badges");
+		for (const name of item.permissions) { badges.append(element("span", labels.get(name))); }
+		const facts = element("dl");
+		for (const [label, stamp] of [
+			[text("Created", "Создан"), item.created_at],
+			item.revoked_at ? [text("Revoked", "Отозван"), item.revoked_at] : [text("Expires", "Действует до"), item.expires_at],
+			[text("Last used", "Последний вызов"), item.last_used_at],
+		]) {
+			const field = element("div");
+			field.append(element("dt", label), element("dd", stamp ? formatter.format(new Date(stamp)) : text("Never", "Ни разу")));
+			facts.append(field);
+		}
+		entry.append(head, badges, facts);
+		return entry;
+	}
+	async function refresh() {
+		if (get("api-keys").hidden || pageParked || !otp.dataset.ready) { return; }
+		const seq = ++request;
+		status.textContent = text("Loading…", "Загрузка…");
+		const result = await api(path, { cache: "no-store" }).catch(() => null);
+		if (seq !== request || pageParked || reloadIfSessionChanged()) { return; }
+		if (!result?.ok) {
+			status.textContent = text("Could not load API keys. Reload to try again.", "Не удалось получить ключи. Обновите страницу.");
+			return;
+		}
+		const items = result.data.items;
+		list.replaceChildren(...items.map(card));
+		status.textContent = items.length ? "" : text("No API keys yet.", "Пока нет API-ключей.");
+		create.disabled = items.filter(item => item.status === "active").length >= 20;
+		if (create.disabled) {
+			status.textContent = text("20 active keys. Revoke a key to create another.", "Уже есть 20 активных ключей. Отзовите один, чтобы создать новый.");
+		}
+	}
+	create.addEventListener("click", () => open(create));
+	bindDialog(dialog, close);
+	dismiss.addEventListener("click", close);
+	window.addEventListener("pagehide", close);
+	document.addEventListener("visibilitychange", () => {
+		if (document.hidden && dialog.open) { close(); }
+		else if (!document.hidden && !dialog.open) { void refresh(); }
+	});
+	copy.addEventListener("click", async () => {
+		const seq = generation;
+		try {
+			await navigator.clipboard.writeText(secret.textContent);
+			if (generation === seq) { copy.textContent = text("Copied", "Скопировано"); }
+		} catch {
+			if (generation === seq) { notice.textContent = text("Select and copy the key manually.", "Выделите и скопируйте ключ вручную."); }
+		}
+	});
+	revoke.addEventListener("click", async () => {
+		const seq = generation;
+		revoke.disabled = true;
+		const result = await api(path + "/" + target.id, { method: "DELETE" }).catch(() => null);
+		if (seq !== generation || reloadIfSessionChanged()) { return; }
+		revoke.disabled = false;
+		if (result?.ok) { close(); create.focus(); }
+		else { notice.textContent = text("Could not confirm revocation. Check the list.", "Не удалось подтвердить отзыв. Проверьте список."); }
+		void refresh();
+	});
+	form.addEventListener("submit", async event => {
+		event.preventDefault();
+		if (submit.disabled || form.hidden || reloadIfSessionChanged()) { return; }
+		const permissions = [...form.querySelectorAll("input:checked")].map(input => input.value);
+		const name = get("key-name").value.trim();
+		if (!name || !permissions.length) {
+			notice.textContent = text("Enter a name and select permissions.", "Укажите название и выберите права.");
+			return;
+		}
+		const seq = generation;
+		submit.disabled = true;
+		notice.textContent = "";
+		let response, data;
+		try {
+			// Creation must never be replayed after a lost response or a 401.
+			response = await fetch(path, {
+				method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+				headers: { Authorization: "Bearer " + getToken(), "Content-Type": "application/json" },
+				body: JSON.stringify({ request_id: crypto.randomUUID(), name, permissions,
+					expires_in_days: Number(get("key-days").value), current_password: get("key-password").value,
+					...(otp.required ? { totp_code: otp.value } : {}) }),
+			});
+			data = await response.json();
+		} catch { response = null; }
+		if (seq !== generation || reloadIfSessionChanged() || pageParked || document.hidden) { return; }
+		get("key-password").value = otp.value = "";
+		if (response?.status === 201 && data?.key) {
+			form.reset();
+			form.hidden = submit.hidden = true;
+			get("key-title").textContent = text("Your new API key", "Новый API-ключ");
+			get("key-once").hidden = copy.hidden = false;
+			secret.textContent = data.key;
+			copy.textContent = text("Copy key", "Скопировать");
+			dismiss.textContent = text("Done", "Готово");
+			copy.focus();
+			void refresh();
+		} else if (!response || response.status >= 500 || response.status === 409) {
+			notice.textContent = text("Check the key list before trying again. Revoke any key you couldn’t save.",
+				"Проверьте список перед новой попыткой. Отзовите ключ, если не удалось его сохранить.");
+			void refresh();
+		} else {
+			submit.disabled = false;
+			notice.textContent = response.status === 429 ? text("Too many attempts. Try later.", "Слишком много попыток. Попробуйте позже.") :
+				text("Check your password and any required code. Sign in again if your session expired.",
+					"Проверьте пароль и код, если он нужен. Если сеанс истёк, войдите снова.");
+		}
+	});
+	return {
+		close, refresh,
+		profile(enabled) {
+			otp.closest("label").hidden = otp.disabled = !enabled;
+			otp.required = enabled;
+			otp.dataset.ready = "yes";
+			void refresh();
+		},
+	};
+}
+
 function bindSettingsNavigation() {
 	const nav = document.getElementById("settings-nav");
 	const categories = [...nav.querySelectorAll("a")].map((link) => ({
@@ -494,7 +667,11 @@ function bindSettingsNavigation() {
 				link.removeAttribute("aria-current");
 			}
 		}
-		if (changed) { revealCurrent(); }
+		if (changed) {
+			revealCurrent();
+			if (hash === "#api-keys") { void keySettings.refresh(); }
+			else { keySettings.close(); }
+		}
 		if (focus) {
 			const heading = document.getElementById(hash.slice(1)).querySelector("h2");
 			heading.focus({ preventScroll: true });
@@ -589,11 +766,13 @@ async function loadSetupProfile() {
 	const enabled = profile?.totp_enabled;
 	const passwordStatus = document.getElementById("password-change-status");
 	if (typeof enabled !== "boolean") {
+		document.getElementById("keys-status").textContent = localizedText("Reload to check your account.", "Обновите страницу для проверки аккаунта.");
 		state.dataset.state = "error";
 		passwordStatus.textContent = state.textContent = "Status unavailable. Reload to try again.";
 		return;
 	}
 
+	keySettings.profile(enabled);
 	const passwordCode = document.getElementById("change-totp");
 	passwordCode.closest("label").hidden = passwordCode.disabled = !enabled;
 	passwordCode.required = enabled;
@@ -2713,6 +2892,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
 		if (!getToken()) { redirectToLogin(); return; }
+		keySettings = bindKeySettings();
 		bindSettingsNavigation();
 		document.getElementById("start-page").addEventListener("change", saveStartPage);
 		const target = new URLSearchParams(location.search).get("return");

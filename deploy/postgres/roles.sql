@@ -34,6 +34,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE gce_migration IN SCHEMA public REVOKE ALL ON T
 ALTER DEFAULT PRIVILEGES FOR ROLE gce_migration REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 SELECT format('GRANT SELECT,INSERT,UPDATE,DELETE ON public.%I TO gce_runtime',tablename)
  FROM pg_tables WHERE schemaname='public' AND tablename IN ('refresh_tokens','folders','files','shares','file_versions','version_actions') \gexec
+SELECT 'GRANT SELECT,INSERT,DELETE,UPDATE(last_used_at,revoked_at,revocation_reason) ON public.personal_api_keys TO gce_runtime',
+       'GRANT INSERT(api_key_id,api_key_permissions) ON public.admin_audit TO gce_runtime'
+ WHERE to_regclass('public.personal_api_keys') IS NOT NULL \gexec
 SELECT 'GRANT SELECT,INSERT,UPDATE ON public.users TO gce_runtime'
  WHERE to_regclass('public.users') IS NOT NULL \gexec
 SELECT 'GRANT SELECT,INSERT,UPDATE ON public.upload_operations TO gce_runtime'

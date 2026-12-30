@@ -78,6 +78,7 @@ func TestAccountDeletionCleanupAndIdentityReuse(t *testing.T) {
 	adminAccess, actor := f.login(t, adminEmail, b4Secret)
 	target, email := f.account(t, users.RoleUser, "")
 	targetAccess, _ := f.login(t, email, "")
+	credential := issueKey(t, f.h, targetAccess, 15)
 	self := rc35Issue(t, f, actor, deleteOp(adminID))
 	rc35Send(f.h, rc35Request(t, f.h, "DELETE", rc35Users+"/"+adminID.String(), adminAccess, self, `{}`)).check(t, 409, "")
 	status, body := f.h.json(t, "POST", "/api/v1/folders", targetAccess, map[string]string{"name": "folder"})
@@ -108,6 +109,10 @@ func TestAccountDeletionCleanupAndIdentityReuse(t *testing.T) {
 	_, err = journal.ConfirmPendingUpload(t.Context(), target, pending)
 	require.NoError(t, err)
 	admitDeletion(t, f, adminAccess, actor, target)
+	versionCall(t, f.h, credential.Key, "GET", path+"/content", nil, 401)
+	var keys int
+	require.NoError(t, f.h.db.QueryRow("SELECT count(*) FROM personal_api_keys WHERE owner_id=$1", target).Scan(&keys))
+	require.Zero(t, keys)
 	require.Equal(t, 401, f.h.call(t, "GET", path+"/content", targetAccess, nil, "").Status)
 	require.Equal(t, 404, f.h.call(t, "GET", share, "", nil, "").Status)
 	require.Equal(t, 404, f.h.call(t, "HEAD", ticket, "", nil, "").Status)
@@ -428,6 +433,7 @@ func TestAccountDeletionDelayedMultipartCannotPublish(t *testing.T) {
 
 func TestAccountDeletionSchema18UpgradePreservesContent(t *testing.T) {
 	f := newRecoveryFixture(t)
+	require.NoError(t, database.Down(t.Context(), f.db)) // schema 22
 	require.NoError(t, database.Down(t.Context(), f.db)) // schema 21
 	require.NoError(t, database.Down(t.Context(), f.db)) // schema 20
 	require.NoError(t, database.Down(t.Context(), f.db)) // schema 19

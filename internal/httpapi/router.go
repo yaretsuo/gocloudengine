@@ -68,7 +68,7 @@ func NewRouter(d Deps) http.Handler {
 	)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/v1/admin/runtime-sample" || r.URL.Path == "/api/v1/auth/password/change" {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/me/api-keys") || r.URL.Path == "/api/v1/admin/runtime-sample" || r.URL.Path == "/api/v1/auth/password/change" {
 				w.Header().Set("Cache-Control", "no-store")
 			}
 			next.ServeHTTP(w, r)
@@ -96,6 +96,7 @@ func NewRouter(d Deps) http.Handler {
 			})
 		})
 	}
+	r.Use(httpx.PersonalKeys(r, d.DB))
 	if d.RequireReady {
 		r.Use(readinessGate(func(ctx context.Context) error { return checkReady(ctx, d.DB, d.Storage, d.UploadReady) }))
 	}
@@ -172,6 +173,9 @@ func NewRouter(d Deps) http.Handler {
 				r.Put("/media/{grant}", player.Renew)
 			}
 			r.Get("/me", d.UserHandler.Me)
+			r.Get("/me/api-keys", d.AuthHandler.ListKeys)
+			r.With(httpx.RateLimit(rate.Every(12*time.Second), 5), httpx.NewRateLimiter(rate.Every(12*time.Second), 5).AccountMiddleware).Post("/me/api-keys", d.AuthHandler.CreateKey)
+			r.Delete("/me/api-keys/{id}", d.AuthHandler.RevokeKey)
 			r.Patch("/me/preferences", d.UserHandler.UpdatePreferences)
 			r.With(passwordIPLimit, passwordAccountLimit.AccountMiddleware).
 				Post("/auth/password/change", d.AuthHandler.ChangePassword)

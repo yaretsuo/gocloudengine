@@ -35,6 +35,8 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## ✨ Features
 
+- **[Personal API keys](docs/API_KEYS.md)** let scripts use the file API and resumable uploads with independent Upload, Read, Write and Delete permissions.
+
 - 🖥️ **Graphite Glass UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
   context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
@@ -115,7 +117,7 @@ See [local access and port conflicts](docs/DOCKER_DEPLOYMENT.md#локальны
 [HTTPS on a VPS](docs/DOCKER_DEPLOYMENT.md#публичный-https).
 
 Only `app` and `db` stay running. Compose pulls both images, generates
-persistent secrets and prepares PostgreSQL 16.16 with clean schema 22.
+persistent secrets and prepares PostgreSQL 16.16 with clean schema 23.
 [Online and offline installation](docs/DOCKER_DEPLOYMENT.md#установка) ·
 [Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
 
@@ -189,7 +191,7 @@ Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLE
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. v1.2.0 requires clean schema 22
+and maintenance binaries before migration and activation. v1.2.0 requires clean schema 23
 on the primary. Released v1.1.0 requires schema 19. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
@@ -445,7 +447,7 @@ storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier 
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
 CI runs the administration suite and all four real workspace E2E scenarios in
-Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 22.
+Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 23.
 The workspace checks cover the file lifecycle, partial group Copy, native ZIP
 and independent public sharing and revocation. Both browsers also cover password change and Account
 Settings Back/Forward, with required back-forward cache restores in selected Chromium
@@ -521,10 +523,10 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Keep PostgreSQL 16.16 and upgrade clean schema 19, 20 or 21 to 22. From v1.0.x,
+Keep PostgreSQL 16.16 and upgrade clean schema 19, 20, 21 or 22 to 23. From v1.0.x,
 complete the upgrade to 19 first. Stop writers and maintenance, verify a paired
 backup with the original tools and check migrations and grants before reopening
-access. For rollback, restore the original pair on fresh volumes. Do not run older writers on schema 22.
+access. For rollback, restore the original pair on fresh volumes. Do not run older writers on schema 23.
 
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with

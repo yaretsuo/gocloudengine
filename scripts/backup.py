@@ -16,8 +16,8 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ("database.dump", "storage.tar", "files.csv", "journal.csv")
-RESUMABLE_SCHEMAS = (15, 16, 17, 18, 19, 20, 21, 22)
-VERSIONED_SCHEMAS = (21, 22)
+RESUMABLE_SCHEMAS = (15, 16, 17, 18, 19, 20, 21, 22, 23)
+VERSIONED_SCHEMAS = (21, 22, 23)
 KEY = re.compile(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}\Z")
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 FILES_SQL = """COPY (SELECT id,owner_id,storage_key,size,encode(sha256,'hex') AS sha256,
@@ -258,8 +258,8 @@ def backup(deployment, path):
     deployment.compose("stop", *deployment.stop_services)
     deployment.assert_quiescent()
     schema = deployment.sql("SELECT version::text||':'||dirty::text FROM schema_migrations").strip()
-    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false", b"17:false", b"18:false", b"19:false", b"20:false", b"21:false", b"22:false"):
-        raise ValueError("backup requires a clean schema between 12 and 22")
+    if schema not in (b"12:false", b"13:false", b"14:false", b"15:false", b"16:false", b"17:false", b"18:false", b"19:false", b"20:false", b"21:false", b"22:false", b"23:false"):
+        raise ValueError("backup requires a clean schema between 12 and 23")
     version = int(schema.split(b":", 1)[0])
     with (path / "database.dump").open("wb") as out:
         deployment.admin("pg_dump", "--format=custom", "--no-owner", "--no-acl", out=out)
@@ -297,13 +297,23 @@ def restore(deployment, path):
         raise ValueError("restore target storage is not empty")
     deployment.sql("DROP SCHEMA public; CREATE SCHEMA public AUTHORIZATION gce_migration")
     with (path / "database.dump").open("rb") as source:
-        deployment.admin("pg_restore", "--exit-on-error", "--no-owner", "--no-acl", "--role=gce_migration", source=source)
-    deployment.compose("run", "--rm", "--no-deps", "db-bootstrap")
-    with (path / "storage.tar").open("rb") as source:
-        deployment.storage("tar -C /data -xof -", source=source)
+        deployment.admin("pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "--role=gce_migration", source=source)
+    restored = deployment.sql("SELECT version::text||':'||dirty::text FROM public.schema_migrations").strip()
+    accepted = {f"{version}:false".encode()} if version is not None else {b"12:false", b"13:false", b"14:false"}
+    if restored not in accepted:
+        raise ValueError("restored schema differs from backup manifest")
     for filename, query in (("files.csv", VERSIONS_SQL if version in VERSIONED_SCHEMAS else FILES_SQL), ("journal.csv", JOURNAL_SQL)):
         if deployment.sql(query) != (path / filename).read_bytes():
             raise ValueError("restored metadata differs: " + filename)
+    # Compare the original journal first. Invalidation aborts only key-owned
+    # pending uploads. Keep the runtime role offline until it succeeds.
+    if version == 23:
+        deployment.sql("UPDATE public.personal_api_keys SET revoked_at=clock_timestamp(),"
+                       "revocation_reason='restore' WHERE revoked_at IS NULL; "
+                       "DELETE FROM public.personal_api_keys; TRUNCATE public.refresh_tokens")
+    deployment.compose("run", "--rm", "--no-deps", "db-bootstrap")
+    with (path / "storage.tar").open("rb") as source:
+        deployment.storage("tar -C /data -xof -", source=source)
     # Hash a fresh tar stream from the restored volume, including staging.
     if deployment.restored_storage_hashes() != expected:
         raise ValueError("restored storage SHA-256/size differs")

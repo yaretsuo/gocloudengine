@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 )
 
@@ -35,6 +36,10 @@ func SessionFrom(ctx context.Context) (SessionIdentity, bool) {
 func RequireAuth(verifier AccessVerifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := apikey.From(r.Context()); ok {
+				next.ServeHTTP(w, r)
+				return
+			}
 			raw := bearerToken(r)
 			if raw == "" {
 				w.Header().Set("WWW-Authenticate", "Bearer")

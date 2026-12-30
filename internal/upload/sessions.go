@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -20,11 +22,20 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// SessionStorage covers staging under the operation lock through durable publication.
+type SessionStorage interface {
+	LockUpload(uuid.UUID, bool) (func(), error)
+	OpenUploadStage(context.Context, storage.UploadIdentity, bool) (*os.File, bool, int64, error)
+	PublishUploadStage(context.Context, storage.UploadIdentity, *os.File, bool) error
+	WriteUploadPart(context.Context, storage.UploadIdentity, int64, int64, int64, io.Reader) ([32]byte, error)
+	MatchUploadPart(context.Context, storage.UploadIdentity, int64, int64, bool, io.Reader) (bool, error)
+}
+
 // Sessions coordinates resumable HTTP requests and bounded verification jobs.
 type Sessions struct {
 	wakeJanitor func()
 	journal     *files.UploadOperations
-	blobs       *storage.Local
+	blobs       SessionStorage
 	budget      *resource.UploadBudget
 	policy      Policy
 	settings    SessionPolicy
@@ -41,7 +52,7 @@ type Sessions struct {
 }
 
 // NewSessions binds A02 storage and journal admission to the session policy.
-func NewSessions(journal *files.UploadOperations, blobs *storage.Local, budget *resource.UploadBudget,
+func NewSessions(journal *files.UploadOperations, blobs SessionStorage, budget *resource.UploadBudget,
 	p Policy, settings SessionPolicy, maxBytes int64, log *slog.Logger) (*Sessions, error) {
 	if err := settings.Validate(); err != nil {
 		return nil, err

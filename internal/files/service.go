@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
@@ -308,6 +309,9 @@ func (s *Service) withOwnerTx(ctx context.Context, owner uuid.UUID, work func(co
 		}
 		repo := s.repo.WithTx(q)
 		if err := repo.LockOwner(ctx, owner); err != nil {
+			return err
+		}
+		if err := apikey.Check(ctx, q, owner, apikey.ID(ctx)); err != nil {
 			return err
 		}
 		return work(ctx, repo)

@@ -211,7 +211,7 @@ def drill(source, restored, archive):
     source.compose("up", "-d", input=b"y\ny\ny\n")
     source.start()
     assert source.request("/readyz")[0] == 200
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"22|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"23|f"
     assert source.sql("SHOW server_version_num") == b"160016"
     assert source.sql("SELECT has_table_privilege('gce_runtime','users','DELETE,TRUNCATE')") == b"f"
     status, login = source.request("/login")
@@ -265,8 +265,16 @@ def drill(source, restored, archive):
     assert source.request("/setup")[0] == 303
     assert source.request(download, token=access) == (200, payload)
     assert source.request(download, token=source.login(winner, password)) == (200, payload)
-    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"22|f"
+    assert source.sql("SELECT version, dirty FROM schema_migrations") == b"23|f"
 
+    status, body = source.request("/api/v1/me/api-keys", token=access,
+                                  headers={"Content-Type": "application/json"},
+                                  data=json.dumps(dict(request_id=str(uuid.uuid4()), name="backup drill",
+                                                       permissions=["read"], expires_in_days=7,
+                                                       current_password=password)).encode())
+    assert status == 201
+    personal_key = json.loads(body)["key"]
+    assert source.request(download, token=personal_key) == (200, payload)
     chunk, tail = b"x" * (32 << 20), b"restored upload"
     session, prefix = start_upload(source, access, chunk, tail)
     blocked = source.operations("run", "--rm", "--no-deps", "-T", "backup",
@@ -309,6 +317,9 @@ def drill(source, restored, archive):
     restored.setup_token(2)
     assert restored.request("/setup")[0] == 303
     assert restored.request(download, token=access)[0] == 401
+    assert restored.request(download, token=personal_key)[0] == 401
+    assert restored.sql("SELECT count(*) FROM personal_api_keys") == b"0"
+    assert restored.sql("SELECT count(*) FROM admin_audit WHERE action='invalidate_restored_key'") == b"1"
     access = restored.login(winner, password)
     assert restored.request(download, token=access) == (200, payload)
     resume_upload(restored, access, session, prefix, chunk, tail)
@@ -320,7 +331,7 @@ def drill(source, restored, archive):
     restored.compose("stop", "app")
     restored.operations("run", "--rm", "--no-deps", "-T", "backup", stdout=subprocess.DEVNULL)
     print("PASS: Deleting/Deleted backup and restore, persistent journal and resumed cleanup")
-    print("PASS: PostgreSQL 16.16, schema 22, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
+    print("PASS: PostgreSQL 16.16, schema 23, readiness, one-time setup, restart, recreate, backup/restore, resumed upload and SHA-256")
 
 
 def main():

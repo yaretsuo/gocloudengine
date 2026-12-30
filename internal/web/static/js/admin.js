@@ -5,6 +5,10 @@
 	const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	const actions = {
 		create_user: "Create account",
+		create_api_key: "Create API key",
+		revoke_api_key: "Revoke API key",
+		invalidate_api_key: "Invalidate API key",
+		invalidate_restored_key: "Invalidate restored API key",
         delete_user: "Delete account",
 		update_user: "Update account",
 		reset_password: "Reset password",
@@ -688,7 +692,7 @@
 				for (const [label, value] of [["Actor", item.actor_id], ["Target", item.target_id], ["Session", item.family_id]]) {
 					if (value) { accounts.append(node("div", "admin-id", label + " " + value)); }
 				}
-				return [action, date(item.occurred_at), accounts, auditChanges(item.changes), node("code", "admin-id", item.operation_id)];
+				return [action, date(item.occurred_at), accounts, item.api_key_id ? node("code", "admin-id", item.api_key_id) : auditChanges(item.changes), node("code", "admin-id", item.operation_id)];
 			}), "No matching events."));
 		}, lifetime, params => {
 			for (const key of ["operation_id", "account_id"]) {

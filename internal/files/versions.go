@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
@@ -106,8 +107,8 @@ func (r *PostgresRepository) ChangeVersion(ctx context.Context, owner, id, vid u
 		return err
 	}
 	var same bool
-	err = r.db.QueryRowContext(ctx, `SELECT (file_id=$3 AND version_id=$4 AND expected_generation=$5 AND restore=$6)
- FROM version_actions WHERE owner_id=$1 AND request_id=$2`, owner, a.RequestID, id, vid, a.Generation, restore).Scan(&same)
+	err = r.db.QueryRowContext(ctx, `SELECT (file_id=$3 AND version_id=$4 AND expected_generation=$5 AND restore=$6 AND api_key_id IS NOT DISTINCT FROM $7)
+ FROM version_actions WHERE owner_id=$1 AND request_id=$2`, owner, a.RequestID, id, vid, a.Generation, restore, apikey.ID(ctx)).Scan(&same)
 	if err == nil {
 		if same {
 			return nil
@@ -141,8 +142,8 @@ func (r *PostgresRepository) ChangeVersion(ctx context.Context, owner, id, vid u
 	if _, err = r.db.ExecContext(ctx, `DELETE FROM version_actions WHERE owner_id=$1 AND file_id=$2 AND created_at<clock_timestamp()-interval '24 hours'`, owner, id); err != nil {
 		return err
 	}
-	res, err = r.db.ExecContext(ctx, `INSERT INTO version_actions(owner_id,request_id,file_id,version_id,expected_generation,restore)
- SELECT $1,$2,$3,$4,$5,$6 WHERE (SELECT count(*) FROM version_actions WHERE owner_id=$1 AND file_id=$3)<256`, owner, a.RequestID, id, vid, a.Generation, restore)
+	res, err = r.db.ExecContext(ctx, `INSERT INTO version_actions(owner_id,request_id,file_id,version_id,expected_generation,restore,api_key_id)
+ SELECT $1,$2,$3,$4,$5,$6,$7 WHERE (SELECT count(*) FROM version_actions WHERE owner_id=$1 AND file_id=$3)<256`, owner, a.RequestID, id, vid, a.Generation, restore, apikey.ID(ctx))
 	if err != nil {
 		return err
 	}
