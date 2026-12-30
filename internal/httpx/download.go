@@ -22,6 +22,18 @@ type deadlineWriter struct {
 	idle       time.Duration
 }
 
+func (w *deadlineWriter) WriteHeader(status int) {
+	if status >= 400 {
+		// ServeContent clears Cache-Control on range errors. Keep the error
+		// private and preserve Content-Range, but omit attachment metadata.
+		h := w.Header()
+		h.Set("Cache-Control", "private, no-store")
+		h.Del("Content-Disposition")
+		h.Del("X-Content-SHA256")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func (w *deadlineWriter) Write(p []byte) (int, error) {
 	if err := w.arm(); err != nil {
 		return 0, err

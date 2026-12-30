@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,8 +22,13 @@ import (
 )
 
 type Handler struct {
-	svc       *Service
-	maxUpload int64
+	svc          *Service
+	maxUpload    int64
+	keyDownloads struct {
+		sync.Mutex
+		active int
+		owners map[uuid.UUID]int
+	}
 }
 
 func NewHandler(svc *Service, maxUpload int64) *Handler {
@@ -102,6 +108,14 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/api/v1/files/"+f.ID.String())
+	if key, ok := apikey.From(r.Context()); ok && !key.Permissions.Allows(apikey.Read) {
+		// As with resumable uploads, an auto-renamed file would disclose
+		// existing names. Return only the identifier of the new object.
+		httpx.JSON(w, http.StatusCreated, struct {
+			ID uuid.UUID `json:"id"`
+		}{f.ID})
+		return
+	}
 	httpx.JSON(w, http.StatusCreated, newFileResponse(f))
 }
 
@@ -157,11 +171,46 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, newFileResponse(f))
 }
 
+// Bound long-lived readers separately from request rate, using the same
+// per-owner and process ceilings as the media player. Never queue readers.
+func (h *Handler) acquireKeyDownload(owner uuid.UUID) (release func(), ok bool) {
+	const perOwner, global = 4, 32
+	d := &h.keyDownloads
+	d.Lock()
+	defer d.Unlock()
+	if d.active >= global || d.owners[owner] >= perOwner {
+		return nil, false
+	}
+	if d.owners == nil {
+		d.owners = make(map[uuid.UUID]int)
+	}
+	d.active++
+	d.owners[owner]++
+	return func() {
+		d.Lock()
+		defer d.Unlock()
+		d.active--
+		d.owners[owner]--
+		if d.owners[owner] == 0 {
+			delete(d.owners, owner)
+		}
+	}, true
+}
+
 func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return
+	}
+	if _, personal := apikey.From(r.Context()); personal {
+		release, ok := h.acquireKeyDownload(ownerID)
+		if !ok {
+			w.Header().Set("Retry-After", "1")
+			httpx.WriteError(w, r, apperr.New(http.StatusTooManyRequests, "rate_limited", "too many active downloads"))
+			return
+		}
+		defer release()
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
 	if chi.URLParam(r, "vid") != "" {

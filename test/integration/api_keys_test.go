@@ -112,6 +112,18 @@ func TestPersonalKeyTOTP(t *testing.T) {
 	versionCall(t, f.h, k.Key, "GET", "/api/v1/files", nil, 200)
 }
 
+var personalKeyMatrix = []struct {
+	bits   int
+	routes string
+}{
+	{1, "GET/files/upload-limits POST/files GET/upload-sessions POST/upload-sessions GET/upload-sessions/requests/X GET/upload-sessions/X DELETE/upload-sessions/X PUT/upload-sessions/X/parts/0 POST/upload-sessions/X/finalize"},
+	{2, "GET/files GET/files/X GET/files/X/content HEAD/files/X/content GET/files/X/versions GET/files/X/versions/X/content HEAD/files/X/versions/X/content GET/folders GET/folders/X GET/folders/X/path GET/search GET/starred GET/trash GET/trash/purge-status"},
+	{4, "POST/folders PATCH/files/X PATCH/folders/X PATCH/starred"},
+	{8, "DELETE/files/X DELETE/folders/X DELETE/files/X/versions/X POST/trash/purge"},
+	{6, "POST/files/X/copy POST/files/X/versions/X/restore POST/trash/file/X/restore"},
+	{0, "GET/me PATCH/me/preferences GET/me/api-keys POST/me/api-keys DELETE/me/api-keys/X GET/admin/audit POST/auth/login POST/auth/refresh POST/auth/password/change POST/auth/otp/setup POST/files/X/media GET/media/X POST/files/X/download-ticket POST/files/X/versions/X/download-ticket POST/archives/download-ticket POST/trash/empty GET/shares POST/files/X/shares DELETE/shares/X GET/future"},
+}
+
 func TestPersonalKeyMatrix(t *testing.T) {
 	f := newRecoveryFixture(t)
 	owner, jwt := versionHarness(t, f).userToken(t, 4096)
@@ -120,17 +132,7 @@ func TestPersonalKeyMatrix(t *testing.T) {
 			h := versionHarness(t, f)
 			k := issueKey(t, h, jwt, apikey.Mask(mask))
 			id := uuid.NewString()
-			for _, group := range []struct {
-				bits   int
-				routes string
-			}{
-				{1, "GET/files/upload-limits POST/files GET/upload-sessions POST/upload-sessions GET/upload-sessions/requests/X GET/upload-sessions/X DELETE/upload-sessions/X PUT/upload-sessions/X/parts/0 POST/upload-sessions/X/finalize"},
-				{2, "GET/files GET/files/X GET/files/X/content HEAD/files/X/content GET/files/X/versions GET/files/X/versions/X/content HEAD/files/X/versions/X/content GET/folders GET/folders/X GET/folders/X/path GET/search GET/starred GET/trash GET/trash/purge-status"},
-				{4, "POST/folders PATCH/files/X PATCH/folders/X PATCH/starred"},
-				{8, "DELETE/files/X DELETE/folders/X DELETE/files/X/versions/X POST/trash/purge"},
-				{6, "POST/files/X/copy POST/files/X/versions/X/restore POST/trash/file/X/restore"},
-				{0, "GET/me PATCH/me/preferences GET/me/api-keys POST/me/api-keys DELETE/me/api-keys/X GET/admin/audit POST/auth/login POST/auth/refresh POST/auth/password/change POST/auth/otp/setup POST/files/X/media GET/media/X POST/files/X/download-ticket POST/files/X/versions/X/download-ticket POST/archives/download-ticket POST/trash/empty GET/shares POST/files/X/shares DELETE/shares/X GET/future"},
-			} {
+			for _, group := range personalKeyMatrix {
 				h = versionHarness(t, f)
 				for _, route := range strings.Fields(group.routes) {
 					method, path, _ := strings.Cut(route, "/")
@@ -196,12 +198,17 @@ func TestPersonalKeyRevocationFence(t *testing.T) {
 	f := newRecoveryFixture(t)
 	h := versionHarness(t, f)
 	u, jwt := h.userToken(t, 100)
+	status, raw := h.upload(t, jwt, "original", []byte("old"), "")
+	require.Equal(t, 201, status)
+	id := decodeJSON[fileJSON](t, raw).ID
+	replaceContent(t, h, jwt, id, 1, "new")
+	file := "/api/v1/files/" + id.String()
 	a := issueKey(t, h, jwt, 15)
 	s := readSessionView(t, h, "POST", sessionAPI, a.Key, map[string]any{"request_id": uuid.New(), "size": 3, "name": "x"}, 201)
 	path := sessionAPI + "/" + s.ID.String()
 	require.Equal(t, 200, h.call(t, "PUT", path+"/parts/0", a.Key, bytes.NewBufferString("abc"), "application/octet-stream").Status)
-	// Hold the same lock as HTTP revoke while a verified writer and the
-	// detached publisher wait. Neither may publish after the commit.
+	// Hold the owner lock as in HTTP revoke. Folder creation, version restore
+	// and detached publication must all fail after the revocation commits.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	tx, err := f.db.BeginTx(ctx, nil)
@@ -223,18 +230,25 @@ func TestPersonalKeyRevocationFence(t *testing.T) {
 		status, _ := h.json(t, "POST", "/api/v1/folders", a.Key, map[string]any{"name": "blocked"})
 		write <- status
 	}()
+	restore := make(chan int, 1)
+	go func() {
+		status, _ := h.json(t, "POST", file+"/versions/"+id.String()+"/restore", a.Key, map[string]any{"request_id": uuid.New(), "expected_generation": 2})
+		restore <- status
+	}()
 	require.Eventually(t, func() bool {
 		var n int
-		return f.db.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE '%users%FOR UPDATE%'").Scan(&n) == nil && n >= 2
+		return f.db.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%users%FOR UPDATE%'").Scan(&n) == nil && n >= 3
 	}, 3*time.Second, 10*time.Millisecond)
 	require.NoError(t, tx.Commit())
 	require.ErrorIs(t, <-publish, files.ErrUploadTerminal)
 	require.Equal(t, 401, <-write)
+	require.Equal(t, 401, <-restore)
+	require.Equal(t, "new", string(versionCall(t, h, jwt, "GET", file+"/content", nil, 200)))
 	var ok bool
 	require.NoError(t, f.db.QueryRow("SELECT state='aborted' AND reserved_bytes=0 AND failure_code='key_revoked' FROM upload_operations WHERE id=$1", s.ID).Scan(&ok))
 	require.True(t, ok)
 	versionCall(t, h, a.Key, "GET", path, nil, 401)
-	require.NoError(t, f.db.QueryRow("SELECT NOT EXISTS(SELECT FROM files WHERE owner_id=$1) AND NOT EXISTS(SELECT FROM folders WHERE owner_id=$1)", u.ID).Scan(&ok))
+	require.NoError(t, f.db.QueryRow("SELECT NOT EXISTS(SELECT FROM files WHERE owner_id=$1 AND id<>$2) AND NOT EXISTS(SELECT FROM folders WHERE owner_id=$1)", u.ID, id).Scan(&ok))
 	require.True(t, ok)
 }
 
@@ -320,15 +334,26 @@ func (s pausedKeyUpload) WriteUploadPart(ctx context.Context, id storage.UploadI
 }
 
 func TestPersonalKeyRevokeInFlight(t *testing.T) {
-	for _, part := range []bool{true, false} {
-		t.Run(fmt.Sprintf("part=%v", part), func(t *testing.T) {
+	for _, phase := range []string{"part", "publish", "replace"} {
+		t.Run(phase, func(t *testing.T) {
+			part := phase == "part"
 			f := newRecoveryFixture(t)
 			store := pausedKeyUpload{f.blobs, part, make(chan struct{}), make(chan struct{})}
 			sessions := sessionFixture(t, f.repo, store, resource.Defaults(), f.blobs.Capacity)
 			h := newDBHarness(t, f.db, f.blobs, nil, false, sessions)
 			u, jwt := h.userToken(t, 100)
-			k := issueKey(t, h, jwt, 1)
-			s := readSessionView(t, h, "POST", sessionAPI, k.Key, map[string]any{"size": 3, "request_id": uuid.New(), "name": "race"}, 201)
+			intent := map[string]any{"size": 3, "request_id": uuid.New(), "name": "race"}
+			var original uuid.UUID
+			rights := apikey.Upload
+			if phase == "replace" {
+				status, raw := h.upload(t, jwt, "original", []byte("old"), "")
+				require.Equal(t, 201, status)
+				original = decodeJSON[fileJSON](t, raw).ID
+				intent["replace_file_id"], intent["expected_generation"] = original, 1
+				rights |= apikey.Read | apikey.Write
+			}
+			k := issueKey(t, h, jwt, rights)
+			s := readSessionView(t, h, "POST", sessionAPI, k.Key, intent, 201)
 			path := sessionAPI + "/" + s.ID.String()
 			done := make(chan int, 1)
 			go func() {
@@ -358,8 +383,11 @@ func TestPersonalKeyRevokeInFlight(t *testing.T) {
 			}, 5*time.Second, time.Millisecond*10)
 			var ok bool
 			require.NoError(t, f.db.QueryRow(`SELECT state='aborted' AND reserved_bytes=0 AND failure_code='key_revoked' AND
- NOT EXISTS(SELECT FROM files WHERE owner_id=$2) FROM upload_operations WHERE id=$1`, s.ID, u.ID).Scan(&ok))
+ NOT EXISTS(SELECT FROM files WHERE owner_id=$2 AND id<>$3) FROM upload_operations WHERE id=$1`, s.ID, u.ID, original).Scan(&ok))
 			require.True(t, ok)
+			if phase == "replace" {
+				require.Equal(t, "old", string(versionCall(t, h, jwt, "GET", "/api/v1/files/"+original.String()+"/content", nil, 200)))
+			}
 		})
 	}
 }

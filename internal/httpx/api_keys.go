@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -51,6 +52,26 @@ var keyRoutes = map[string]apikey.Mask{
 	"DELETE /upload-sessions/{id}":             apikey.Upload,
 	"PUT /upload-sessions/{id}/parts/{offset}": apikey.Upload,
 	"POST /upload-sessions/{id}/finalize":      apikey.Upload,
+}
+
+// GuardKeyBodies bounds the HTTP/1 drain even when authentication or rate
+// limiting rejects a request before any handler reads its body. Install it
+// before the more specific resumable, multipart and JSON deadlines.
+func GuardKeyBodies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 1 && r.ContentLength != 0 &&
+			(strings.HasPrefix(r.URL.Path, "/api/v1/me/api-keys") ||
+				len(r.Header.Values("Authorization")) > 1 || strings.HasPrefix(bearerToken(r), "gce_pat_")) {
+			err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(jsonReadTimeout))
+			if err != nil && !errors.Is(err, http.ErrNotSupported) {
+				r.Close = true
+				w.Header().Set("Connection", "close")
+				WriteError(w, r, err)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func PersonalKeys(router chi.Router, db *sql.DB) func(http.Handler) http.Handler {

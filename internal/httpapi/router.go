@@ -77,6 +77,7 @@ func NewRouter(d Deps) http.Handler {
 	if d.Metrics != nil {
 		r.Use(d.Metrics.Middleware)
 	}
+	r.Use(httpx.GuardKeyBodies)
 	if d.UploadSessions != nil {
 		r.Use(d.UploadSessions.GuardBodyAdmission)
 	}
