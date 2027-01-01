@@ -10,8 +10,12 @@ type ResolvedUpload struct {
 }
 
 func (t *UploadOperationTx) committedFile(op UploadOperation) (File, error) {
+	id := op.FileID
+	if op.ReplaceFileID != nil {
+		id = *op.ReplaceFileID
+	}
 	return scanFile(t.tx.QueryRowContext(t.ctx, `SELECT `+fileColumns+` FROM files
-		WHERE id=$1 AND owner_id=$2 AND upload_operation_id=$3 AND deleted_at IS NULL`, op.FileID, t.ownerID, t.id))
+		WHERE id=$1 AND owner_id=$2 AND upload_operation_id=$3 AND deleted_at IS NULL`, id, t.ownerID, t.id))
 }
 
 // Resolve serializes with live T2 via users -> upload_operations. It never
@@ -25,7 +29,7 @@ func (t *UploadOperationTx) Resolve(code string) (result ResolvedUpload, err err
 	switch op.State {
 	case UploadPending:
 		var referenced bool
-		err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE upload_operation_id=$1 OR storage_key=$2 OR id=$3)`, op.ID, op.StorageKey, op.FileID).Scan(&referenced)
+		err = t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM file_versions WHERE upload_operation_id=$1 OR storage_key=$2 OR id=$3)`, op.ID, op.StorageKey, op.FileID).Scan(&referenced)
 		if err != nil {
 			return result, err
 		}

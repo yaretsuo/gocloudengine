@@ -193,7 +193,7 @@ func TestBeta5RestoreJanitorBarriers(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var waiting bool
 			err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-				WHERE datname=current_database() AND query='SELECT 1 FROM users WHERE id = $1 FOR UPDATE'
+				WHERE datname=current_database() AND query='SELECT 1 FROM users WHERE id = $1 AND deletion_started_at IS NULL FOR UPDATE'
 				AND cardinality(pg_blocking_pids(pid))>0)`).Scan(&waiting)
 			return err == nil && waiting
 		}, 3*time.Second, 5*time.Millisecond)
@@ -240,6 +240,11 @@ func TestBeta5RestoreJanitorBarriers(t *testing.T) {
 
 func TestBeta5LegacyTrashUpgrade(t *testing.T) {
 	s := newRecoveryFixture(t)
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 22
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 21
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 20
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 19
+	require.NoError(t, database.Down(t.Context(), s.db)) // schema 18
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 17
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 16
 	require.NoError(t, database.Down(t.Context(), s.db)) // schema 15

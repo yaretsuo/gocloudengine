@@ -44,7 +44,7 @@ class InstallationKit(unittest.TestCase):
             release.render("image: ghcr.io/example/cloud:v0.0.1", self.version, release.REPOSITORY)
 
     def test_release_kit(self):
-        for version in (self.version, "v1.0.0", "dry-run-" + self.revision):
+        for version in (self.version, "v1.0.0", "v1.0.1", "dry-run-" + self.revision):
             with self.subTest(version=version):
                 output = self.root / version
                 output.mkdir()
@@ -58,6 +58,7 @@ class InstallationKit(unittest.TestCase):
                     self.assertCountEqual(tar.getnames(), ["gocloudengine/" + n for n in bundle.KIT_FILES])
                     self.assertTrue(all(m.isfile() for m in tar))
                     tar.extractall(output, filter="data")
+                self.assertEqual((kit / "VERSION").read_text(), version + "\n")
                 for name in ("scripts/backup.py", "scripts/prod-secrets.py", "scripts/ci/compose_release.py",
                              "deploy/postgres/roles.sh", "deploy/postgres/roles.sql", "deploy/postgres/lightweight.conf",
                              "docs/RC1_ACCEPTANCE.md", "docs/INSTALL.md", "docs/DOCKER_DEPLOYMENT.md", "docs/UPGRADE.md"):
@@ -81,7 +82,7 @@ class InstallationKit(unittest.TestCase):
                 actual = self.config(packaged)
                 self.assertEqual(actual, canonical)
                 for name, service in actual["services"].items():
-                    self.assertEqual(service["image"], app if name in ("app", "secrets-init", "setup-token") else db)
+                    self.assertEqual(service["image"], app if name in ("app", "secrets-init") else db)
                     self.assertTrue(service["read_only"])
                     self.assertIn("ALL", service["cap_drop"])
                     self.assertIn("no-new-privileges:true", service["security_opt"])
@@ -91,9 +92,15 @@ class InstallationKit(unittest.TestCase):
                 self.assertTrue(actual["networks"]["database"]["internal"])
                 self.assertEqual(services["app"]["user"], "65532:65532")
                 self.assertEqual(services["db"]["user"], "70:70")
+                self.assertEqual(set(services), {"app", "db", "secrets-init", "db-bootstrap", "migrate", "db-grants", "backup", "restore"})
+                self.assertNotIn("bootstrap-socket", actual["volumes"])
+                setup = next(v for v in services["app"]["volumes"] if v["source"] == "setup")
+                self.assertTrue(setup["read_only"])
+                self.assertEqual(setup["target"], "/run/gce/setup")
+                self.assertFalse(any(key.startswith("BOOTSTRAP_") for key in services["app"]["environment"]))
 
     def test_pinned_oci_stack_layer_contract(self):
-        version = "v1.0.0"
+        version = "v1.0.1"
         pins = ("sha256:" + "1" * 64, "sha256:" + "2" * 64)
         source = release.render((ROOT / release.COMPOSE).read_text(), version, release.REPOSITORY).encode()
         expected = oci.pinned_compose(source, version, pins)
@@ -119,7 +126,7 @@ class InstallationKit(unittest.TestCase):
             stack = registry.stack("ghcr.io/yaretsuo/gocloudengine-stack", "stage-1-1", oci.sha(raw),
                                    expected, version, pins)
             self.assertEqual(stack["services"], {name: service["image"] for name, service in model["services"].items()})
-            # Same nine roles but a changed resource limit is still rejected.
+            # Same ten roles but a changed resource limit is still rejected.
             wrong = expected.replace(b"352m", b"512m")
             self.assertNotEqual(wrong, expected)
             with self.assertRaises(ValueError):

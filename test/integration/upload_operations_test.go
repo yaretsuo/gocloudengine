@@ -86,7 +86,7 @@ func TestUploadMigrationPreservesLegacyFiles(t *testing.T) {
 	require.NoError(t, database.Up(t.Context(), db))
 	version, dirty, err := database.Version(t.Context(), db)
 	require.NoError(t, err)
-	require.Equal(t, uint(18), version)
+	require.Equal(t, uint(23), version)
 	require.False(t, dirty)
 	var linked uuid.NullUUID
 	require.NoError(t, db.QueryRow(`SELECT upload_operation_id FROM files WHERE id=$1`, file).Scan(&linked))
@@ -163,6 +163,21 @@ func TestUploadCreateRejectsLegacyIdentityCollision(t *testing.T) {
 		require.NoError(t, testDB.QueryRow(`SELECT count(*) FROM upload_operations WHERE id=$1`, id).Scan(&n))
 		require.Zero(t, n)
 	}
+}
+
+func TestUploadFinalizePreservesInsertError(t *testing.T) {
+	r, owner, id, _ := operationFixture(t, time.Hour)
+	installUploadTestTrigger(t, "files", fmt.Sprintf(`IF NEW.upload_operation_id = '%s'::uuid THEN
+		RAISE EXCEPTION 'injected insert failure' USING ERRCODE = '23514';
+	END IF;`, id))
+	err := r.WithTx(t.Context(), owner, id, func(tx *files.UploadOperationTx) error {
+		_, err := tx.Finalize(operationContent())
+		return err
+	})
+	requireSQLState(t, err, "23514")
+	var state string
+	require.NoError(t, testDB.QueryRow("SELECT state FROM upload_operations WHERE id=$1", id).Scan(&state))
+	require.Equal(t, "pending", state)
 }
 
 func TestUploadOperationTransitionsRollbackTogether(t *testing.T) {

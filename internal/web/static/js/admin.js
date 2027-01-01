@@ -5,6 +5,11 @@
 	const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 	const actions = {
 		create_user: "Create account",
+		create_api_key: "Create API key",
+		revoke_api_key: "Revoke API key",
+		invalidate_api_key: "Invalidate API key",
+		invalidate_restored_key: "Invalidate restored API key",
+        delete_user: "Delete account",
 		update_user: "Update account",
 		reset_password: "Reset password",
 		change_password: "Change own password",
@@ -29,7 +34,6 @@
 	const toolbar = get("admin-actions");
 	const access = get("admin-access");
 	const accountLabel = get("admin-account");
-	const fullAccount = get("admin-account-full");
 	const pageStatus = get("admin-status");
 	const drawer = get("admin-drawer");
 	const drawerToggle = get("admin-menu-toggle");
@@ -108,8 +112,7 @@
 		content.replaceChildren();
 		toolbar.replaceChildren();
 		nav.replaceChildren();
-		accountLabel.textContent = fullAccount.textContent = "";
-		accountLabel.parentElement.open = false;
+		accountLabel.textContent = accountLabel.title = "";
 		document.querySelector(".admin-avatar").textContent = "";
 		pageStatus.replaceChildren();
 		for (const el of [content, toolbar, nav, accountLabel, accountLabel.closest(".admin-profile"), drawerToggle, pageStatus, get("admin-description")]) {
@@ -550,6 +553,23 @@
 		return state;
 	}
 
+	function accountStatus(account) {
+		const status = node("span");
+        if (account.deletion_started_at) {
+            status.append(accountState(account.deleted_at ? "Deleted" : "Deleting", true));
+            if (!account.deleted_at) {
+                const errors = { database: "Database unavailable", upload_cleanup: "Upload cleanup pending retry", storage: "Storage cleanup pending retry", integrity: "Integrity check pending retry" };
+                status.append(node("span", "muted admin-cell-detail", errors[account.deletion_error_code] ?? "Cleanup in progress"));
+            }
+            return status;
+        }
+        status.append(accountState(account.blocked_at ? "Blocked" : "Active", Boolean(account.blocked_at)));
+		if (account.password_change_required) {
+			status.append(node("span", "muted admin-cell-detail", "Password change required"));
+		}
+		return status;
+	}
+
 	function sectionHeader(label, detail) {
 		const header = node("header", "admin-section-head");
 		header.append(node("h2", "admin-section-title", label), node("span", "muted", detail));
@@ -672,7 +692,7 @@
 				for (const [label, value] of [["Actor", item.actor_id], ["Target", item.target_id], ["Session", item.family_id]]) {
 					if (value) { accounts.append(node("div", "admin-id", label + " " + value)); }
 				}
-				return [action, date(item.occurred_at), accounts, auditChanges(item.changes), node("code", "admin-id", item.operation_id)];
+				return [action, date(item.occurred_at), accounts, item.api_key_id ? node("code", "admin-id", item.api_key_id) : auditChanges(item.changes), node("code", "admin-id", item.operation_id)];
 			}), "No matching events."));
 		}, lifetime, params => {
 			for (const key of ["operation_id", "account_id"]) {
@@ -741,7 +761,7 @@
 				nav.append(entry);
 			}
 		}
-		accountLabel.textContent = fullAccount.textContent = me.email;
+		accountLabel.textContent = accountLabel.title = me.email;
 		document.querySelector(".admin-avatar").textContent = Array.from(me.email)[0]?.toUpperCase() ?? "";
 		accountLabel.hidden = accountLabel.closest(".admin-profile").hidden = false;
 		drawerToggle.hidden = nav.hidden = toolbar.hidden = content.hidden = false;
@@ -847,6 +867,8 @@
 		editor = null;
 		current.form?.reset();
 		dialogBody.querySelector("form")?.reset();
+		current.clearTemporaryPassword?.();
+		current.clearConfirmation?.();
 		dialogBody.replaceChildren();
 		dialogClose.disabled = false;
 		const trigger = current.trigger?.getClientRects().length ? current.trigger : title;
@@ -882,13 +904,70 @@
 		return footer;
 	}
 
+	function temporaryPasswordField() {
+		const password = input("temporary_password", "password", { required: true, autocomplete: "new-password" });
+		const group = node("div", "admin-password-field");
+		const hint = node("p", "field-hint", "The user must change this temporary password at first sign-in.");
+		hint.id = "admin-temporary-password-hint";
+		password.setAttribute("aria-describedby", hint.id);
+		password.id = "admin-temporary-password";
+		const feedback = node("p", "muted admin-password-feedback");
+		feedback.setAttribute("role", "status");
+		let revision = 0;
+		const generate = button("Generate password", () => {
+			// Sixteen independent random bytes give 128 bits of entropy. Hex
+			// encoding preserves every bit and meets the server password policy.
+			const bytes = crypto.getRandomValues(new Uint8Array(16));
+			password.value = Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+			bytes.fill(0);
+			hide();
+			feedback.textContent = "Password generated.";
+		});
+		const reveal = button("Show password", () => {
+			const visible = password.type === "password";
+			password.type = visible ? "text" : "password";
+			reveal.textContent = visible ? "Hide password" : "Show password";
+		});
+		reveal.setAttribute("aria-controls", password.id);
+		const copy = button("Copy password", async () => {
+			const attempt = ++revision;
+			let copied = false;
+			try {
+				await navigator.clipboard.writeText(password.value);
+				copied = true;
+			} catch { /* Clipboard permission or secure context unavailable. */ }
+			if (attempt === revision && password.isConnected) {
+				feedback.textContent = copied ? "Password copied." : "Clipboard unavailable. Show and copy the password manually.";
+			}
+		});
+		function update() {
+			revision++;
+			feedback.textContent = "";
+			reveal.disabled = copy.disabled = !password.value;
+		}
+		function hide() {
+			password.type = "password";
+			reveal.textContent = "Show password";
+			update();
+		}
+		password.addEventListener("input", update);
+		const controls = node("div", "admin-password-actions");
+		controls.append(generate, reveal, copy);
+		group.append(field("Temporary password", password), controls, hint, feedback);
+		update();
+		return { group, password, hide, clear: () => { password.value = ""; hide(); } };
+	}
+
 	function usersPage(lifetime) {
 		const form = accountFilters();
 		content.append(form);
 		toolbar.prepend(withIcon(button("Create account", event => editAccount(event.currentTarget, null), "btn btn-primary"), "user-round"));
 		return pager(content, "Accounts", "/users", form, (data, results) => {
 			results.replaceChildren(dataTable("Accounts", ["Email", "Role", "Status", "Quota", "Actions"], data.items.map(item => {
-				const links = node("div", "admin-row-actions");
+                if (item.deletion_started_at) {
+                    return [item.email, role(item.role), accountStatus(item), byteMetric(item.quota_bytes, true), "—"];
+                }
+                const links = node("div", "admin-row-actions");
 				const trigger = withIcon(node("summary", "icon-btn"), "ellipsis");
 				trigger.setAttribute("aria-label", "Actions for " + item.email);
 				links.append(
@@ -899,12 +978,14 @@
 					}, "btn btn-ghost"), "pencil"),
 					withIcon(link("Security", "/admin/security?" + new URLSearchParams({ account_id: item.id }), "btn btn-ghost"), "shield-check"),
 				);
-				const status = node("span");
-				status.append(accountState(item.blocked_at ? "Blocked" : "Active", Boolean(item.blocked_at)));
-				if (item.password_change_required) {
-					status.append(node("span", "muted admin-cell-detail", "Password change required"));
-				}
-				return [item.email, role(item.role), status, byteMetric(item.quota_bytes, true), disclosure("admin-row-menu", trigger, links)];
+                if (item.id !== me.id) {
+                    links.append(button("Delete account", event => {
+                        const opener = compact.matches ? trigger : event.currentTarget;
+                        closeDisclosure();
+                        deleteAccount(opener, item);
+                    }, "btn btn-secondary admin-danger-action"));
+                }
+                return [item.email, role(item.role), accountStatus(item), byteMetric(item.quota_bytes, true), disclosure("admin-row-menu", trigger, links)];
 			}), "No matching accounts.", true));
 		}, lifetime);
 	}
@@ -916,49 +997,32 @@
 		accessRole.value = account?.role ?? "user";
 		const blocked = select("blocked", [["false", "Active"], ["true", "Blocked"]]);
 		blocked.value = String(Boolean(account?.blocked_at));
-		const password = input("temporary_password", "password", { required: true, autocomplete: "new-password" });
-		const quotaMode = select("quota_mode", [
-			["", account ? "Keep current · " + quotaLabel(account.quota_bytes) : "Instance default"],
-			["limited", "Set a limit in bytes"], ["unlimited", "Unlimited"],
-		]);
-		const limit = input("quota_bytes", "text", {
-			inputMode: "numeric", pattern: "0|[1-9][0-9]{0,18}", maxLength: 19,
-			value: account?.quota_bytes ?? "", disabled: true,
-		});
-		const limitField = field("Quota in bytes", limit);
-		limitField.hidden = true;
-		quotaMode.addEventListener("change", () => {
-			const limited = quotaMode.value === "limited";
-			limitField.hidden = limit.disabled = !limited;
-			limit.required = limited;
-		});
+		const temporary = account ? null : temporaryPasswordField();
+		const capacity = get("admin-quota").content.firstElementChild.cloneNode(true);
+		const readQuota = storageQuota(capacity, account?.quota_bytes);
 		const error = formAlert();
-		const identity = node("div", "admin-field-pair");
-		identity.append(field("Role", accessRole), account ? field("Status", blocked) : field("Temporary password", password));
-		const capacity = node("div", "admin-field-pair");
-		capacity.append(field("Storage quota", quotaMode), limitField);
-		form.append(field("Email", email), identity, capacity, error,
+		const identity = node("div", account ? "admin-field-pair" : "");
+		identity.append(field("Role", accessRole));
+		if (account) { identity.append(field("Status", blocked)); }
+		form.append(field("Email", email), identity);
+		if (temporary) { form.append(temporary.group); }
+		if (account?.password_change_required) { form.append(node("p", "field-hint", "Password change required")); }
+		form.append(capacity, error,
 			formActions(button("Cancel", () => closeEditor()), submitButton("Continue")));
 		const label = account ? "Edit account" : "Create account";
 		const description = account?.email ?? "The user will choose a new password at first sign-in.";
 		const targetID = account?.id ?? crypto.randomUUID();
-		editor = { form, trigger, restore: () => editorStep(label, description, form, email) };
+		editor = { form, trigger, clearTemporaryPassword: temporary?.clear, hideTemporaryPassword: temporary?.hide,
+			restore: () => editorStep(label, description, form, email) };
 		form.addEventListener("submit", event => {
 			event.preventDefault();
 			const values = {};
 			if (!account || email.value.trim() !== account.email) { values.email = email.value.trim(); }
 			if (!account || accessRole.value !== account.role) { values.role = accessRole.value; }
 			if (account && blocked.value !== String(Boolean(account.blocked_at))) { values.blocked = blocked.value === "true"; }
-			if (!account) { values.temporary_password = password.value; }
-			if (quotaMode.value === "unlimited") { values.quota_bytes = null; }
-			if (quotaMode.value === "limited") {
-				if (BigInt(limit.value) > 9223372036854775807n) {
-					alertAt(error, "Enter a quota between 0 and 9223372036854775807 bytes.", "error");
-					limit.focus();
-					return;
-				}
-				values.quota_bytes = limit.value;
-			}
+			const quota = readQuota();
+			if (!account || quota !== account.quota_bytes) { values.quota_bytes = quota; }
+			if (temporary) { values.temporary_password = temporary.password.value; }
 			if (!Object.keys(values).length) {
 				alertAt(error, "Change a field before continuing.", "error");
 				return;
@@ -1027,9 +1091,16 @@
 			try {
 				const account = await read("/users/" + id, signal);
 				const subject = node("section", "admin-panel admin-manage");
-				const accountTitle = node("h2", "admin-section-title", account.email);
+				const accountTitle = node("h2", "admin-section-title", account.email ?? account.id);
 				accountTitle.tabIndex = -1;
-				const detail = node("p", "muted", account.totp_enabled ? "TOTP enabled" : "TOTP disabled");
+                if (account.deletion_started_at) {
+                    subject.append(accountTitle, accountStatus(account));
+                    selected.append(subject);
+                    alertAt(status, "");
+                    if (focus) { accountTitle.focus(); }
+                    return;
+                }
+                const detail = node("p", "muted", account.totp_enabled ? "TOTP enabled" : "TOTP disabled");
 				const controls = node("div", "admin-account-actions");
 				const revokeAll = button("Revoke all sessions", event => revoke(event.currentTarget, account), "btn btn-secondary admin-danger-action");
 				controls.append(
@@ -1037,7 +1108,7 @@
 					revokeAll,
 				);
 				alertAt(status, "");
-				subject.append(accountTitle, detail, controls);
+				subject.append(accountTitle, accountStatus(account), detail, controls);
 				selected.append(subject);
 				pager(selected, "Active sessions", "/users/" + id + "/sessions", node("form"), (data, results, cursorTrail) => {
 					if (cursorTrail.length === 1) { revokeAll.disabled = !(data.items.length || data.next_cursor); }
@@ -1064,20 +1135,26 @@
 
 	function resetPassword(trigger, account) {
 		const form = node("form", "admin-dialog-form");
-		const password = input("temporary_password", "password", { required: true, autocomplete: "new-password" });
-		form.append(field("Temporary password", password), formActions(button("Cancel", () => closeEditor()), submitButton("Continue")));
+		const temporary = temporaryPasswordField();
+		form.append(temporary.group, formActions(button("Cancel", () => closeEditor()), submitButton("Continue")));
 		editor = {
-			form, trigger,
-			restore: () => editorStep("Reset password", account.email + " will be signed out and must choose a new password.", form, password),
+			form, trigger, clearTemporaryPassword: temporary.clear, hideTemporaryPassword: temporary.hide,
+			restore: () => editorStep("Reset password", account.email + " will be signed out and must choose a new password.", form, temporary.password),
 		};
 		form.addEventListener("submit", event => {
 			event.preventDefault();
-			confirmOperation("reset_password", account.id, { temporary_password: password.value }, account.email);
+			confirmOperation("reset_password", account.id, { temporary_password: temporary.password.value }, account.email);
 		});
 		editor.restore();
 	}
 
-	function revoke(trigger, account, familyID) {
+	function deleteAccount(trigger, account) {
+        if (account.id === me.id || account.deletion_started_at) { return; }
+        editor = { trigger };
+        confirmOperation("delete_user", account.id, {}, account.email);
+    }
+
+    function revoke(trigger, account, familyID) {
 		editor = { trigger };
 		confirmOperation(familyID ? "revoke_session" : "revoke_sessions", account.id, {}, account.email, familyID);
 	}
@@ -1116,6 +1193,7 @@
 		switch (action) {
 		case "create_user": return sendOnce("/users", "POST", { target_id: id, ...values }, epoch, confirmation);
 		case "update_user": return sendOnce(path, "PATCH", values, epoch, confirmation);
+        case "delete_user": return sendOnce(path, "DELETE", values, epoch, confirmation);
 		case "reset_password": return sendOnce(path + "/reset-password", "POST", values, epoch, confirmation);
 		case "revoke_sessions": return sendOnce(path + "/sessions", "DELETE", values, epoch, confirmation);
 		case "revoke_session": return sendOnce(path + "/sessions/" + family, "DELETE", values, epoch, confirmation);
@@ -1132,7 +1210,9 @@
 		if (validID) { details.append(node("code", "admin-id admin-confirmation-id", operationID)); }
 		details.append(formActions(audit()));
 		editor.form?.reset();
-		editor.form = editor.restore = null;
+		editor.clearTemporaryPassword?.();
+		editor.clearConfirmation?.();
+		editor.form = editor.restore = editor.clearTemporaryPassword = editor.hideTemporaryPassword = editor.clearConfirmation = null;
 		editorStep("Check operation outcome", validID ? "Operation ID" : "The server did not return an operation ID.", details);
 		alertAt(pageStatus, message, "error");
 		if (validID) { pageStatus.append(node("code", "admin-id admin-confirmation-id", operationID)); }
@@ -1141,6 +1221,7 @@
 
 	function confirmOperation(action, targetID, values, email, familyID) {
 		const current = editor;
+		current.hideTemporaryPassword?.();
 		const operation = { action, target_id: targetID, values };
 		if (familyID) { operation.family_id = familyID; }
 		const form = node("form", "admin-dialog-form");
@@ -1159,15 +1240,28 @@
 		pending.hidden = true;
 		const back = button(current.restore ? "Back" : "Cancel", () => {
 			form.reset();
+			current.clearConfirmation();
+			current.clearConfirmation = null;
 			if (current.restore) { current.restore(); }
 			else { closeEditor(); }
 		});
 		const submit = submitButton("Confirm " + actions[action].toLowerCase());
-		if (action === "reset_password" || action === "revoke_session" || action === "revoke_sessions" || values.blocked) {
+		current.clearConfirmation = () => {
+			delete values.temporary_password;
+			password.value = otp.value = "";
+		};
+		if (action === "delete_user" || action === "reset_password" || action === "revoke_session" || action === "revoke_sessions" || values.blocked) {
 			submit.classList.add("btn-danger");
 		}
-		form.append(field("Current password", password), field("Six-digit authenticator code", otp),
-			error, setup, pending, formActions(back, submit));
+		if (action === "delete_user") {
+            form.append(node("p", "field-hint", "This permanently removes the account’s access, files, trash and shares. Cleanup continues in the background. The email becomes available after cleanup. Historical audit, upload journal and backup records remain."));
+        }
+		const passwordOnly = action === "create_user" && values.role === "user" && me.totp_enabled === false;
+		form.append(field("Current password", password));
+		if (!passwordOnly) { form.append(field("Six-digit authenticator code", otp)); }
+		form.append(error);
+		if (!passwordOnly && !me.totp_enabled) { form.append(setup); }
+		form.append(pending, formActions(back, submit));
 
 		form.addEventListener("submit", async event => {
 			event.preventDefault();
@@ -1186,7 +1280,7 @@
 				// reauth 401 may instead indicate a bad password or code.
 				if (!await checkProfile(signal) || editor !== current) { return; }
 				const reauth = await sendOnce("/reauth", "POST", {
-					password: password.value, totp_code: otp.value, operation,
+					password: password.value, operation, ...(passwordOnly ? {} : { totp_code: otp.value }),
 				}, epoch);
 				if (editor !== current || signal.aborted) { return; }
 				otp.value = "";
@@ -1209,7 +1303,7 @@
 				}
 				password.value = "";
 				if (!reauth.data?.confirmation) {
-					alertAt(error, "The server did not return a confirmation. Try again with a fresh code.", "error");
+					alertAt(error, "The server did not return a confirmation. Try again.", "error");
 					return;
 				}
 				if (session.read()?.epoch !== epoch) { signIn(); return; }
@@ -1220,7 +1314,7 @@
 				if (result.ok) {
 					closeEditor(true);
 					if (targetID === me.id && !await checkProfile(signal)) { return; }
-					alertAt(pageStatus, "Operation completed.", "success");
+					alertAt(pageStatus, action === "delete_user" ? "Account deletion accepted. Cleanup continues in the background." : "Operation completed.", "success");
 					title.focus({ preventScroll: true });
 					refreshPage?.();
 				} else if (result.status >= 500) {
@@ -1233,7 +1327,7 @@
 				} else {
 					if (result.status === 401 && !await checkProfile(signal)) { return; }
 					const message = {
-						invalid_confirmation: "The confirmation expired or is no longer valid. Confirm again with a fresh code.",
+						invalid_confirmation: "The confirmation expired or is no longer valid. Confirm again.",
 						last_active_admin: "Keep at least one active administrator. Change the role or status before continuing.",
 					}[errorCode(result)] ?? errorMessage(result.data);
 					alertAt(error, message, "error");
@@ -1243,7 +1337,7 @@
 				if (signal.aborted) { return; }
 				if (editor === current) {
 					if (writing) { showUnknown(null, targetID); }
-					else { alertAt(error, "Confirmation could not complete. Try again with a fresh code.", "error"); }
+					else { alertAt(error, "Confirmation could not complete. Try again.", "error"); }
 				} else if (!editor && me) {
 					alertAt(pageStatus, "Operation completed. Refresh to verify your current access.", "success");
 				}
@@ -1258,6 +1352,6 @@
 				}
 			}
 		});
-		editorStep("Confirm administrator action", operationDescription(action, email, values, familyID), form, password);
+		editorStep(action === "delete_user" ? "Delete account" : "Confirm administrator action", operationDescription(action, email, values, familyID), form, password);
 	}
 })();

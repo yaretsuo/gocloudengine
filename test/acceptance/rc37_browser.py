@@ -201,7 +201,8 @@ class Administration(BackendFixture):
         self.page.get_by_role("button", name="Create account").click()
         self.dialog.get_by_label("Email").fill(email)
         self.dialog.get_by_label("Temporary password").fill(TEMPORARY)
-        self.dialog.get_by_label("Storage quota").select_option("limited")
+        self.dialog.get_by_label("Custom storage limit").check()
+        self.dialog.get_by_label("Quota unit").select_option("Bytes")
         self.dialog.get_by_label("Quota in bytes").fill("9223372036854775807")
         self.dialog.get_by_role("button", name="Continue").click()
         expect(self.dialog.get_by_label("Current password")).to_be_focused()
@@ -217,6 +218,7 @@ class Administration(BackendFixture):
             other.goto(self.url + "/admin/audit")
             other.wait_for_url("**/login?return=%2Fadmin%2Faudit")
             self.sign_in(other, email, TEMPORARY, new_password=PERMANENT)
+            other.wait_for_url(self.url + "/admin/audit")
             expect(other.get_by_role("heading", name="Access denied")).to_be_visible()
             expect(other.get_by_role("navigation", name="Administration")).to_be_hidden()
             other.get_by_role("link", name="GoCloudEngine files").click()
@@ -236,7 +238,8 @@ class Administration(BackendFixture):
         self.dialog.get_by_label("Email").fill(updated)
         self.dialog.get_by_label("Role").select_option("admin")
         self.dialog.get_by_label("Status").select_option("true")
-        self.dialog.get_by_label("Storage quota").select_option("limited")
+        self.dialog.get_by_label("Custom storage limit").check()
+        self.dialog.get_by_label("Quota unit").select_option("Bytes")
         self.dialog.get_by_label("Quota in bytes").fill("0")
         self.dialog.get_by_role("button", name="Continue").click()
         self.confirm("update account", self.code(fresh=True))
@@ -255,7 +258,158 @@ class Administration(BackendFixture):
         self.page.get_by_role("combobox", name="Status", exact=True).select_option("false")
         expect(self.page.get_by_text("No matching accounts.")).to_be_visible()
 
+    def test_generated_passwords_copy_visibility_and_cleanup(self):
+        self.admin(path="/admin/users")
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        if ENGINE == "chromium":
+            self.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.url)
+        create = page.get_by_role("button", name="Create account")
+        create.click()
+        password = self.dialog.get_by_label("Temporary password", exact=True)
+        generate = self.dialog.get_by_role("button", name="Generate password")
+        copy = self.dialog.get_by_role("button", name="Copy password")
+        reveal = self.dialog.get_by_role("button", name="Show password")
+        expect(copy).to_be_disabled()
+        generate.focus()
+        page.keyboard.press("Enter")
+        first = password.input_value()
+        self.assertRegex(first, r"^[0-9a-f]{32}$")
+        expect(password).to_have_attribute("type", "password")
+        page.keyboard.press("Tab")
+        expect(reveal).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(password).to_have_attribute("type", "text")
+        self.dialog.get_by_role("button", name="Hide password").click()
+        expect(password).to_have_attribute("type", "password")
+        copy.click()
+        if ENGINE == "chromium":
+            expect(self.dialog.get_by_role("status")).to_have_text("Password copied.")
+            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), first)
+        generate.click()
+        generated = password.input_value()
+        self.assertNotEqual(first, generated)
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        page.evaluate("window.testPasswordInput = document.querySelector('#admin-temporary-password')")
+        self.dialog.get_by_role("button", name="Cancel").click()
+        self.assertEqual(page.evaluate("testPasswordInput.value"), "")
+        self.assertEqual(page.evaluate("testPasswordInput.type"), "password")
+        page.locator("#theme-toggle").click()
+        create.click()
+        expect(password).to_have_value("")
+        generate.click()
+        generated = password.input_value()
+        email = "generated-" + uuid.uuid4().hex[:8] + "@example.invalid"
+        self.dialog.get_by_label("Email").fill(email)
+        self.dialog.get_by_role("button", name="Show password").click()
+        page.evaluate("window.testPasswordInput = document.querySelector('#admin-temporary-password')")
+        self.dialog.get_by_role("button", name="Continue").click()
+        self.assertEqual(page.evaluate("testPasswordInput.type"), "password")
+        self.dialog.get_by_role("button", name="Back", exact=True).click()
+        expect(password).to_have_value(generated)
+        self.dialog.get_by_role("button", name="Continue").click()
+        self.confirm("create account", self.code(fresh=True))
+        self.done()
+        self.assertEqual(page.evaluate("testPasswordInput.value"), "")
+        page.get_by_label("Search by email").fill(email)
+        row = page.get_by_role("row").filter(has_text=email)
+        expect(row).to_contain_text("Password change required")
+        user_id = self.sql(f"SELECT id FROM users WHERE email='{email}';")
+        with self.browser.new_context() as context:
+            other = context.new_page()
+            other.goto(self.url + "/login")
+            self.sign_in(other, email, generated, new_password=PERMANENT)
+            other.wait_for_url(self.url + "/")
+            self.open("/admin/security?account_id=" + user_id, "Security")
+            expect(page.get_by_text("Active", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Reset password").click()
+            generate.click()
+            replacement = password.input_value()
+            self.assertRegex(replacement, r"^[0-9a-f]{32}$")
+            copy.click()
+            if ENGINE == "chromium":
+                expect(self.dialog.get_by_role("status")).to_have_text("Password copied.")
+                self.assertEqual(page.evaluate("navigator.clipboard.readText()"), replacement)
+            page.evaluate("window.testPasswordInput = document.querySelector('#admin-temporary-password')")
+            self.dialog.get_by_role("button", name="Continue").click()
+            self.confirm("reset password", self.code(fresh=True))
+            self.done()
+            self.assertEqual(page.evaluate("testPasswordInput.value"), "")
+            expect(page.get_by_text("No active sessions.")).to_be_visible()
+            expect(page.get_by_text("Password change required", exact=True)).to_be_visible()
+            self.restart_server()
+            other.goto(self.url + "/login?return=%2Fsettings%2F2fa%23general")
+            self.sign_in(other, email, replacement, new_password=PERMANENT + " again")
+            other.wait_for_url(self.url + "/settings/2fa#general")
+        # Only the test temporarily retains the detached input to check clearing.
+        page.evaluate("delete window.testPasswordInput")
+
+    def test_secure_account_deletion(self):
+        self.admin(path="/admin/users")
+        email = "deletion-" + uuid.uuid4().hex[:8] + "@example.invalid"
+        target = self.sql(f"""
+            INSERT INTO users(email,password_hash)
+            SELECT '{email}',password_hash FROM users WHERE id='{self.owner}' RETURNING id;
+        """).splitlines()[0]
+        # Hold the committed operation in Deleting until the UI has observed it.
+        self.sql(f"""
+            CREATE FUNCTION browser_hold_account_deletion() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.id='{target}' AND OLD.deletion_started_at IS NULL AND NEW.deletion_started_at IS NOT NULL THEN
+                    NEW.deletion_next_at=clock_timestamp()+interval '1 hour';
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER browser_hold_account_deletion BEFORE UPDATE ON users
+                FOR EACH ROW EXECUTE FUNCTION browser_hold_account_deletion();
+        """)
+        try:
+            page = self.page
+            page.get_by_label("Search by email").fill(email)
+            row = page.get_by_role("row").filter(has_text=email)
+            expect(row).to_be_visible()
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.locator("#theme-toggle").click()
+            row.get_by_label("Actions for " + email).press("Enter")
+            row.get_by_role("button", name="Delete account").click()
+            expect(self.dialog.get_by_role("heading", name="Delete account")).to_be_visible()
+            expect(self.dialog.get_by_text(email, exact=True)).to_be_visible()
+            expect(self.dialog.get_by_text("This permanently removes", exact=False)).to_be_visible()
+            expect(self.dialog.get_by_label("Current password")).to_be_focused()
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
+            page.keyboard.press("Escape")
+            expect(row.get_by_label("Actions for " + email)).to_be_focused()
+            row.get_by_label("Actions for " + email).press("Enter")
+            row.get_by_role("button", name="Delete account").click()
+            self.confirm("delete account", self.code(fresh=True))
+            expect(self.dialog).to_be_hidden()
+            expect(page.locator("#admin-status")).to_contain_text("Account deletion accepted")
+            expect(row.get_by_text("Deleting", exact=True)).to_be_visible()
+            expect(row.get_by_text("Cleanup in progress", exact=True)).to_be_visible()
+            expect(row.get_by_role("button", name="Edit")).to_have_count(0)
+            expect(row.get_by_role("button", name="Delete account")).to_have_count(0)
+            self.open("/admin/security?account_id=" + target, "Security")
+            expect(page.get_by_text("Deleting", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Reset password")).to_have_count(0)
+            self.sql(f"UPDATE users SET deletion_next_at=clock_timestamp() WHERE id='{target}';")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if self.sql(f"SELECT deleted_at IS NOT NULL AND email IS NULL FROM users WHERE id='{target}';") == "t":
+                    break
+                time.sleep(.2)
+            else:
+                self.fail("account deletion did not complete")
+            self.open("/admin/users", "Users")
+            page.get_by_label("Search by email").fill(email)
+            expect(page.get_by_text("No matching accounts.")).to_be_visible()
+            self.open("/admin/security?account_id=" + target, "Security")
+            expect(page.get_by_text("Deleted", exact=True)).to_be_visible()
+        finally:
+            self.sql("DROP TRIGGER browser_hold_account_deletion ON users; DROP FUNCTION browser_hold_account_deletion();")
+
     def test_expired_confirmation_last_admin_and_unknown_commit(self):
+        # Exercise an actual transition to unlimited, independent of the instance default.
+        self.sql(f"UPDATE users SET quota_bytes=1073741824 WHERE id='{self.owner}'")
         self.admin(path="/admin/users")
         self.page.get_by_label("Search by email").fill(self.email)
         row = self.page.get_by_role("row").filter(has_text=self.email)
@@ -280,7 +434,7 @@ class Administration(BackendFixture):
         self.dialog.get_by_role("button", name="Back", exact=True).click()
         expect(self.dialog.get_by_label("Status")).to_have_value("true")
         self.dialog.get_by_label("Status").select_option("false")
-        self.dialog.get_by_label("Storage quota").select_option("unlimited")
+        self.dialog.get_by_label("Unlimited storage").check()
         self.dialog.get_by_role("button", name="Continue").click()
         operations = []
 
@@ -314,7 +468,7 @@ class Administration(BackendFixture):
             other = context.new_page()
             other.goto(self.url + "/login")
             self.sign_in(other, email, self.password, self.code())
-            other.wait_for_url("**/files")
+            other.wait_for_url(self.url + "/")
             self.open("/admin/security?account_id=" + user_id, "Security")
             expect(self.page.get_by_text("TOTP enabled", exact=True)).to_be_visible()
             self.page.get_by_role("button", name="Revoke", exact=True).click()
@@ -328,9 +482,10 @@ class Administration(BackendFixture):
             self.done()
             self.restart_server()  # Give this sign-in its own standard rate-limit window.
             self.sql(f"UPDATE users SET otp_last_step=NULL WHERE id='{user_id}';")
-            other.goto(self.url + "/login")
+            other.goto(self.url + "/login?return=%2Fsettings%2F2fa%23general")
             self.sign_in(other, email, TEMPORARY, self.code(), PERMANENT)
-            other.wait_for_url("**/files")
+            other.wait_for_url(self.url + "/settings/2fa#general")
+            other.get_by_role("link", name="Back to files").click()
             expect(other.locator("#folder-count")).to_have_text("0")
 
         self.open("/admin/security?account_id=" + self.owner, "Security")
@@ -338,9 +493,60 @@ class Administration(BackendFixture):
         self.confirm("revoke all sessions", self.code(fresh=True))
         self.page.wait_for_url("**/login?return=%2Fadmin%2Fsecurity")
 
+    def test_password_only_creation_and_profile(self):
+        self.admin(mfa=False, path="/admin/users")
+        page = self.page
+        profile = page.locator(".admin-profile")
+        expect(profile).to_have_attribute("href", "/settings/2fa#general")
+        profile.focus()
+        self.capture("profile-desktop")
+        profile.press("Enter")
+        expect(page.locator("#general")).to_be_visible()
+        page.goto(self.url + "/admin/users")
+        page.set_viewport_size({"width": 360, "height": 800})
+        page.locator("#theme-toggle").click()
+        for choice, expected in (("unlimited", "-1"), ("limited", "5368709120")):
+            email = choice + "@example.invalid"
+            page.get_by_role("button", name="Create account").click()
+            expect(self.dialog.get_by_label("Unlimited storage")).to_be_checked()
+            if choice == "limited":
+                self.dialog.get_by_label("Custom storage limit").check()
+                limit = self.dialog.get_by_label("Storage limit in GiB")
+                for invalid in ("-2", "0", "8589934592", "1.5"):
+                    limit.fill(invalid)
+                    self.assertFalse(limit.evaluate("el => el.checkValidity()"))
+                limit.fill("5")
+                self.assertTrue(self.dialog.evaluate("el => el.scrollWidth <= el.clientWidth"))
+                self.capture("create-mobile-dark")
+            self.dialog.get_by_label("Email").fill(email)
+            self.dialog.get_by_label("Temporary password").fill(TEMPORARY)
+            self.dialog.get_by_role("button", name="Continue").click()
+            expect(self.dialog.locator('[name="totp_code"]')).to_have_count(0)
+            expect(self.dialog.get_by_role("link", name="Set up two-factor authentication")).to_have_count(0)
+            self.capture("password-only-" + choice)
+            self.dialog.get_by_label("Current password").fill(self.password)
+            self.dialog.get_by_role("button", name="Confirm create account").click()
+            self.done()
+            self.assertEqual(self.sql(f"SELECT quota_bytes FROM users WHERE email='{email}' AND role='user'"), expected)
+        page.locator("#admin-menu-toggle").click()
+        self.assertTrue(profile.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        self.capture("profile-mobile-dark")
+        page.locator(".admin-avatar").click()
+        expect(page.locator("#general")).to_be_visible()
+        page.goto(self.url + "/files")
+        page.locator("#sidebar-toggle").click()
+        page.locator("#profile-email").click()
+        expect(page.locator("#general")).to_be_visible()
+        page.goto(self.url + "/files")
+        page.locator("#sidebar-toggle").click()
+        page.get_by_role("button", name="Sign out").click()
+        page.wait_for_url(self.url + "/login")
+        self.assertIsNone(page.evaluate("session.read()"))
+
     def test_totp_required_and_role_loss(self):
         self.admin(mfa=False, path="/admin/users")
         self.page.get_by_role("button", name="Create account").click()
+        self.dialog.get_by_label("Role").select_option("admin")
         self.dialog.get_by_label("Email").fill("needs-totp@example.invalid")
         self.dialog.get_by_label("Temporary password").fill(TEMPORARY)
         self.dialog.get_by_role("button", name="Continue").click()

@@ -128,6 +128,7 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 
+	journal := files.NewUploadOperations(db)
 	var pipeline *upload.Pipeline
 	var sessions *upload.Sessions
 	var reconciler *maintenance.UploadReconciler
@@ -135,7 +136,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		if err := store.CheckUploadFilesystem(); err != nil {
 			return fmt.Errorf("upload storage readiness: %w", err)
 		}
-		journal, e := files.NewCapacityBoundUploadOperations(db, cfg.UploadJournalMaxBytes)
+		var e error
+		journal, e = files.NewCapacityBoundUploadOperations(db, cfg.UploadJournalMaxBytes)
 		if e != nil {
 			return e
 		}
@@ -169,7 +171,8 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 	tx := database.NewTransactor(db)
 	admin := administration.New(db)
 	if cfg.OCI {
-		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash}
+		installation = &web.Installation{DB: db, Admin: admin, Passwords: passwordPool, TokenHash: cfg.SetupTokenHash, Origin: cfg.PublicURL}
+
 	}
 	userStore := users.NewPostgresStore(db)
 	tokenStore := auth.NewPostgresTokenStore(db)
@@ -188,10 +191,14 @@ func runApplication(ctx context.Context, cfg config.Config, listener net.Listene
 		return err
 	}
 	maintenanceSvc := maintenance.New(maintenance.NewPostgresStore(db), tx, store, tokenStore, cfg.TrashRetention, log).
-		WithAdminCleanup(confirmations, cfg.AuditRetention)
+		WithAdminCleanup(confirmations, cfg.AuditRetention).
+		WithAccountDeletion(db, journal, store)
+	if sessions != nil {
+		sessions.SetVersionCleanupWake(maintenanceSvc.Wake)
+	}
 	multipartLimit := cfg.UploadPolicy.MaxUploadBytes
 	fileSvc := files.NewService(files.NewPostgresRepository(db).WithFolderLimit(limits.Folders), tx, store, multipartLimit, log).
-		WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
+		WithSearchSecret(cfg.JWTSecret).WithTrashRetention(cfg.TrashRetention).WithTrashPurgeWake(maintenanceSvc.Wake)
 	if pipeline != nil {
 		fileSvc, err = fileSvc.WithUploader(pipeline)
 		if err != nil {

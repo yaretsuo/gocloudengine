@@ -19,6 +19,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/downloads"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
+	"github.com/yaretsuo/gocloudengine/internal/media"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
 	"github.com/yaretsuo/gocloudengine/internal/shares"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
@@ -67,7 +68,7 @@ func NewRouter(d Deps) http.Handler {
 	)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/v1/admin/runtime-sample" || r.URL.Path == "/api/v1/auth/password/change" {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/me/api-keys") || r.URL.Path == "/api/v1/admin/runtime-sample" || r.URL.Path == "/api/v1/auth/password/change" {
 				w.Header().Set("Cache-Control", "no-store")
 			}
 			next.ServeHTTP(w, r)
@@ -76,6 +77,7 @@ func NewRouter(d Deps) http.Handler {
 	if d.Metrics != nil {
 		r.Use(d.Metrics.Middleware)
 	}
+	r.Use(httpx.GuardKeyBodies)
 	if d.UploadSessions != nil {
 		r.Use(d.UploadSessions.GuardBodyAdmission)
 	}
@@ -86,13 +88,16 @@ func NewRouter(d Deps) http.Handler {
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && !strings.EqualFold(r.Host, d.PublicHost) {
-					http.Error(w, "unexpected host", http.StatusMisdirectedRequest)
+					http.Error(w, "Unexpected host. Open the configured GoCloudEngine URL.\n"+
+						"Check GCE_PORT for the Docker host port and GCE_PUBLIC_URL for the exact browser origin (scheme, host and port).\n"+
+						"After changes, run docker compose up -d.", http.StatusMisdirectedRequest)
 					return
 				}
 				next.ServeHTTP(w, r)
 			})
 		})
 	}
+	r.Use(httpx.PersonalKeys(r, d.DB))
 	if d.RequireReady {
 		r.Use(readinessGate(func(ctx context.Context) error { return checkReady(ctx, d.DB, d.Storage, d.UploadReady) }))
 	}
@@ -109,7 +114,12 @@ func NewRouter(d Deps) http.Handler {
 	// /login when absent. Data routes require bearer authentication.
 	// Enumerate shell routes so API and capability errors retain their contracts.
 	const objectID = "{id:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}}"
-	for _, path := range []string{"/", "/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares", "/starred"} {
+	index := d.WebHandler.Index
+	if d.Installation != nil {
+		index = d.Installation.Entry(index)
+	}
+	r.Get("/", index)
+	for _, path := range []string{"/files", "/folders/" + objectID, "/files/" + objectID, "/trash", "/shares", "/starred"} {
 		r.Get(path, d.WebHandler.Index)
 	}
 	for _, path := range []string{"/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"} {
@@ -117,7 +127,7 @@ func NewRouter(d Deps) http.Handler {
 	}
 	login := d.WebHandler.Login
 	if d.Installation != nil {
-		login = d.Installation.Login(login)
+		login = d.Installation.Entry(login)
 		r.Get("/setup", d.Installation.ServeHTTP)
 		r.With(httpx.RateLimit(rate.Every(12*time.Second), 5)).Post("/setup", d.Installation.ServeHTTP)
 	}
@@ -149,9 +159,25 @@ func NewRouter(d Deps) http.Handler {
 		r.Post("/auth/refresh", d.AuthHandler.Refresh)
 		r.Post("/auth/logout", d.AuthHandler.Logout)
 
+		var player *media.Handler
+		if d.FilesHandler != nil && d.DB != nil {
+			player = media.New(d.DB, d.FilesHandler.MediaSource(), d.RequireTLSIngress)
+			r.Get("/media/{grant}", player.Serve)
+			r.Head("/media/{grant}", player.Serve)
+			r.Delete("/media/{grant}", player.Revoke)
+		}
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequireAuth(d.Issuer))
+			if player != nil {
+				r.Post("/files/{id}/media", player.Issue)
+				r.Post("/files/{id}/versions/{vid}/media", player.Issue)
+				r.Put("/media/{grant}", player.Renew)
+			}
 			r.Get("/me", d.UserHandler.Me)
+			r.Get("/me/api-keys", d.AuthHandler.ListKeys)
+			r.With(httpx.RateLimit(rate.Every(12*time.Second), 5), httpx.NewRateLimiter(rate.Every(12*time.Second), 5).AccountMiddleware).Post("/me/api-keys", d.AuthHandler.CreateKey)
+			r.Delete("/me/api-keys/{id}", d.AuthHandler.RevokeKey)
+			r.Patch("/me/preferences", d.UserHandler.UpdatePreferences)
 			r.With(passwordIPLimit, passwordAccountLimit.AccountMiddleware).
 				Post("/auth/password/change", d.AuthHandler.ChangePassword)
 			if d.Confirmations != nil {
@@ -200,6 +226,12 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/files/{id}/content", d.FilesHandler.Download)
 			r.Head("/files/{id}/content", d.FilesHandler.Download)
 			r.Post("/files/{id}/download-ticket", native.Issue)
+			r.Get("/files/{id}/versions", d.FilesHandler.Versions)
+			r.Get("/files/{id}/versions/{vid}/content", d.FilesHandler.Download)
+			r.Head("/files/{id}/versions/{vid}/content", d.FilesHandler.Download)
+			r.Post("/files/{id}/versions/{vid}/download-ticket", native.Issue)
+			r.Post("/files/{id}/versions/{vid}/restore", d.FilesHandler.ChangeVersion)
+			r.Delete("/files/{id}/versions/{vid}", d.FilesHandler.ChangeVersion)
 			r.Post("/archives/download-ticket", native.IssueArchive)
 			r.Patch("/files/{id}", d.FilesHandler.Update)
 			r.Delete("/files/{id}", d.FilesHandler.Delete)

@@ -61,7 +61,11 @@ func runFsck(args []string) error {
 	}
 	defer blobs.Close()
 
-	inspector := maintenance.NewInspector(maintenance.NewPostgresStore(db), blobs, newLogger(cfg))
+	store, err := maintenance.NewInspectionStore(ctx, db)
+	if err != nil {
+		return err
+	}
+	inspector := maintenance.NewInspector(store, blobs, newLogger(cfg))
 	options := maintenance.FsckOptions{
 		DeleteOrphans: *deleteOrphans,
 		Grace:         *grace,

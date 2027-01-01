@@ -15,6 +15,7 @@ import (
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/maintenance"
 	"github.com/yaretsuo/gocloudengine/internal/resource"
+	"github.com/yaretsuo/gocloudengine/internal/storage"
 	"github.com/yaretsuo/gocloudengine/internal/upload"
 )
 
@@ -23,11 +24,14 @@ func TestStarredMigration(t *testing.T) {
 	_, err := db.Exec("INSERT INTO folders(owner_id,name) VALUES($1,'before')", owner)
 	require.NoError(t, err)
 	require.Error(t, upload.CheckReady(t.Context(), db))
-	f := recoveryFixture{db: db, repo: files.NewUploadOperations(db), owner: owner}
-	op := f.intent(t, time.Hour)
+	// Seed the historical schema directly: the current upload repository requires schema 23.
+	op := uuid.New()
+	_, err = db.Exec(`INSERT INTO upload_operations(id,owner_id,file_id,storage_key,name,created_at,updated_at,expires_at)
+		VALUES($1,$2,$3,$4,'recover.txt',now(),now(),now()+interval '1 hour')`, op, owner, uuid.New(), storage.NewKey())
+	require.NoError(t, err)
 	journal := func() string {
 		var row string
-		require.NoError(t, db.QueryRow("SELECT to_jsonb(o)::text FROM upload_operations o WHERE id=$1", op.ID).Scan(&row))
+		require.NoError(t, db.QueryRow("SELECT (to_jsonb(o)-'account_cleanup_confirmed'-'expected_generation'-'replace_file_id'-'api_key_id')::text FROM upload_operations o WHERE id=$1", op).Scan(&row))
 		return row
 	}
 	before := journal()
@@ -37,6 +41,8 @@ func TestStarredMigration(t *testing.T) {
 	}
 	require.Equal(t, before, journal())
 	var ok bool
+	require.NoError(t, db.QueryRow(`SELECT api_key_id IS NULL AND NOT account_cleanup_confirmed FROM upload_operations WHERE id=$1`, op).Scan(&ok))
+	require.True(t, ok)
 	require.NoError(t, db.QueryRow(`SELECT
  (SELECT count(*) FROM files WHERE owner_id=$1 AND name='legacy' AND starred_at IS NULL)=1 AND
  (SELECT count(*) FROM folders WHERE owner_id=$1 AND name='before' AND starred_at IS NULL)=1 AND

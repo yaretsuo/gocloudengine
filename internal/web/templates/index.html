@@ -3,6 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 	<title>GoCloudEngine</title>
 
 	<script src="/static/js/theme-init.js"></script>
@@ -18,8 +19,7 @@
 			<aside id="sidebar" class="sidebar" aria-label="File manager menu">
 				<div class="sidebar-head">
 					<a id="files-home" href="/" class="brand" aria-label="GoCloudEngine home">
-						<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-						<span>GoCloudEngine</span>
+						{{template "brand"}}
 					</a>
 					<button id="sidebar-close" type="button" class="icon-btn" aria-label="Close menu">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#menu"></use></svg>
@@ -92,7 +92,8 @@
 						<form id="search-form" class="catalog-search input-icon-wrap" role="search">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="input-icon"><use href="/static/vendor/lucide.svg#search"></use></svg>
 							<input id="global-search" class="input with-icon" type="search" aria-label="Search files and folders"
-								placeholder="Search files and folders" maxlength="255" autocomplete="off">
+								placeholder="Search" maxlength="255" autocomplete="off">
+							<button id="filter-toggle" class="icon-btn" type="button" aria-label="Advanced search" title="Advanced search" aria-haspopup="dialog" aria-controls="advanced-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#sliders-horizontal"></use></svg></button>
 						</form>
 
 						<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
@@ -123,7 +124,12 @@
 								<span id="search-selection" class="muted" role="status"></span>
 								<button id="search-download" class="btn btn-secondary" type="button" hidden>Download</button>
 								<button id="search-copy" class="btn btn-secondary" type="button" aria-haspopup="dialog" hidden>Copy</button>
+								<div id="search-layout" class="directory-view-actions" role="group" aria-label="Search view" hidden>
+									<button type="button" id="search-grid" class="icon-btn" aria-label="Grid view" title="Grid view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#layout-grid"></use></svg></button>
+									<button type="button" id="search-list" class="icon-btn" aria-label="List view" title="List view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#list"></use></svg></button>
+								</div>
 							</div>
+							<div id="filter-summary" aria-label="Active filters" role="group" hidden></div>
 							<p id="trash-quota" class="catalog-hint" hidden>Deleted files count toward storage until permanent cleanup releases their space.</p>
 							<div id="trash-actions" class="catalog-actions" role="group" aria-label="Trash actions" hidden>
 								<button id="trash-select-all" class="btn btn-secondary" type="button" aria-pressed="false">Select loaded</button>
@@ -308,15 +314,18 @@
 
 				<section id="upload-panel" class="upload-panel" aria-labelledby="upload-heading" hidden>
 					<header class="upload-panel-head">
+						<span class="transfer-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#upload"></use></svg></span>
 						<div class="upload-panel-title">
 							<h2 id="upload-heading" class="modal-title">Transfers</h2>
+							<span id="upload-count"></span>
 							<p id="upload-summary" class="list-feedback" role="status" aria-live="polite"></p>
 						</div>
 						<button id="upload-toggle" class="icon-btn" type="button" aria-controls="upload-details" aria-expanded="true" aria-label="Collapse transfers">
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-down"></use></svg>
 						</button>
-						<button id="upload-dismiss" class="btn btn-secondary" type="button" hidden>Dismiss</button>
+						<button id="upload-dismiss" class="icon-btn" type="button" title="Clear finished transfers" aria-label="Clear finished transfers" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
 					</header>
+					<div id="upload-overall" role="progressbar" aria-label="Overall confirmed bytes" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
 					<div id="upload-details" class="upload-details">
 						<ul id="upload-results" class="upload-results" aria-label="File upload results"></ul>
 					</div>
@@ -334,6 +343,14 @@
 					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="download">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 						<span>Download</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="replace" data-file-only aria-haspopup="dialog">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#upload"></use></svg>
+						<span>Replace file</span>
+					</button>
+					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="versions" data-file-only aria-haspopup="dialog">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg>
+						<span>Version history</span>
 					</button>
 					<div class="context-menu-sep" role="separator"></div>
 					<button type="button" class="context-menu-item" role="menuitem" data-menu-action="rename">
@@ -365,6 +382,110 @@
 						<span data-menu-label>Move to Trash</span>
 					</button>
 				</div>
+
+				<dialog id="upload-conflict" class="app-dialog workspace-dialog" aria-labelledby="conflict-title" aria-describedby="conflict-description" hidden>
+					<section class="modal-card">
+						<header class="modal-head">
+							<div class="min-w-0">
+								<h2 id="conflict-title" class="modal-title">File already exists</h2>
+								<p id="conflict-name" class="modal-subtitle"></p>
+							</div>
+						</header>
+						<div id="conflict-description">
+							<p>Keep both to upload a separate copy as <strong id="conflict-copy"></strong>.</p>
+							<p id="conflict-replace">Replace to save the current content in version history and revoke existing public links.</p>
+							<p id="conflict-ambiguous" hidden>Several files have this name. To replace one, use its Replace file action.</p>
+							<p class="field-hint">Both options add the full upload size to your storage.</p>
+						</div>
+						<div class="modal-actions">
+							<button type="button" class="btn btn-ghost" value="cancel">Cancel</button>
+							<button type="button" class="btn btn-secondary" value="replace">Replace</button>
+							<button type="button" class="btn btn-primary" value="keep">Keep both</button>
+						</div>
+					</section>
+				</dialog>
+
+				<dialog id="versions" class="app-dialog workspace-dialog" aria-labelledby="versions-title" hidden>
+					<section class="modal-card">
+						<header class="modal-head">
+							<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg></span>
+							<div class="min-w-0">
+								<h2 id="versions-title" class="modal-title">Version history</h2>
+								<p id="versions-name" class="modal-subtitle"></p>
+							</div>
+							<button type="button" class="icon-btn" id="versions-close" aria-label="Close version history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
+						</header>
+						<div id="versions-body"></div>
+						<p role="status" id="versions-status" class="field-hint"></p>
+						<div id="versions-actions" class="modal-actions"></div>
+					</section>
+				</dialog>
+
+				<dialog id="advanced-search" class="app-dialog" aria-labelledby="advanced-title" hidden>
+					<form id="filter-form" class="modal-card" autocomplete="off">
+						<header class="modal-head">
+							<span class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#sliders-horizontal"></use></svg></span>
+							<div class="min-w-0">
+								<h2 id="advanced-title" class="modal-title">Advanced search</h2>
+								<p class="modal-subtitle">Search by name or use filters on their own.</p>
+							</div>
+							<button type="button" class="icon-btn" id="filter-close" aria-label="Close advanced search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
+						</header>
+						<div class="filter-fields">
+							<label class="filter-wide"><span class="field-label">File or folder name</span>
+								<input class="input" type="text" name="q" maxlength="255" placeholder="Contains…" autofocus>
+							</label>
+							<label><span class="field-label">Type</span>
+								<select class="input" name="type">
+									<option value="">Files and folders</option>
+									<option value="file">All files</option>
+									<option value="folder">Folders</option>
+									<option value="image">Images</option>
+									<option value="pdf">PDFs</option>
+									<option value="office">Office documents</option>
+									<option value="text">Text</option>
+									<option value="audio">Audio</option>
+									<option value="video">Video</option>
+									<option value="archive">Archives</option>
+									<option value="other">Other files</option>
+								</select>
+							</label>
+							<div class="min-w-0">
+								<label for="filter-folder" class="field-label">Location · direct contents</label>
+								<select class="input" id="filter-folder" name="folder_id"></select>
+								<span id="folder-status" class="field-hint" role="status"></span>
+								<button type="button" id="filter-more" class="btn btn-ghost" hidden>More folders</button>
+							</div>
+							<fieldset class="filter-wide filter-size">
+								<legend class="field-label">Size · files only</legend>
+								<input class="input" name="min_size" aria-label="Minimum size" inputmode="numeric" pattern="[0-9]+" maxlength="19" placeholder="Minimum">
+								<input class="input" name="max_size" aria-label="Maximum size" inputmode="numeric" pattern="[0-9]+" maxlength="19" placeholder="Maximum">
+								<select class="input" name="unit" aria-label="Size unit">
+									<option>Bytes</option><option>KiB</option><option selected>MiB</option><option>GiB</option>
+								</select>
+							</fieldset>
+							<label><span class="field-label">Created from</span><input class="input" type="date" name="created_from"></label>
+							<label><span class="field-label">Created through</span><input class="input" type="date" name="created_before"></label>
+							<label><span class="field-label">Modified from</span><input class="input" type="date" name="modified_from"></label>
+							<label><span class="field-label">Modified through</span><input class="input" type="date" name="modified_before"></label>
+							<p class="field-hint filter-wide">Dates include both days in your local time. Older items use their creation date until renamed, replaced or restored.</p>
+							<label><span class="field-label">Sort by</span>
+								<select class="input" name="sort">
+									<option value="created">Date created</option><option value="modified">Date modified</option>
+									<option value="name">Name</option><option value="size">Size</option>
+								</select>
+							</label>
+							<label><span class="field-label">Order</span>
+								<select class="input" name="direction"><option value="desc">Descending</option><option value="asc">Ascending</option></select>
+							</label>
+						</div>
+						<p class="error" id="filter-error" role="alert" hidden></p>
+						<footer class="modal-actions">
+							<button type="button" id="filter-reset" class="btn btn-ghost">Reset filters</button>
+							<button type="submit" class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#search"></use></svg> Apply</button>
+						</footer>
+					</form>
+				</dialog>
 
 				<dialog id="file-details-dialog" class="app-dialog workspace-dialog" aria-labelledby="file-details-title" aria-describedby="file-details-name" hidden>
 					<div class="modal-card">
@@ -476,62 +597,156 @@
 					</div>
 				</dialog>
 
-				<dialog id="preview-modal" class="app-dialog modal-backdrop" aria-labelledby="preview-title" aria-describedby="preview-file-name" hidden>
+				<dialog id="preview-modal" class="app-dialog modal-backdrop" aria-labelledby="preview-title" aria-describedby="preview-file-name preview-meta image-position" hidden>
 					<div class="preview-card">
 						<header class="preview-head">
+							<div class="brand">{{template "brand"}}</div>
 							<div class="preview-identity">
-								<h2 id="preview-title" class="modal-title">Preview</h2>
-								<p id="preview-file-name" class="modal-subtitle"></p>
+								<span class="preview-badge relative end-1" aria-hidden="true">PDF</span>
+								<div>
+									<p id="preview-file-name" dir="auto"></p>
+									<div class="preview-caption">
+										<h2 id="preview-title">Preview</h2>
+										<span id="preview-meta" hidden></span>
+									</div>
+								</div>
 							</div>
-							<div class="flex flex-none items-center gap-2">
-								<button id="preview-download" type="button" aria-label="Download file" class="btn btn-secondary">
+							<span id="image-position" hidden></span>
+							<div class="preview-actions flex flex-none items-center gap-2" role="group" aria-label="File actions">
+								<button id="image-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out" aria-keyshortcuts="-" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#minus"></use></svg>
+								</button>
+								<span id="image-zoom" role="group" aria-label="Zoom" hidden></span>
+								<button id="image-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in" aria-keyshortcuts="+" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#plus"></use></svg>
+								</button>
+								<button id="image-fit" type="button" class="icon-btn" aria-label="Fit to screen" title="Fit to screen" aria-keyshortcuts="0" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#scan"></use></svg>
+								</button>
+								<button id="image-actual" type="button" class="icon-btn" aria-label="Actual size" title="Actual size" aria-keyshortcuts="1" hidden>
+									1:1
+								</button>
+								<button id="image-left" type="button" class="icon-btn" aria-label="Rotate counterclockwise" title="Rotate counterclockwise" aria-keyshortcuts="Shift+R" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg>
+								</button>
+								<button id="image-right" type="button" class="icon-btn" aria-label="Rotate clockwise" title="Rotate clockwise" aria-keyshortcuts="R" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-cw"></use></svg>
+								</button>
+								<button id="preview-download" type="button" class="icon-btn" aria-label="Download file" title="Download file" hidden>
 									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 									<span class="hidden sm:inline">Download</span>
 								</button>
-								<button id="pdf-download" type="button" aria-label="Download PDF" class="btn btn-secondary" hidden>
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
-									<span class="hidden sm:inline">Download</span>
+								<button id="pdf-search-toggle" type="button" class="icon-btn" aria-label="Search document" title="Search document" aria-controls="pdf-find" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#search"></use></svg></button>
+								<button id="pdf-sidebar-toggle" type="button" class="icon-btn" aria-label="Page thumbnails" title="Page thumbnails" aria-controls="pdf-sidebar" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#layout-grid"></use></svg></button>
+								<button id="preview-info" type="button" class="icon-btn" aria-label="File information" title="File information" aria-expanded="false" aria-controls="preview-panel" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#info"></use></svg>
 								</button>
-								<button id="preview-close" type="button" class="icon-btn" aria-label="Close preview">
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
+								<button id="image-fullscreen" type="button" class="icon-btn" aria-label="Enter fullscreen" title="Enter fullscreen" aria-keyshortcuts="F" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#maximize"></use></svg>
+								</button>
+								<button id="pdf-download" type="button" class="icon-btn" aria-label="Download PDF" title="Download PDF" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#download"></use></svg>
 								</button>
 							</div>
-							<p id="preview-meta" class="muted" hidden></p>
+							<button id="preview-close" type="button" class="icon-btn" aria-label="Close preview" title="Close preview" autofocus>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg>
+							</button>
 						</header>
 
-						<div class="preview-stage">
-							<div id="preview-spinner" class="preview-loading" role="status" hidden>
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#loader-circle"></use></svg>
-								<p>Loading preview…</p>
-							</div>
-							<div id="preview-error" class="alert alert-error preview-error" role="alert" hidden></div>
-							<dl id="preview-details" class="preview-details file-details-facts" hidden></dl>
-							<img id="preview-image" class="preview-image" alt="" hidden>
-							<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
-								<div class="pdf-toolbar">
-									<div class="pdf-controls">
-										<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg>
-										</button>
-										<span id="pdf-page-info" class="pdf-page-info" aria-live="polite">Page 0 of 0</span>
-										<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg>
-										</button>
+						<div class="preview-body">
+							<section id="preview-panel" aria-labelledby="preview-panel-title" tabindex="0" hidden>
+								<h3 id="preview-panel-title">File information</h3>
+								<p id="preview-full-name" dir="auto"></p>
+								<dl id="preview-facts" class="file-details-facts"></dl>
+							</section>
+							<button id="image-prev" type="button" class="icon-btn" aria-label="Previous image" title="Previous image" aria-keyshortcuts="ArrowLeft" hidden>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg>
+							</button>
+							<div class="preview-stage">
+								<div id="preview-spinner" class="preview-loading" role="status" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#loader-circle"></use></svg>
+									<p>Loading preview…</p>
+								</div>
+								<div id="preview-error" class="alert alert-error preview-error" role="alert" hidden></div>
+								<div class="preview-fallback" tabindex="0" role="region" aria-label="File information">
+									<p>Preview is unavailable for this file type. Download the file to open it.</p>
+									<dl id="preview-details" class="preview-details file-details-facts" hidden></dl>
+								</div>
+								<div id="image-surface">
+									<img id="preview-image" class="preview-image" alt="" draggable="false" aria-describedby="image-rotation" hidden>
+									<span id="image-rotation"></span>
+								</div>
+								<section id="text-preview" aria-label="Text preview" hidden>
+									<pre id="text-content" tabindex="0" aria-label="File contents"></pre>
+									<div>
+										<span id="text-progress" role="status"></span>
+										<button id="text-more" type="button" class="btn btn-ghost" hidden>Load more</button>
 									</div>
-									<div class="pdf-controls">
-										<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-out"></use></svg>
-										</button>
-										<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
-										<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in">
-											<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#zoom-in"></use></svg>
-										</button>
+								</section>
+								<section id="media-preview" aria-label="Media player" hidden>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#music"></use></svg>
+									<span id="media-status" role="status"></span>
+								</section>
+								<form id="pdf-challenge" autocomplete="off" hidden>
+									<h3>Protected PDF</h3>
+									<label for="pdf-password" id="pdf-password-message" role="status"></label>
+									<input type="password" id="pdf-password" class="input" autocomplete="off" required>
+									<div>
+										<button type="button" class="btn btn-ghost" id="pdf-password-cancel">Cancel</button>
+										<button type="submit" class="btn btn-primary">Unlock</button>
+									</div>
+								</form>
+								<div id="preview-pdf-wrap" class="preview-pdf" aria-label="PDF preview" hidden>
+									<aside id="pdf-sidebar" aria-label="Page thumbnails" hidden>
+										<div class="pdf-sidebar-head">
+											<strong>Pages</strong><span id="pdf-sidebar-count"></span>
+										<button id="pdf-sidebar-close" type="button" class="icon-btn" aria-label="Hide thumbnails" title="Hide thumbnails"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg></button>
+										</div>
+										<div id="pdf-thumbs"><div id="pdf-track"></div></div>
+									</aside>
+									<div class="pdf-content">
+										<div id="pdf-find" role="search" aria-label="Search PDF" hidden>
+											<input type="search" id="pdf-query" class="input" autocomplete="off" aria-label="Search document" placeholder="Search document">
+											<span id="pdf-results" role="status"></span>
+										<button id="pdf-match-prev" type="button" class="icon-btn" aria-label="Previous match" title="Previous match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg></button>
+										<button id="pdf-match-next" type="button" class="icon-btn" aria-label="Next match" title="Next match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg></button>
+										<button id="pdf-search-close" type="button" class="icon-btn" aria-label="Close search" title="Close search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#x"></use></svg></button>
+										</div>
+										<div class="pdf-viewport">
+										<button id="pdf-prev" type="button" class="icon-btn" aria-label="Previous page" title="Previous page" aria-keyshortcuts="ArrowLeft PageUp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-left"></use></svg></button>
+											<div id="pdf-scroll" class="pdf-scroll" tabindex="0" role="region" aria-label="PDF page scroll area">
+												<div id="pdf-sheet">
+													<canvas id="pdf-canvas" width="0" height="0" aria-label="PDF page"></canvas>
+													<div id="pdf-highlights" aria-hidden="true"></div>
+												</div>
+											</div>
+										<button id="pdf-next" type="button" class="icon-btn" aria-label="Next page" title="Next page" aria-keyshortcuts="ArrowRight PageDown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg></button>
+										</div>
+										<div class="pdf-toolbar" role="group" aria-label="PDF controls">
+											<div class="pdf-controls">
+											<button id="pdf-zoom-out" type="button" class="icon-btn" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#minus"></use></svg></button>
+												<span id="pdf-zoom-info" class="pdf-zoom-info" aria-live="polite">100%</span>
+											<button id="pdf-zoom-in" type="button" class="icon-btn" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#plus"></use></svg></button>
+											</div>
+											<div class="pdf-controls">
+												<input id="pdf-page" inputmode="numeric" maxlength="10" aria-label="Page number" autocomplete="off">
+												<span id="pdf-total"></span>
+												<span id="pdf-page-info" aria-live="polite"></span>
+											</div>
+											<div class="pdf-controls">
+											<button id="pdf-fit-page" type="button" class="icon-btn" aria-label="Fit page" title="Fit page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#scan"></use></svg></button>
+											<button id="pdf-fit-width" type="button" class="icon-btn" aria-label="Fit width" title="Fit width"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#move-horizontal"></use></svg></button>
+											<button id="pdf-left" type="button" class="icon-btn" aria-label="Rotate counterclockwise" title="Rotate counterclockwise"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-ccw"></use></svg></button>
+											<button id="pdf-right" type="button" class="icon-btn" aria-label="Rotate clockwise" title="Rotate clockwise"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#rotate-cw"></use></svg></button>
+											<button id="pdf-fullscreen" type="button" class="icon-btn" aria-label="Enter fullscreen" title="Enter fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#maximize"></use></svg></button>
+											</div>
+										</div>
 									</div>
 								</div>
-								<div id="pdf-scroll" class="pdf-scroll" tabindex="0" role="region" aria-label="PDF page scroll area">
-									<canvas id="pdf-canvas" width="0" height="0" aria-label="PDF page"></canvas>
-								</div>
 							</div>
+							<button id="image-next" type="button" class="icon-btn" aria-label="Next image" title="Next image" aria-keyshortcuts="ArrowRight" hidden>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#chevron-right"></use></svg>
+							</button>
 						</div>
 					</div>
 				</dialog>
@@ -541,14 +756,22 @@
 
 	<script src="/static/js/session.js"></script>
 	<script src="/static/js/storage-metrics.js"></script>
+	<script src="/static/js/preview-image.js"></script>
+	<script src="/static/js/image-viewer.js"></script>
+	<script src="/static/js/pdf-search.js"></script>
+	<script src="/static/js/preview-pdf.js"></script>
+	<script src="/static/js/preview-media.js"></script>
 	<script src="/static/js/app.js"></script>
+	<script src="/static/js/preview-transport.js"></script>
 	<script src="/static/js/transfers.js"></script>
 	<script src="/static/js/directory.js"></script>
 	<script src="/static/js/marquee.js"></script>
 	<script src="/static/js/thumbnails.js"></script>
 	<script src="/static/js/starred.js"></script>
+	<script src="/static/js/advanced-search.js"></script>
 	<script src="/static/js/catalog.js"></script>
 	<script src="/static/js/home.js"></script>
+	<script src="/static/js/versions.js"></script>
 	<script src="/static/js/navigation.js"></script>
 	<script src="/static/js/drag-drop.js"></script>
 </body>

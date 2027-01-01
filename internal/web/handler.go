@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/text/language"
+
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
@@ -23,11 +25,11 @@ var templatesFS embed.FS
 var StaticFS embed.FS
 
 var (
-	loginTmpl = template.Must(template.ParseFS(templatesFS, "templates/login.html"))
-	setupTmpl = template.Must(template.ParseFS(templatesFS, "templates/setup.html"))
-	indexTmpl = template.Must(template.ParseFS(templatesFS, "templates/index.html"))
-	adminTmpl = template.Must(template.ParseFS(templatesFS, "templates/admin.html"))
-	shareTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-download.html", "templates/share-unavailable.html"))
+	loginTmpl = template.Must(template.ParseFS(templatesFS, "templates/login.html", "templates/auth.html", "templates/brand.html"))
+	setupTmpl = template.Must(template.ParseFS(templatesFS, "templates/setup.html", "templates/brand.html"))
+	indexTmpl = template.Must(template.ParseFS(templatesFS, "templates/index.html", "templates/brand.html"))
+	adminTmpl = template.Must(template.ParseFS(templatesFS, "templates/admin.html", "templates/quota.html", "templates/brand.html"))
+	shareTmpl = template.Must(template.ParseFS(templatesFS, "templates/share-download.html", "templates/share-unavailable.html", "templates/brand.html"))
 )
 
 // Handler serves the HTML pages of the web UI and the embedded static assets.
@@ -47,18 +49,23 @@ func (h *Handler) Static(w http.ResponseWriter, r *http.Request) {
 // This keeps the page independent of whether an email exists or has 2FA, and
 // avoids an unauthenticated account-status lookup.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	renderLogin(w, r, false)
+}
+
+func renderLogin(w http.ResponseWriter, r *http.Request, pending bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	email := strings.TrimSpace(r.URL.Query().Get("email"))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := loginTmpl.ExecuteTemplate(w, "login.html", loginData{Email: email}); err != nil {
+	if err := loginTmpl.ExecuteTemplate(w, "login.html", loginData{authView: authPage(r), Email: email, Pending: pending}); err != nil {
 		httpx.WriteError(w, r, apperr.Internal(err))
 	}
 }
 
-// Setup renders the two-factor enrollment page: the user enters credentials,
-// the client then requests the enrollment challenge and confirms the code.
+// Setup renders account settings in the preferred browser language.
 func (h *Handler) Setup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := setupTmpl.ExecuteTemplate(w, "setup.html", nil); err != nil {
+	w.Header().Add("Vary", "Accept-Language")
+	if err := setupTmpl.ExecuteTemplate(w, "setup.html", authPage(r)); err != nil {
 		httpx.WriteError(w, r, apperr.Internal(err))
 	}
 }
@@ -81,8 +88,29 @@ func (h *Handler) Admin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var authLanguages = language.NewMatcher([]language.Tag{language.English, language.Russian})
+
+type authView struct {
+	Lang   string
+	Wizard bool
+}
+
+func authPage(r *http.Request) authView {
+	_, index := language.MatchStrings(authLanguages, r.Header.Get("Accept-Language"))
+	return authView{Lang: []string{"en", "ru"}[index]}
+}
+
+func (a authView) Text(en, ru string) string {
+	if a.Lang == "ru" {
+		return ru
+	}
+	return en
+}
+
 type loginData struct {
-	Email string
+	authView
+	Pending bool
+	Email   string
 }
 
 // ShareDownload renders metadata after the share capability has been checked.

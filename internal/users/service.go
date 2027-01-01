@@ -66,6 +66,14 @@ func (s *Service) Profile(ctx context.Context, id uuid.UUID) (Profile, error) {
 	return s.store.Profile(ctx, id)
 }
 
+// SetStartPage accepts workspace views only. URLs are never stored.
+func (s *Service) SetStartPage(ctx context.Context, id uuid.UUID, page string) error {
+	if page != "home" && page != "files" {
+		return apperr.Validation("start_page must be home or files")
+	}
+	return s.store.SetStartPage(ctx, id, page)
+}
+
 func NormalizeEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
 	if email == "" || len(email) > 254 || strings.ContainsAny(email, " \t\r\n") {

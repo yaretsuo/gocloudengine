@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/database"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
@@ -29,6 +31,7 @@ const (
 )
 
 type Service struct {
+	searchKey      [32]byte
 	trashRetention time.Duration
 	wakeJanitor    func()
 	uploader       UploadWriter
@@ -44,7 +47,10 @@ func NewService(repo Repository, tx database.Transactor, store storage.Storage, 
 	if log == nil {
 		log = slog.Default()
 	}
+	var key [32]byte
+	rand.Read(key[:])
 	return &Service{
+		searchKey:      key,
 		trashRetention: defaultTrashRetention,
 		repo:           repo,
 		tx:             tx,
@@ -141,14 +147,25 @@ func (s *Service) List(ctx context.Context, ownerID uuid.UUID, folderID *uuid.UU
 }
 
 func (s *Service) Get(ctx context.Context, ownerID, id uuid.UUID) (File, error) {
-	return s.repo.FileByID(ctx, ownerID, id)
+	ref, _ := ctx.Value(contentKey{}).(ContentRef)
+	var f File
+	var err error
+	if ref.Version != uuid.Nil {
+		f, err = s.repo.VersionByID(ctx, ownerID, id, ref.Version)
+	} else {
+		f, err = s.repo.FileByID(ctx, ownerID, id)
+	}
+	if err == nil && ref.Generation != 0 && ref.Generation != f.Generation {
+		return File{}, apperr.NotFound("content changed")
+	}
+	return f, err
 }
 
 // Download acquires metadata/content under ctx. On success the caller owns
 // Body and must close it after serving (also HEAD/Range). The body outlives ctx
 // as specified by storage.Storage.Open; ctx is not a transfer deadline.
 func (s *Service) Download(ctx context.Context, ownerID, id uuid.UUID) (Download, error) {
-	f, err := s.repo.FileByID(ctx, ownerID, id)
+	f, err := s.Get(ctx, ownerID, id)
 	if err != nil {
 		return Download{}, err
 	}
@@ -292,6 +309,9 @@ func (s *Service) withOwnerTx(ctx context.Context, owner uuid.UUID, work func(co
 		}
 		repo := s.repo.WithTx(q)
 		if err := repo.LockOwner(ctx, owner); err != nil {
+			return err
+		}
+		if err := apikey.Check(ctx, q, owner, apikey.ID(ctx)); err != nil {
 			return err
 		}
 		return work(ctx, repo)

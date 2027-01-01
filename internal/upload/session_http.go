@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
@@ -35,26 +36,28 @@ func (s *Sessions) GuardBodyAdmission(next http.Handler) http.Handler {
 }
 
 type sessionResponse struct {
-	ID             uuid.UUID  `json:"id"`
-	Name           string     `json:"name"`
-	FolderID       *uuid.UUID `json:"folder_id"`
-	Size           int64      `json:"size"`
-	ChunkBytes     int64      `json:"chunk_bytes"`
-	PartTimeoutMS  int64      `json:"part_timeout_ms"`
-	ConfirmedBytes int64      `json:"confirmed_bytes"`
-	PrefixSHA256   string     `json:"prefix_sha256"`
-	State          string     `json:"state"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	HardExpiresAt  time.Time  `json:"hard_expires_at"`
-	FailureCode    string     `json:"failure_code,omitempty"`
-	FinalizeError  string     `json:"finalize_error,omitempty"`
-	FileID         *uuid.UUID `json:"file_id,omitempty"`
-	PublishedName  string     `json:"published_name,omitempty"`
+	ReplaceFileID      *uuid.UUID `json:"replace_file_id,omitempty"`
+	ExpectedGeneration *int64     `json:"expected_generation,omitempty"`
+	ID                 uuid.UUID  `json:"id"`
+	Name               string     `json:"name"`
+	FolderID           *uuid.UUID `json:"folder_id"`
+	Size               int64      `json:"size"`
+	ChunkBytes         int64      `json:"chunk_bytes"`
+	PartTimeoutMS      int64      `json:"part_timeout_ms"`
+	ConfirmedBytes     int64      `json:"confirmed_bytes"`
+	PrefixSHA256       string     `json:"prefix_sha256"`
+	State              string     `json:"state"`
+	ExpiresAt          time.Time  `json:"expires_at"`
+	HardExpiresAt      time.Time  `json:"hard_expires_at"`
+	FailureCode        string     `json:"failure_code,omitempty"`
+	FinalizeError      string     `json:"finalize_error,omitempty"`
+	FileID             *uuid.UUID `json:"file_id,omitempty"`
+	PublishedName      string     `json:"published_name,omitempty"`
 }
 
-func (s *Sessions) response(state files.UploadSession) sessionResponse {
+func (s *Sessions) response(ctx context.Context, state files.UploadSession) sessionResponse {
 	_, partTimeout, _ := s.policy.partBudgets(state.ChunkBytes)
-	out := sessionResponse{ID: state.ID, Name: state.Name, FolderID: state.FolderID, Size: state.Size, ChunkBytes: state.ChunkBytes,
+	out := sessionResponse{ReplaceFileID: state.ReplaceFileID, ExpectedGeneration: state.ExpectedGeneration, ID: state.ID, Name: state.Name, FolderID: state.FolderID, Size: state.Size, ChunkBytes: state.ChunkBytes,
 		PartTimeoutMS:  partTimeout.Milliseconds(),
 		ConfirmedBytes: state.ConfirmedBytes, PrefixSHA256: hex.EncodeToString(state.PrefixSHA256), State: string(state.State),
 		ExpiresAt: state.IdleUntil, HardExpiresAt: state.ExpiresAt, FailureCode: state.FailureCode, FinalizeError: state.FinalizeError}
@@ -70,7 +73,10 @@ func (s *Sessions) response(state files.UploadSession) sessionResponse {
 		}
 	case files.UploadCommitted:
 		out.FileID = &state.FileID
-		out.PublishedName = state.PublishedName
+		// An upload-only client must not track subsequent renames.
+		if p, ok := apikey.From(ctx); !ok || p.Permissions.Allows(apikey.Read) {
+			out.PublishedName = state.PublishedName
+		}
 	}
 	return out
 }
@@ -107,26 +113,46 @@ func (s *Sessions) Routes(r chi.Router) {
 func (s *Sessions) createHTTP(w http.ResponseWriter, r *http.Request) {
 	owner, _ := httpx.UserID(r.Context())
 	var in struct {
-		RequestID uuid.UUID  `json:"request_id"`
-		Name      string     `json:"name"`
-		FolderID  *uuid.UUID `json:"folder_id"`
-		Size      *int64     `json:"size"`
+		CheckName          bool       `json:"check_name"`
+		ReplaceFileID      *uuid.UUID `json:"replace_file_id,omitempty"`
+		ExpectedGeneration *int64     `json:"expected_generation,omitempty"`
+		RequestID          uuid.UUID  `json:"request_id"`
+		Name               string     `json:"name"`
+		FolderID           *uuid.UUID `json:"folder_id"`
+		Size               *int64     `json:"size"`
 	}
 	if err := httpx.DecodeJSON(w, r, &in, 4096); err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if p, ok := apikey.From(r.Context()); ok && ((in.CheckName && !p.Permissions.Allows(apikey.Read)) || (in.ReplaceFileID != nil && !p.Permissions.Allows(apikey.Read|apikey.Write))) {
+		httpx.WriteError(w, r, apikey.Denied())
 		return
 	}
 	if in.Size == nil {
 		httpx.WriteError(w, r, apperr.Validation("file size is required"))
 		return
 	}
-	state, err := s.start(r.Context(), owner, in.RequestID, in.Name, in.FolderID, *in.Size)
+	if (in.ReplaceFileID == nil) != (in.ExpectedGeneration == nil) || in.ReplaceFileID != nil && (*in.ReplaceFileID == uuid.Nil || *in.ExpectedGeneration < 1 || (in.FolderID != nil && !in.CheckName)) {
+		httpx.WriteError(w, r, apperr.Validation("invalid replacement target, generation or destination"))
+		return
+	}
+	state, err := s.start(r.Context(), owner, in.RequestID, in.Name, in.FolderID, *in.Size, in.ReplaceFileID, in.ExpectedGeneration, in.CheckName)
+	var conflict *files.UploadNameConflict
+	if errors.As(err, &conflict) {
+		w.Header().Set("X-Upload-Error-Code", "name_conflict")
+		httpx.JSON(w, http.StatusConflict, map[string]any{
+			"error":    map[string]string{"code": "name_conflict", "message": conflict.Error()},
+			"conflict": conflict,
+		})
+		return
+	}
 	if err != nil {
 		writeSessionError(w, r, err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/upload-sessions/"+state.ID.String())
-	httpx.JSON(w, http.StatusCreated, s.response(state))
+	httpx.JSON(w, http.StatusCreated, s.response(r.Context(), state))
 }
 
 func (s *Sessions) listHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +166,7 @@ func (s *Sessions) listHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]sessionResponse, 0, len(states))
 	for _, state := range states {
-		out = append(out, s.response(state))
+		out = append(out, s.response(r.Context(), state))
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
@@ -167,7 +193,7 @@ func (s *Sessions) sessionHTTP(fn func(*http.Request, uuid.UUID, uuid.UUID) (fil
 		if finalize && state.State == files.UploadPending {
 			status = http.StatusAccepted
 		}
-		httpx.JSON(w, status, s.response(state))
+		httpx.JSON(w, status, s.response(r.Context(), state))
 	}
 }
 
@@ -207,7 +233,7 @@ func (s *Sessions) putHTTP(w http.ResponseWriter, r *http.Request) {
 		writeSessionError(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, s.response(state))
+	httpx.JSON(w, http.StatusOK, s.response(r.Context(), state))
 }
 
 func (s *Sessions) receivePart(w http.ResponseWriter, r *http.Request, owner uuid.UUID) (files.UploadSession, error) {

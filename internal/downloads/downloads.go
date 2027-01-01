@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/auth"
+	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
@@ -25,11 +26,12 @@ const maxOwnerTickets = 8
 const ticketTTL = time.Minute
 
 type singleFiles interface {
-	CheckDownload(context.Context, uuid.UUID, uuid.UUID) error
+	CheckDownload(context.Context, uuid.UUID, uuid.UUID) (int64, error)
 	Download(http.ResponseWriter, *http.Request)
 }
 
 type authorization struct {
+	ref     files.ContentRef
 	owner   uuid.UUID
 	expires time.Time
 	check   func(context.Context) error
@@ -210,7 +212,11 @@ func (h *Handler) Issue(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.Unauthorized("sign in again"))
 		return
 	}
-	if err := h.files.CheckDownload(ctx, a.owner, id); err != nil {
+	a.ref, err = files.RequestContent(r)
+	if err == nil {
+		a.ref.Generation, err = h.files.CheckDownload(files.WithContent(ctx, a.ref), a.owner, id)
+	}
+	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -242,5 +248,5 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.NotFound("download unavailable"))
 		return
 	}
-	h.files.Download(w, r.WithContext(httpx.WithUserID(r.Context(), t.auth.owner)))
+	h.files.Download(w, r.WithContext(httpx.WithUserID(files.WithContent(r.Context(), t.auth.ref), t.auth.owner)))
 }

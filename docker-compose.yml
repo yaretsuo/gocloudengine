@@ -50,6 +50,7 @@ services:
       - .env
     environment:
       APP_ADDR: :8080
+      PUBLIC_BASE_URL: ${GCE_PUBLIC_URL:-${PUBLIC_BASE_URL:-http://127.0.0.1:${GCE_PORT:-18473}}}
       STORAGE_ROOT: /data
       # Enable only after the stop-the-world rollout checklist in A02_STAGE7.
       UPLOAD_ROLLOUT_ENABLED: ${UPLOAD_ROLLOUT_ENABLED:-false}
@@ -57,7 +58,7 @@ services:
       APP_STOP_GRACE_PERIOD: ${APP_STOP_GRACE_PERIOD:-1m}
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-gocloudengine}?sslmode=disable
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${GCE_PORT:-18473}:8080"
     volumes:
       - files:/data
     depends_on:

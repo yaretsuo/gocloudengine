@@ -8,20 +8,9 @@ let statusTimer = null;
 let menuSelection = null;
 let fileDetailsTrigger = null;
 let shareTrigger = null;
-let previewUrl = null;
-let previewRequest = null;
-let previewFile = null;
-let previewTrigger = null;
-let pdfDoc = null;
-let pdfLoadingTask = null;
-let pdfRenderTask = null;
-let pdfRenderId = 0;
-let pdfPageNumber = 1;
-let pdfScale = 1;
 const activeTransfers = new Set();
 const IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_BYTES = 32 * 1024 * 1024;
-const PREVIEW_PIXELS = 16 * 1024 * 1024;
 const PDF_RANGE_BYTES = 64 * 1024;
 
 function getToken() { const value = session.read(); return value ? value.access : null; }
@@ -141,7 +130,7 @@ const PUBLIC_AUTH_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/refresh",
 const objectRoute = /^\/(files|folders)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const adminRoutes = new Set(["/admin", "/admin/users", "/admin/storage", "/admin/security", "/admin/audit"]);
 const settingsRoute = "/settings/2fa";
-const settingsSections = new Set(["#general", "#two-factor", "#password-settings"]);
+const settingsSections = new Set(["#general", "#preferences", "#two-factor", "#password-settings", "#api-keys"]);
 let redirectingToLogin = false;
 let observedEpoch;
 let pageParked = false;
@@ -150,6 +139,10 @@ let reloadingSessionPage = false;
 function reloadSessionPage() {
 	if (pageParked || reloadingSessionPage) { return; }
 	if (document.getElementById("file-browser")) { resetSelectionWorkspace(null); }
+	closePreview();
+	thumbnailObserver?.reset();
+	if (typeof discardTransfers === "function") { discardTransfers(); }
+	keySettings?.close();
 	reloadingSessionPage = true;
 	document.body.hidden = true;
 	location.reload();
@@ -164,7 +157,13 @@ function reloadIfSessionChanged() {
 window.addEventListener("storage", event => {
 	if (event.key === "gce.session.epoch" || event.key === null) { reloadIfSessionChanged(); }
 });
-window.addEventListener("pagehide", () => { pageParked = true; cancelRouteMotion(); });
+window.addEventListener("pagehide", () => {
+	pageParked = true;
+	if (typeof discardTransfers === "function") { discardTransfers(); }
+	thumbnailObserver?.reset();
+	closePreview();
+	cancelRouteMotion();
+});
 window.addEventListener("pageshow", event => {
 	if (!event.persisted) { return; }
 	pageParked = reloadingSessionPage = false;
@@ -172,6 +171,8 @@ window.addEventListener("pageshow", event => {
 	// entry when credentials changed so bootstrap reads the current IndexedDB
 	// record and renders fresh UI without consuming Back or Forward entries.
 	if (reloadIfSessionChanged()) { return; }
+	// A parked root can still be waiting for its initial profile and have no router yet.
+	if (document.getElementById("app")?.hidden) { reloadSessionPage(); return; }
 	if (document.getElementById("settings-nav")) {
 		if (setupBusy || document.getElementById("password-change-form").hasAttribute("aria-busy") ||
 			!document.getElementById("password-change-result").hidden || !document.getElementById("setup-success").hidden) {
@@ -196,6 +197,7 @@ function parseFileRoute(path) {
 }
 
 function loginReturnPath(path) {
+	if (!path) { return "/"; }
 	if (path === settingsRoute || adminRoutes.has(path)) { return path; }
 	if (path?.startsWith(settingsRoute) && settingsSections.has(path.slice(settingsRoute.length))) { return path; }
 	return parseFileRoute(path)?.path ?? "/files";
@@ -212,13 +214,17 @@ function redirectToLogin(preserve = true) {
 	const admin = document.querySelector(".admin-shell");
 	if (admin) { admin.hidden = true; }
 	const section = location.pathname === settingsRoute && settingsSections.has(location.hash) ? location.hash : "";
-	const target = preserve ? loginReturnPath(location.pathname + section) : "/files";
-	location.replace(target === "/files" ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
+	const target = preserve ? loginReturnPath(location.pathname + section) : null;
+	location.replace(!target ? "/login" : `/login?${new URLSearchParams({ return: target })}`);
 }
 
 function abortError() { return new DOMException("Operation cancelled", "AbortError"); }
 function checkAbort(signal) { if (signal?.aborted) { throw abortError(); } }
-function cancelTransfers() { for (const controller of activeTransfers) { controller.abort(); } }
+function cancelTransfers() {
+	thumbnailObserver?.reset();
+	if (typeof discardTransfers === "function") { discardTransfers(); }
+	for (const controller of activeTransfers) { controller.abort(); }
+}
 function awaitAbortable(work, signal) {
     if (!signal) { return work; }
     return new Promise((resolve, reject) => {
@@ -231,7 +237,7 @@ function awaitAbortable(work, signal) {
     });
 }
 
-async function fetchWithAuth(input, init = {}) {
+async function fetchWithAuth(input, init = {}, checkOwner) {
     const {bodyFactory: suppliedFactory, ...options} = init;
     let bodyFactory = suppliedFactory;
     if (!bodyFactory && options.body instanceof FormData) {
@@ -254,9 +260,16 @@ async function fetchWithAuth(input, init = {}) {
     const replayable = bodyFactory || bodyless || typeof options.body === "string" ||
         options.body instanceof Blob || options.body instanceof URLSearchParams;
     return authenticatedRequest(request.url, request.signal, replayable, (access, retry) => {
+        checkOwner?.();
         const attempt = retry ? make() : request;
         if (access) { attempt.headers.set("Authorization", `Bearer ${access}`); }
-        return fetch(attempt);
+        const pending = fetch(attempt);
+        if (!checkOwner || retry) { return pending; }
+        // Preview never consumes a challenge body, including during shared refresh.
+        return pending.then(response => {
+            if (response.status === 401) { void response.body?.cancel().catch(() => {}); }
+            return response;
+        });
     });
 }
 
@@ -348,6 +361,15 @@ function showFormError(element, message) {
 	element.hidden = false;
 }
 
+function localizedText(en, ru) {
+	return document.documentElement.lang === "ru" ? ru : en;
+}
+
+function maskLoginPassword() {
+	document.getElementById("password").type = "password";
+	document.getElementById("show-password").setAttribute("aria-pressed", "false");
+}
+
 function setLoginButtonLabel(label) {
 	const button = document.getElementById("login-submit");
 	const text = button ? button.querySelector("span") : null;
@@ -358,17 +380,19 @@ let replacingPassword = false;
 
 function setLoginStep(twoFactor, passwordChange = false) {
 	replacingPassword = passwordChange;
+	maskLoginPassword();
 	document.getElementById("totp-group").classList.toggle("hidden", !twoFactor);
 	document.getElementById("login-instructions").hidden = !twoFactor;
 	document.getElementById("login-back").hidden = !twoFactor && !passwordChange;
-	for (const id of ["login-credentials", "login-help"]) {
+	for (const id of ["login-credentials", "login-help", "login-welcome"]) {
 		document.getElementById(id).hidden = twoFactor || passwordChange;
 	}
 	document.getElementById("password-change-group").hidden = !passwordChange;
 	document.getElementById("password-change-instructions").hidden = !passwordChange;
-	document.getElementById("login-title").textContent = passwordChange ? "Change temporary password" :
-		twoFactor ? "Two-factor authentication" : "Sign in";
-	setLoginButtonLabel(passwordChange ? "Set password and sign in" : twoFactor ? "Verify code" : "Sign in");
+	document.getElementById("login-title").textContent = passwordChange ? localizedText("Change temporary password", "Смена временного пароля") :
+		twoFactor ? localizedText("Two-factor authentication", "Двухфакторная аутентификация") : localizedText("Sign in", "Вход в аккаунт");
+	setLoginButtonLabel(passwordChange ? localizedText("Set password and sign in", "Сохранить пароль и войти") :
+		twoFactor ? localizedText("Verify code", "Проверить код") : localizedText("Sign in", "Войти"));
 	const field = document.getElementById("totp");
 	const newPassword = document.getElementById("new-password");
 	field.required = twoFactor;
@@ -390,6 +414,7 @@ async function handleLogin(e) {
 	const totpField = document.getElementById("totp");
 	const email = emailField.value.trim();
 	const password = passwordField.value;
+	maskLoginPassword();
 	const totp = totpField.value.trim();
 
 	let res;
@@ -403,7 +428,7 @@ async function handleLogin(e) {
 			? await session.completePasswordChange({ email, temporary_password: password, new_password: newPassword.value, totp_code: totp })
 			: await session.login({ email, password, totp_code: totp });
 	} catch {
-		showFormError(errorEl, "Sign in could not complete. Please try again.");
+		showFormError(errorEl, localizedText("Sign in could not complete. Please try again.", "Не удалось войти. Попробуйте ещё раз."));
 		return;
 	} finally {
 		submit.disabled = back.disabled = false;
@@ -431,17 +456,189 @@ async function handleLogin(e) {
 			setLoginStep(true, replacingPassword);
 			if (!totp) { return; }
 		}
-		showFormError(errorEl, invalidOTPMessage);
+		showFormError(errorEl, localizedText(invalidOTPMessage, "Код неверный, просрочен или уже использован. Введите новый код."));
 		totpField.focus();
 		totpField.select();
 	} else {
 		const message = errorMessage(res.data);
 		showFormError(errorEl, code === "unauthorized" && message === invalidCredentialsMessage
-			? "Incorrect email or password." : message);
+			? localizedText("Incorrect email or password.", "Неверная почта или пароль.") : message);
 	}
 }
 
-/* ---------------- 2FA setup ---------------- */
+/* ---------------- account settings ---------------- */
+
+let keySettings;
+
+function bindKeySettings() {
+	const get = id => document.getElementById(id);
+	const text = localizedText;
+	const path = "/api/v1/me/api-keys";
+	const dialog = get("key-dialog"), form = get("key-form"), list = get("keys-list");
+	const secret = get("key-value"), notice = get("key-notice"), status = get("keys-status");
+	const otp = get("key-otp"), create = get("key-new"), submit = get("key-submit");
+	const revoke = get("key-revoke"), copy = get("key-copy"), dismiss = get("key-close");
+	const labels = new Map([...form.querySelectorAll("input[type=checkbox]")].map(input => [input.value, input.parentElement.textContent]));
+	const states = { active: text("Active", "Активен"), expired: text("Expired", "Истёк"), revoked: text("Revoked", "Отозван") };
+	const formatter = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: "medium", timeStyle: "short" });
+	let trigger, target, request = 0, generation = 0;
+	function close() {
+		generation++;
+		form.reset();
+		secret.textContent = notice.textContent = "";
+		target = null;
+		hideDialog(dialog, trigger);
+	}
+	function open(button, item) {
+		trigger = button;
+		target = item;
+		generation++;
+		form.hidden = submit.hidden = !!item;
+		get("key-warning").hidden = revoke.hidden = !item;
+		get("key-once").hidden = copy.hidden = true;
+		submit.disabled = revoke.disabled = false;
+		dismiss.textContent = text("Cancel", "Отмена");
+		get("key-title").textContent = item ? text("Revoke API key?", "Отозвать API-ключ?") : text("Create API key", "Создать API-ключ");
+		if (item) {
+			get("key-warning").textContent = text(
+				`“${item.name}” will stop working immediately. Pending uploads will be cancelled.`,
+				`Ключ «${item.name}» сразу перестанет работать. Незавершённые загрузки будут отменены.`);
+		}
+		showDialog(dialog);
+		(item ? dismiss : get("key-name")).focus();
+	}
+	function element(tag, value, style) {
+		const el = document.createElement(tag);
+		if (value) { el.textContent = value; }
+		if (style) { el.className = style; }
+		return el;
+	}
+	function card(item) {
+		const entry = element("article", "", "key-entry");
+		const head = element("header");
+		head.append(element("h3", item.name), element("small", states[item.status], item.status));
+		if (item.status === "active") {
+			const button = element("button", text("Revoke", "Отозвать"), "btn btn-ghost");
+			button.addEventListener("click", () => open(button, item));
+			head.append(button);
+		}
+		const badges = element("div", "", "key-badges");
+		for (const name of item.permissions) { badges.append(element("span", labels.get(name))); }
+		const facts = element("dl");
+		for (const [label, stamp] of [
+			[text("Created", "Создан"), item.created_at],
+			item.revoked_at ? [text("Revoked", "Отозван"), item.revoked_at] : [text("Expires", "Действует до"), item.expires_at],
+			[text("Last used", "Последний вызов"), item.last_used_at],
+		]) {
+			const field = element("div");
+			field.append(element("dt", label), element("dd", stamp ? formatter.format(new Date(stamp)) : text("Never", "Ни разу")));
+			facts.append(field);
+		}
+		entry.append(head, badges, facts);
+		return entry;
+	}
+	async function refresh() {
+		if (get("api-keys").hidden || pageParked || !otp.dataset.ready) { return; }
+		const seq = ++request;
+		status.textContent = text("Loading…", "Загрузка…");
+		const result = await api(path, { cache: "no-store" }).catch(() => null);
+		if (seq !== request || pageParked || reloadIfSessionChanged()) { return; }
+		if (!result?.ok) {
+			status.textContent = text("Could not load API keys. Reload to try again.", "Не удалось получить ключи. Обновите страницу.");
+			return;
+		}
+		const items = result.data.items;
+		list.replaceChildren(...items.map(card));
+		status.textContent = items.length ? "" : text("No API keys yet.", "Пока нет API-ключей.");
+		create.disabled = items.filter(item => item.status === "active").length >= 20;
+		if (create.disabled) {
+			status.textContent = text("20 active keys. Revoke a key to create another.", "Уже есть 20 активных ключей. Отзовите один, чтобы создать новый.");
+		}
+	}
+	create.addEventListener("click", () => open(create));
+	bindDialog(dialog, close);
+	dismiss.addEventListener("click", close);
+	window.addEventListener("pagehide", close);
+	document.addEventListener("visibilitychange", () => {
+		if (document.hidden && dialog.open) { close(); }
+		else if (!document.hidden && !dialog.open) { void refresh(); }
+	});
+	copy.addEventListener("click", async () => {
+		const seq = generation;
+		try {
+			await navigator.clipboard.writeText(secret.textContent);
+			if (generation === seq) { copy.textContent = text("Copied", "Скопировано"); }
+		} catch {
+			if (generation === seq) { notice.textContent = text("Select and copy the key manually.", "Выделите и скопируйте ключ вручную."); }
+		}
+	});
+	revoke.addEventListener("click", async () => {
+		const seq = generation;
+		revoke.disabled = true;
+		const result = await api(path + "/" + target.id, { method: "DELETE" }).catch(() => null);
+		if (seq !== generation || reloadIfSessionChanged()) { return; }
+		revoke.disabled = false;
+		if (result?.ok) { close(); create.focus(); }
+		else { notice.textContent = text("Could not confirm revocation. Check the list.", "Не удалось подтвердить отзыв. Проверьте список."); }
+		void refresh();
+	});
+	form.addEventListener("submit", async event => {
+		event.preventDefault();
+		if (submit.disabled || form.hidden || reloadIfSessionChanged()) { return; }
+		const permissions = [...form.querySelectorAll("input:checked")].map(input => input.value);
+		const name = get("key-name").value.trim();
+		if (!name || !permissions.length) {
+			notice.textContent = text("Enter a name and select permissions.", "Укажите название и выберите права.");
+			return;
+		}
+		const seq = generation;
+		submit.disabled = true;
+		notice.textContent = "";
+		let response, data;
+		try {
+			// Creation must never be replayed after a lost response or a 401.
+			response = await fetch(path, {
+				method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+				headers: { Authorization: "Bearer " + getToken(), "Content-Type": "application/json" },
+				body: JSON.stringify({ request_id: crypto.randomUUID(), name, permissions,
+					expires_in_days: Number(get("key-days").value), current_password: get("key-password").value,
+					...(otp.required ? { totp_code: otp.value } : {}) }),
+			});
+			data = await response.json();
+		} catch { response = null; }
+		if (seq !== generation || reloadIfSessionChanged() || pageParked || document.hidden) { return; }
+		get("key-password").value = otp.value = "";
+		if (response?.status === 201 && data?.key) {
+			form.reset();
+			form.hidden = submit.hidden = true;
+			get("key-title").textContent = text("Your new API key", "Новый API-ключ");
+			get("key-once").hidden = copy.hidden = false;
+			secret.textContent = data.key;
+			copy.textContent = text("Copy key", "Скопировать");
+			dismiss.textContent = text("Done", "Готово");
+			copy.focus();
+			void refresh();
+		} else if (!response || response.status >= 500 || response.status === 409) {
+			notice.textContent = text("Check the key list before trying again. Revoke any key you couldn’t save.",
+				"Проверьте список перед новой попыткой. Отзовите ключ, если не удалось его сохранить.");
+			void refresh();
+		} else {
+			submit.disabled = false;
+			notice.textContent = response.status === 429 ? text("Too many attempts. Try later.", "Слишком много попыток. Попробуйте позже.") :
+				text("Check your password and any required code. Sign in again if your session expired.",
+					"Проверьте пароль и код, если он нужен. Если сеанс истёк, войдите снова.");
+		}
+	});
+	return {
+		close, refresh,
+		profile(enabled) {
+			otp.closest("label").hidden = otp.disabled = !enabled;
+			otp.required = enabled;
+			otp.dataset.ready = "yes";
+			void refresh();
+		},
+	};
+}
 
 function bindSettingsNavigation() {
 	const nav = document.getElementById("settings-nav");
@@ -470,7 +667,11 @@ function bindSettingsNavigation() {
 				link.removeAttribute("aria-current");
 			}
 		}
-		if (changed) { revealCurrent(); }
+		if (changed) {
+			revealCurrent();
+			if (hash === "#api-keys") { void keySettings.refresh(); }
+			else { keySettings.close(); }
+		}
 		if (focus) {
 			const heading = document.getElementById(hash.slice(1)).querySelector("h2");
 			heading.focus({ preventScroll: true });
@@ -489,15 +690,67 @@ function bindSettingsNavigation() {
 	void document.fonts.ready.then(revealCurrent);
 }
 
+let settingsRequest = 0;
+
+function startPage(profile) {
+	return profile?.start_page === "files" ? "files" : "home";
+}
+
+function showStartPage(page, message, failed = false, busy = false) {
+	const group = document.getElementById("start-page");
+	for (const input of group.elements) { input.checked = input.value === page; }
+	group.disabled = busy || !page;
+	const status = document.getElementById("start-page-status");
+	status.classList.toggle("is-error", failed);
+	status.textContent = message;
+}
+
+async function saveStartPage(event) {
+	const group = event.currentTarget;
+	if (group.disabled) { return; }
+	if (!session.read()) { redirectToLogin(); return; }
+	const page = event.target.value;
+	const request = ++settingsRequest;
+	showStartPage(page, localizedText("Saving…", "Сохранение…"), false, true);
+	const response = await api("/api/v1/me/preferences", {
+		method: "PATCH",
+		body: JSON.stringify({ start_page: page }),
+		signal: AbortSignal.timeout(15000),
+	}).catch(() => null);
+	if (request !== settingsRequest || pageParked || reloadIfSessionChanged()) { return; }
+	let saved = page;
+	if (!response?.ok) {
+		// A lost response can follow a committed write. Read the actual selection.
+		const profile = await readProfile();
+		if (request !== settingsRequest || pageParked || reloadIfSessionChanged()) { return; }
+		saved = profile && startPage(profile);
+	}
+	if (saved === page) {
+		showStartPage(saved, localizedText("Start page saved.", "Стартовая страница сохранена."));
+	} else if (saved) {
+		showStartPage(saved, localizedText("Could not save your start page. Try again.", "Не удалось сохранить стартовую страницу. Попробуйте ещё раз."), true);
+	} else {
+		showStartPage(null, localizedText("Could not confirm the change. Reload to check your start page.", "Не удалось подтвердить изменение. Обновите страницу для проверки."), true);
+	}
+	if (document.activeElement === document.body) { group.querySelector(":checked")?.focus(); }
+}
+
 async function loadSetupProfile() {
+	const request = ++settingsRequest;
+	showStartPage(null, localizedText("Loading…", "Загрузка…"));
 	const passwordForm = document.getElementById("password-change-form");
 	const passwordSubmit = passwordForm.querySelector("button");
 	document.getElementById("setup-actions").hidden = passwordForm.hidden = true;
 	document.getElementById("password-change-status").hidden = false;
 	// Firefox can restore a previously enabled button after reload.
 	passwordSubmit.disabled = true;
-	const res = await api("/api/v1/me").catch(() => null);
-	const profile = res?.ok ? res.data : null;
+	const profile = await readProfile();
+	if (request !== settingsRequest || pageParked || reloadIfSessionChanged()) { return; }
+	if (profile) {
+		showStartPage(startPage(profile), localizedText("Changes are saved automatically.", "Изменения сохраняются автоматически."));
+	} else {
+		showStartPage(null, localizedText("Could not load preferences. Reload to try again.", "Не удалось загрузить настройки. Обновите страницу."), true);
+	}
 	const state = document.getElementById("setup-state");
 	if (profile) {
 		document.getElementById("setup-account").textContent = profile.email || "—";
@@ -513,11 +766,13 @@ async function loadSetupProfile() {
 	const enabled = profile?.totp_enabled;
 	const passwordStatus = document.getElementById("password-change-status");
 	if (typeof enabled !== "boolean") {
+		document.getElementById("keys-status").textContent = localizedText("Reload to check your account.", "Обновите страницу для проверки аккаунта.");
 		state.dataset.state = "error";
 		passwordStatus.textContent = state.textContent = "Status unavailable. Reload to try again.";
 		return;
 	}
 
+	keySettings.profile(enabled);
 	const passwordCode = document.getElementById("change-totp");
 	passwordCode.closest("label").hidden = passwordCode.disabled = !enabled;
 	passwordCode.required = enabled;
@@ -907,7 +1162,7 @@ function reloadListing(kind, folderId, preserveFocus = false) {
 		document.getElementById(`${kind}s-heading`)?.focus({ preventScroll: true });
 	}
 	listings[kind]?.controller.abort();
-	if (kind === "file") { thumbnailObserver?.clear(); }
+	if (kind === "file") { thumbnailObserver?.clear("files"); }
 	list?.classList.remove("dense-grid");
 	const page = { folderId, epoch: session.read()?.epoch, controller: new AbortController(), ids: new Set(),
 		entries: [], cursor: null, loaded: false, loading: false, error: "" };
@@ -1065,25 +1320,32 @@ function fileVisual(f) {
 
 /* ---------------- preview ---------------- */
 
+class PreviewDisplayError extends Error {}
+
 function checkPreviewSize(file, cap) {
     if (!Number.isSafeInteger(file.size) || file.size<1 || file.size>cap) {
-        throw new Error("This file is too large to preview. Use Download instead.");
+        throw new PreviewDisplayError("This file is too large to preview. Use Download instead.");
     }
+}
+
+function extraPreviewKind(file) {
+	return typeof PreviewMedia === "undefined" ? null : PreviewMedia.kind(file);
 }
 
 function isPreviewable(file) {
 	const mime = String((file && file.mime) || "").toLowerCase();
-	return mime.startsWith("image/") || mime === "application/pdf";
+	return !!extraPreviewKind(file) || mime === "application/pdf" || (typeof PreviewImage !== "undefined" && PreviewImage.supports(mime));
 }
 
-async function getPDFJS() {
+async function getPDFJS(signal) {
 	let lib;
 	try {
 		lib = await import("/static/vendor/pdfjs/pdf.min.mjs");
 	} catch {
-		throw new Error("PDF viewer is not available. Reload the page and try again.");
+		throw new PreviewDisplayError("PDF viewer is not available. Reload the page and try again.");
 	}
-	lib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
+	checkAbort(signal);
+	lib.GlobalWorkerOptions.workerSrc = "/static/js/preview-pdf-worker.mjs";
 	return lib;
 }
 
@@ -1101,252 +1363,264 @@ function showPreviewError(message) {
 	}
 }
 
-function destroyPDFTask(task) {
-	// PDF.js 6 owns the document/worker through its loading task, even after
-	// task.promise resolves. PDFDocumentProxy no longer has destroy().
-	if (task && !task.destroyed) { void task.destroy().catch(() => { /* already closing */ }); }
+// The route, dialog and content callbacks share one owner from metadata
+// through close. A retiring PDF owns only its worker slot, never the dialog.
+const preview = { active: null, generation: 0, retiring: null, bound: false };
+
+function currentPreview(view) {
+	if (!view || preview.active !== view) { return false; }
+	if (session.read()?.epoch !== view.epoch || !getToken()) {
+		closePreview();
+		return false;
+	}
+	return true;
 }
 
-function clearPDFViewer() {
-	if (pdfRenderTask) {
-		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
-		pdfRenderTask = null;
-	}
-	if (pdfLoadingTask) {
-		destroyPDFTask(pdfLoadingTask);
-		pdfLoadingTask = null;
-	}
-	pdfDoc = null;
-	pdfRenderId++;
-	pdfPageNumber = 1;
-	pdfScale = 1;
-
-	const canvas = document.getElementById("pdf-canvas");
-	if (canvas && (canvas.width || canvas.height)) {
-		canvas.width = 0;
-		canvas.height = 0;
-		canvas.style.width = "";
-		canvas.style.height = "";
-	}
-
-	const wrap = document.getElementById("preview-pdf-wrap");
-	if (wrap) { wrap.hidden = true; }
+function canUsePreview(view) {
+	return currentPreview(view) && !view.controller.signal.aborted;
 }
 
-function closePreview() {
-	if (previewRequest) {
-		previewRequest.abort();
-        activeTransfers.delete(previewRequest);
-		previewRequest = null;
-	}
-
+function beginPreview(id, trigger) {
+	thumbnailObserver?.suspend();
+	const switching = !!preview.active;
+	const focus = preview.active?.trigger || trigger || null;
+	const scrollTop = preview.active?.scrollTop ?? document.getElementById("drop-zone")?.scrollTop;
+	if (switching) { closePreview(true); }
+	const view = {
+		generation: ++preview.generation, epoch: session.read()?.epoch, id,
+		file: null, sha256: null, controller: new AbortController(),
+		adapter: null, gallery: null, trigger: focus, scrollTop, state: switching ? "switching" : "opening",
+	};
+	preview.active = view;
 	const modal = document.getElementById("preview-modal");
-	if (!modal) { return; }
+	document.getElementById("preview-spinner").hidden = false;
+	document.getElementById("preview-download").hidden = true;
+	document.getElementById("pdf-download").hidden = true;
+	for (const id of ["pdf-search-toggle", "pdf-sidebar-toggle"]) {
+		const button = document.getElementById(id);
+		if (button) { button.hidden = true; }
+	}
+	showDialog(modal);
+	document.getElementById("preview-close").focus({ preventScroll: true });
+	return view;
+}
 
-	hideDialog(modal, previewTrigger);
+// PDF.js 6 owns both document and worker through the loading task. A timeout
+// ends the *wait*, never grants a second slot. Unconfirmed teardown fails closed.
+async function destroyPDFTask(task) {
+	const slot = new AbortController();
+	preview.retiring = slot;
+	try {
+		await task.destroy();
+		preview.retiring = null;
+	} catch {
+		// Keep the failed slot until reload.
+	} finally {
+		slot.abort();
+	}
+}
 
-	const img = document.getElementById("preview-image");
-	if (img) {
+function waitForPDFRelease(signal) {
+	const slot = preview.retiring;
+	return new Promise((resolve, reject) => {
+		const finish = () => {
+			clearTimeout(timer);
+			slot.signal.removeEventListener("abort", finish);
+			signal.removeEventListener("abort", finish);
+			if (signal.aborted) { reject(abortError()); }
+			else if (preview.retiring) { reject(new PreviewDisplayError("Could not finish closing the previous PDF. Retry or reload the page.")); }
+			else { resolve(); }
+		};
+		const timer = setTimeout(finish, 5000);
+		slot.signal.addEventListener("abort", finish);
+		signal.addEventListener("abort", finish);
+		if (slot.signal.aborted || signal.aborted) { finish(); }
+	});
+}
+
+function releasePreviewResources(view) {
+	const adapter = view.adapter;
+	view.adapter = null;
+	view.controller.abort();
+	if (!adapter) { return; }
+	if (adapter.kind === "image") {
+		const { img, url } = adapter;
+		img.onload = img.onerror = null;
 		img.hidden = true;
 		img.removeAttribute("src");
 		img.alt = "";
-		img.onerror = null;
-        img.onload = null;
-	}
-
-	clearPDFViewer();
-
-	if (previewUrl) {
-		URL.revokeObjectURL(previewUrl);
-		previewUrl = null;
-	}
-
-	const spinner = document.getElementById("preview-spinner");
-	if (spinner) { spinner.hidden = true; }
-	const errorEl = document.getElementById("preview-error");
-	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
-	const fileName = document.getElementById("preview-file-name");
-	if (fileName) { fileName.textContent = ""; }
-
-	previewTrigger = null;
-	previewFile = null;
-}
-
-function fitPDFScale(page) {
-	const scroll = document.getElementById("pdf-scroll");
-	const width = scroll ? Math.max(0, scroll.clientWidth - 32) : 0;
-	const base = page.getViewport({ scale: 1 });
-	if (!width || !base.width) { return 1; }
-	return Math.min(3, Math.max(0.5, width / base.width));
-}
-
-async function renderPDFPage(pageNumber, signal = previewRequest?.signal) {
-	const doc = pdfDoc;
-	if (!doc) { return; }
-	checkAbort(signal);
-	const renderId = ++pdfRenderId;
-
-	if (pdfRenderTask) {
-		try { pdfRenderTask.cancel(); } catch { /* already finished */ }
-		pdfRenderTask = null;
-	}
-
-	const page = await awaitAbortable(doc.getPage(pageNumber), signal);
-	checkAbort(signal);
-	if (!pdfDoc || pdfDoc !== doc || renderId !== pdfRenderId) { return; }
-
-	const viewport = page.getViewport({ scale: pdfScale });
-	const canvas = document.getElementById("pdf-canvas");
-	if (!canvas) { return; }
-	const ctx = canvas.getContext("2d");
-	if (!ctx) { throw new Error("Canvas is not supported in this browser."); }
-
-	const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-	const width = Math.floor(viewport.width * outputScale), height = Math.floor(viewport.height * outputScale);
-    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width<1 || height<1 || width*height>PREVIEW_PIXELS) {
-        throw new Error("PDF page exceeds the preview pixel limit");
-    }
-    canvas.width = width;
-	canvas.height = Math.floor(viewport.height * outputScale);
-	canvas.style.width = `${Math.floor(viewport.width)}px`;
-	canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-	ctx.setTransform(1, 0, 0, 1, 0, 0);
-	ctx.clearRect(0, 0, canvas.width, canvas.height);
-	const task = page.render({
-		canvas,
-		viewport,
-		transform: [outputScale, 0, 0, outputScale, 0, 0],
-	});
-	pdfRenderTask = task;
-	try {
-		await awaitAbortable(task.promise, signal);
-	} catch (err) {
-		if (!err || err.name !== "RenderingCancelledException") { throw err; }
-	} finally {
-		if (pdfRenderTask === task) { pdfRenderTask = null; }
+		img.replaceWith(img.cloneNode(false));
+		if (url) { URL.revokeObjectURL(url); }
+	} else if (adapter.kind === "pdf") {
+		const { pdfLoadingTask } = adapter;
+		adapter.pdfLoadingTask = null;
+		if (pdfLoadingTask) { void destroyPDFTask(pdfLoadingTask); }
+		document.getElementById("preview-pdf-wrap").hidden = true;
+		for (const id of ["pdf-search-toggle", "pdf-sidebar-toggle"]) {
+			const button = document.getElementById(id);
+			if (button) { button.hidden = true; }
+		}
+		updatePDFControls();
 	}
 }
 
-function updatePDFControls() {
+function failPreview(view, error) {
+	if (!canUsePreview(view)) { return; }
+	if (error?.status === 401) { closePreview(); return; }
+	view.state = "error";
+	imageControls?.ready(false);
+	if (document.activeElement?.closest("#preview-pdf-wrap, #pdf-challenge")) {
+		document.getElementById("preview-close").focus({ preventScroll: true });
+	}
+	releasePreviewResources(view);
+	// Do not expose parser diagnostics, internal URLs or stack traces.
+	const known = error instanceof PreviewDisplayError || error instanceof PreviewTransportError ||
+		(typeof PreviewImage !== "undefined" && error instanceof PreviewImage.Failure);
+	const fallback = error?.name === "InvalidPDFException" || error?.message === "invalid PDF"
+		? "This is an invalid PDF." : "This file could not be displayed.";
+	showPreviewError(known ? error.message : fallback);
+}
+
+function closePreview(switching = false) {
+	const view = preview.active;
+	if (!view) { return; }
+	preview.active = null;
+	view.state = "closing";
+	imageControls?.clear();
+	view.gallery = null;
+	releasePreviewResources(view);
+	const modal = document.getElementById("preview-modal");
+	modal.removeAttribute("data-viewer");
+	const info = document.getElementById("preview-info");
+	info.hidden = true;
+	info.setAttribute("aria-expanded", "false");
+	document.getElementById("preview-panel").hidden = true;
+	document.getElementById("preview-full-name").textContent = "";
+	document.getElementById("preview-facts").textContent = "";
+	for (const id of ["preview-error", "preview-meta", "preview-details"]) {
+		const el = document.getElementById(id);
+		el.hidden = true;
+		el.textContent = el.title = "";
+	}
+	const name = document.getElementById("preview-file-name");
+	name.textContent = name.title = "";
+	document.getElementById("preview-title").textContent = "Preview";
+	document.getElementById("preview-spinner").hidden = true;
+	if (!switching) {
+		// Firefox may complete native focus scrolling after dialog.close().
+		const workspace = document.getElementById("drop-zone");
+		if (workspace && modal.open) {
+			modal.addEventListener("close", () => {
+				if (!preview.active && preview.generation === view.generation) { workspace.scrollTop = view.scrollTop; }
+			}, { once: true });
+		}
+		hideDialog(modal, view.trigger);
+		thumbnailObserver?.resume();
+	}
+	view.trigger = view.file = view.sha256 = null;
+	view.state = "closed";
+}
+
+function renderPDFPage(view) {
+	return view.adapter.render();
+}
+
+function updatePDFControls(pdf) {
+	const { doc, pageNumber, scale = 1 } = pdf || {};
 	const pageInfo = document.getElementById("pdf-page-info");
 	const zoomInfo = document.getElementById("pdf-zoom-info");
 	const prev = document.getElementById("pdf-prev");
 	const next = document.getElementById("pdf-next");
-	const total = pdfDoc ? pdfDoc.numPages : 0;
+	const total = doc ? doc.numPages : 0;
+	const focused = document.activeElement;
 	if (pageInfo) {
-		pageInfo.textContent = `Page ${pdfDoc ? pdfPageNumber : 0} of ${total}`;
+		pageInfo.textContent = `Page ${doc ? pageNumber : 0} of ${total}`;
 	}
-	if (zoomInfo) { zoomInfo.textContent = `${Math.round(pdfScale * 100)}%`; }
-	if (prev) { prev.disabled = !pdfDoc || pdfPageNumber <= 1; }
-	if (next) { next.disabled = !pdfDoc || pdfPageNumber >= total; }
+	if (zoomInfo) {
+		const percent = Math.round(scale * 100);
+		zoomInfo.textContent = percent ? String(percent) + "%" : "<1%";
+	}
+	if (prev) { prev.disabled = !doc || pageNumber <= 1; }
+	if (next) { next.disabled = !doc || pageNumber >= total; }
+	if (pdf?.sidebar) {
+		const input = document.getElementById("pdf-page");
+		if (input !== focused) {
+			input.value = pageNumber;
+			input.removeAttribute("aria-invalid");
+		}
+		document.getElementById("pdf-total").textContent = "/ " + total;
+		document.getElementById("pdf-sidebar-count").textContent = pageNumber + " / " + total;
+		for (const mode of ["page", "width"]) {
+			document.getElementById("pdf-fit-" + mode).setAttribute("aria-pressed", String(mode === pdf.mode));
+		}
+	}
+	// Keep focus inside the modal when navigation reaches a boundary.
+	if (doc && (focused === prev || focused === next) && focused?.disabled) {
+		document.getElementById("pdf-scroll").focus({ preventScroll: true });
+	}
 }
 
-async function readPreviewBytes(response, max, signal) {
-    const length = response.headers.get("Content-Length");
-    if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) {
-        await response.body?.cancel(); throw new Error("Preview response exceeds its size limit");
-    }
-    if (!response.body) { throw new Error("Streaming preview is not available"); }
-    const reader = response.body.getReader(), chunks = [];
-    let size = 0;
-    const abort = () => { void reader.cancel().catch(() => {}); };
-    signal.addEventListener("abort", abort, {once:true});
-    try {
-        while (true) {
-            checkAbort(signal);
-            const {done,value} = await reader.read();
-            checkAbort(signal);
-            if (done) { break; }
-            size += value.byteLength;
-            if (size > max) { await reader.cancel(); throw new Error("Preview response exceeds its size limit"); }
-            chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) { bytes.set(chunk,offset); offset += chunk.byteLength; }
-        return bytes;
-    } catch (error) { await reader.cancel().catch(()=>{}); throw error; }
-    finally { signal.removeEventListener("abort",abort); reader.releaseLock(); }
-}
+function createPDFTask(pdf, file, pdfjs, first, transport, fail) {
+	const { signal } = pdf;
+	class Ranges extends pdfjs.PDFDataRangeTransport {
+		constructor() { super(file.size, first); this.queue = []; this.running = false; }
+		requestDataRange(begin, end) {
+			if (!pdf.current()) { return; }
+			// A valid image/content stream can span most of this capped PDF.
+			// Allocate only the active range; HTTP reads still stay at 64 KiB.
+			if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
+				begin < 0 || end <= begin || end > file.size || end - begin > PDF_PREVIEW_BYTES) {
+				fail(new PreviewDisplayError("PDF requested an excessive range"));
+				return;
+			}
+			// PDF.js coalesces overlapping chunk reads internally. Each reader
+			// callback must receive its own transferable backing store.
+			if (this.queue.length >= 16) {
+				fail(new PreviewDisplayError("PDF requested an excessive range"));
+				return;
+			}
+			// Charge a cover before allocating a coalesced PDF.js range.
+			if (pdf.coverBytesLeft !== undefined) {
+				pdf.coverBytesLeft -= end - begin;
+				if (pdf.coverBytesLeft < 0) { fail(new PreviewDisplayError("Cover read limit reached.")); return; }
+			}
+			this.queue.push([begin, end]);
+			void this.pump();
+		}
+		async pump() {
+			if (this.running) { return; }
+			this.running = true;
+			try {
+				while (this.queue.length && pdf.current()) {
+					const [begin, end] = this.queue.shift();
+					// A single HTTP chunk can go straight to PDF.js.
+					let combined = end - begin > PDF_RANGE_BYTES ? new Uint8Array(end - begin) : null;
+					for (let pos = begin; pos < end; pos += PDF_RANGE_BYTES) {
+						const stop = Math.min(end, pos + PDF_RANGE_BYTES);
+						const target = combined?.subarray(pos - begin, stop - begin);
+						const bytes = await transport.range(pos, stop, target);
+						if (!pdf.current()) { return; }
+						combined ??= bytes;
+					}
+					// PDF.js 6 completes its range reader on one onDataRange.
+					this.onDataRange(begin, combined);
+				}
+			} catch (error) {
+				fail(error);
+			} finally { this.running = false; }
+		}
+		abort() { this.queue = []; }
+	}
+	const ranges = new Ranges();
+	signal.addEventListener("abort", () => ranges.abort(), { once: true });
 
-async function pdfRange(file, begin, end, controller, epoch) {
-    if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin || end > file.size || end-begin > PDF_RANGE_BYTES) {
-        throw new Error("Invalid PDF range");
-    }
-    return readFileRange(file, begin, end, controller.signal, epoch);
-}
-
-async function readFileRange(file, begin, end, signal, epoch) {
-    checkAbort(signal);
-    if (session.read()?.epoch !== epoch) { throw abortError(); }
-    const response = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`, {
-        headers: { Range: `bytes=${begin}-${end-1}` }, signal, cache: "no-store",
-    });
-    const expected = `bytes ${begin}-${end-1}/${file.size}`;
-    if (response.status !== 206 || response.headers.get("Content-Range") !== expected) {
-        await response.body?.cancel();
-        throw new Error(response.status === 416 ? "File range is no longer available" : "Server did not honor the requested file range");
-    }
-    const bytes = await readPreviewBytes(response, end - begin, signal);
-    if (bytes.length !== end - begin) { throw new Error("Truncated file range"); }
-    if (session.read()?.epoch !== epoch) { throw abortError(); }
-    return bytes;
-}
-
-async function loadPDF(file, controller) {
-    checkPreviewSize(file,PDF_PREVIEW_BYTES);
-    if (controller.signal.aborted) { return; }
-    let pdfjs;
-    try { pdfjs = await awaitAbortable(getPDFJS(),controller.signal); }
-    catch(error) { if(controller.signal.aborted){return;} throw error; }
-    if (controller.signal.aborted) { return; }
-    const epoch = session.read()?.epoch;
-    const first = await pdfRange(file,0,Math.min(file.size,PDF_RANGE_BYTES),controller,epoch);
-    if (controller.signal.aborted) { return; }
-    let loadingTask;
-    class Ranges extends pdfjs.PDFDataRangeTransport {
-        constructor() { super(file.size,first); this.queue=[]; this.running=false; }
-        requestDataRange(begin,end) {
-            // A valid image/content stream can span most of this capped PDF.
-            // Allocate only the active range; HTTP reads still stay at 64 KiB.
-            if (this.queue.length >= 16 || !Number.isSafeInteger(begin) || !Number.isSafeInteger(end) ||
-                begin<0 || end<=begin || end>file.size || end-begin>PDF_PREVIEW_BYTES) {
-                showPreviewError("PDF requested an excessive range");
-                controller.abort(); destroyPDFTask(loadingTask); return;
-            }
-            this.queue.push([begin,end]); void this.pump();
-        }
-        async pump() {
-            if (this.running) { return; }
-            this.running=true;
-            try {
-                while (this.queue.length && !controller.signal.aborted) {
-                    const [begin,end] = this.queue.shift();
-                    const combined=new Uint8Array(end-begin);
-                    for (let pos=begin; pos<end; pos+=PDF_RANGE_BYTES) {
-                        const bytes=await pdfRange(file,pos,Math.min(end,pos+PDF_RANGE_BYTES),controller,epoch);
-                        combined.set(bytes,pos-begin);
-                    }
-                    // PDF.js 6 completes its range reader on one onDataRange.
-                    this.onDataRange(begin,combined);
-                }
-            } catch (error) {
-                if (!controller.signal.aborted) { showPreviewError(errorMessage(error)); }
-                controller.abort(); destroyPDFTask(loadingTask);
-            } finally { this.running=false; }
-        }
-        abort() { this.queue=[]; controller.abort(); }
-    }
-    const ranges = new Ranges();
-
-	const wrap = document.getElementById("preview-pdf-wrap");
-	// Unhide before measuring: the scroll container has no width while hidden.
-	if (wrap) { wrap.hidden = false; }
-
-	loadingTask = pdfjs.getDocument({
-        range:ranges, length:file.size, rangeChunkSize:PDF_RANGE_BYTES,
-        disableAutoFetch:true, disableStream:true,
+	return pdfjs.getDocument({
+		range: ranges, length: file.size, rangeChunkSize: PDF_RANGE_BYTES,
+		CanvasFactory: PDFViewer.canvasFactory(pdf),
+		enableXfa: false, isOffscreenCanvasSupported: false, disableWorkerRendering: true,
+		canvasMaxAreaInBytes: 6 * 1024 * 1024 * 4,
+		maxImageSize: pdf.coverBytesLeft === undefined ? -1 : 6 * 1024 * 1024,
+		disableAutoFetch: true, disableStream: true,
 		// Defense in depth; the shipped version fixes CVE-2024-4367 itself.
 		isEvalSupported: false,
 		// Keep script-src 'self' without unsafe-eval/wasm-unsafe-eval.
@@ -1357,175 +1631,243 @@ async function loadPDF(file, controller) {
 		standardFontDataUrl: "/static/vendor/pdfjs/standard_fonts/",
 		wasmUrl: "/static/vendor/pdfjs/wasm/",
 	});
-	pdfLoadingTask = loadingTask;
-	let doc;
-	try {
-		doc = await awaitAbortable(loadingTask.promise,controller.signal);
-	} catch (err) {
-		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
-		destroyPDFTask(loadingTask);
-		if (controller.signal.aborted) { return; }
-		throw err;
+}
+
+async function loadPDF(view, transport) {
+	const { file } = view;
+	const { signal } = view.controller;
+	const pdf = view.adapter = new PDFViewer.Viewer(view);
+	pdf.bindChallenge();
+	updatePDFControls();
+	const pdfjs = await awaitAbortable(getPDFJS(signal), signal);
+	if (!canUsePreview(view)) { return; }
+	const first = await transport.range(0, Math.min(file.size, PDF_RANGE_BYTES));
+	if (!canUsePreview(view)) { return; }
+	const wrap = document.getElementById("preview-pdf-wrap");
+	// Unhide before measuring: the scroll container has no width while hidden.
+	const scroll = document.getElementById("pdf-scroll");
+	if (wrap) { wrap.hidden = false; }
+	if (scroll) {
+		scroll.tabIndex = -1;
+		scroll.scrollTop = scroll.scrollLeft = 0;
 	}
 
-	if (controller.signal.aborted) {
-		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
-		destroyPDFTask(loadingTask);
+	pdf.pdfLoadingTask = createPDFTask(pdf, file, pdfjs, first, transport, error => failPreview(view, error));
+	pdf.pdfLoadingTask.onPassword = (callback, reason) => {
+		if (canUsePreview(view)) { pdf.challenge(callback, reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD); }
+	};
+	const doc = await awaitAbortable(pdf.pdfLoadingTask.promise, signal);
+	if (!canUsePreview(view)) { return; }
+	pdf.doc = doc;
+	pdf.start();
+	await renderPDFPage(view);
+	if (!canUsePreview(view)) { return; }
+	updatePDFControls(pdf);
+	if (scroll) { scroll.tabIndex = 0; }
+	document.getElementById("preview-spinner").hidden = true;
+	view.state = "ready";
+	updatePreviewSummary(view);
+}
+
+function goToPDFPage(delta) {
+	const view = preview.active;
+	if (canUsePreview(view) && view.state === "ready" && view.adapter.kind === "pdf") {
+		return view.adapter.go(view.adapter.pageNumber + delta);
+	}
+}
+
+function changePDFZoom(factor) {
+	const view = preview.active;
+	if (canUsePreview(view) && view.state === "ready" && view.adapter.kind === "pdf") {
+		return view.adapter.zoom(factor);
+	}
+}
+
+// A narrow layout or a coarse primary pointer is a conservative policy
+// signal, not a memory estimate. Never raise the cap in this document,
+// including a reopen after rotation or a BFCache restoration.
+const constrainedLayout = window.matchMedia?.("(max-width: 760px), (pointer: coarse)");
+let constrainedImages = !!constrainedLayout?.matches;
+
+function imageBudgetConstrained() {
+	constrainedImages ||= !!constrainedLayout?.matches;
+	return constrainedImages;
+}
+
+constrainedLayout?.addEventListener("change", event => {
+	if (!event.matches) { return; }
+	constrainedImages = true;
+	const view = preview.active;
+	if (view?.adapter?.kind === "pdf" && canUsePreview(view)) { view.adapter.constrain(); }
+	if (view?.adapter?.kind !== "image" || !view.adapter.info || !canUsePreview(view)) { return; }
+	const { info } = view.adapter;
+	try {
+		PreviewImage.dimensions(info.width, info.height, true);
+	} catch (error) {
+		failPreview(view, error);
+	}
+});
+
+async function loadPreviewImage(view, mime, transport) {
+	const img = document.getElementById("preview-image");
+	const image = view.adapter = { kind: "image", img, url: null };
+	const bytes = await transport.full();
+	if (!canUsePreview(view)) { return; }
+	const info = PreviewImage.inspect(bytes, mime, imageBudgetConstrained());
+	// Layout may already match a lower cap before its change event arrives.
+	if (!canUsePreview(view)) { return; }
+	PreviewImage.dimensions(info.width, info.height, imageBudgetConstrained());
+	image.info = info;
+	const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+	if (!canUsePreview(view)) {
+		URL.revokeObjectURL(url);
 		return;
 	}
-
-	pdfDoc = doc;
-	pdfPageNumber = 1;
-	try {
-		const firstPage = await awaitAbortable(doc.getPage(1),controller.signal);
-		checkAbort(controller.signal);
-		pdfScale = fitPDFScale(firstPage);
-		await renderPDFPage(1,controller.signal);
-	} catch(error) {
-		if (pdfLoadingTask === loadingTask) { pdfLoadingTask = null; }
-		if (pdfDoc === doc) { pdfDoc = null; }
-		destroyPDFTask(loadingTask);
-		if (!controller.signal.aborted) { throw error; }
-		return;
-	}
-	if (controller.signal.aborted) { return; }
-	updatePDFControls();
-
-	const spinner = document.getElementById("preview-spinner");
-	if (spinner) { spinner.hidden = true; }
+	image.url = url;
+	bindPreviewImage(view);
 }
 
-async function goToPDFPage(delta) {
-	if (!pdfDoc) { return; }
-	const next = Math.min(Math.max(1, pdfPageNumber + delta), pdfDoc.numPages);
-	if (next === pdfPageNumber) { return; }
-	pdfPageNumber = next;
-	updatePDFControls();
-	try {
-		await renderPDFPage(pdfPageNumber);
-	} catch (err) {
-		if (pdfDoc && err && err.name !== "RenderingCancelledException" && err.name !== "AbortError") {
-			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
+// Keep the transport buffer out of the image event handlers' scope.
+function bindPreviewImage(view) {
+	const { img, info, url } = view.adapter;
+	img.onerror = () => failPreview(view, new PreviewDisplayError("This image is invalid or incomplete."));
+	img.onload = () => {
+		if (!canUsePreview(view)) { return; }
+		try {
+			PreviewImage.verifyDecoded(info, img.naturalWidth, img.naturalHeight, imageBudgetConstrained());
+		} catch (error) {
+			failPreview(view, error);
+			return;
 		}
-	}
-	updatePDFControls();
-}
-
-async function changePDFZoom(factor) {
-	if (!pdfDoc) { return; }
-	const next = Math.min(4, Math.max(0.25, pdfScale * factor));
-	if (next === pdfScale) { return; }
-	pdfScale = next;
-	updatePDFControls();
-	try {
-		await renderPDFPage(pdfPageNumber);
-	} catch (err) {
-		if (pdfDoc && err && err.name !== "RenderingCancelledException" && err.name !== "AbortError") {
-			showPreviewError(errorMessage(err) || "Could not render this PDF page.");
+		img.onload = img.onerror = null;
+		document.getElementById("preview-spinner").hidden = true;
+		img.hidden = false;
+		if (imageControls) {
+			view.adapter.viewer = ImageViewer.mount(img, view.controller.signal);
+			imageControls.ready(true);
 		}
-	}
-	updatePDFControls();
+		view.state = "ready";
+		updatePreviewSummary(view);
+	};
+	img.alt = view.file.name;
+	PreviewImage.dimensions(info.width, info.height, imageBudgetConstrained());
+	img.src = url;
 }
 
-async function openPreview(file, trigger) {
+// The dialog owns no content resources. Read only the current adapter's
+// already decoded dimensions/page count, including when a panel opens early.
+function updatePreviewSummary(view) {
+	const { file, adapter } = view;
+	const size = fileSize(file);
+	const extra = [];
+	let summary;
+	if (view.state === "ready" && adapter.kind === "image") {
+		summary = `${adapter.img.naturalWidth} × ${adapter.img.naturalHeight}`;
+		extra.push(["Dimensions", summary + " px"]);
+	} else if (view.state === "ready" && adapter.kind === "pdf") {
+		const pages = adapter.doc.numPages;
+		summary = `${pages} ${pages === 1 ? "page" : "pages"}`;
+		extra.push(["Pages", pages]);
+	}
+	const meta = document.getElementById("preview-meta");
+	meta.hidden = false;
+	meta.textContent = [summary, size.text].filter(Boolean).join(" · ");
+	meta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
+
+	if (!document.getElementById("preview-panel").hidden) {
+		const location = view.gallery ? view.gallery.candidates[view.gallery.index].location : view.trigger?.dataset.fileLocation;
+		renderFileInformation(document.getElementById("preview-facts"), file, location, extra);
+	}
+}
+
+function togglePreviewInfo() {
+	const view = preview.active;
+	if (!currentPreview(view) || !view.file || view.adapter?.kind === "information") { return; }
+	const panel = document.getElementById("preview-panel");
+	const toggle = document.getElementById("preview-info");
+	panel.hidden = !panel.hidden;
+	toggle.setAttribute("aria-expanded", String(!panel.hidden));
+	if (!panel.hidden) {
+		document.getElementById("preview-full-name").textContent = view.file.name;
+		updatePreviewSummary(view);
+		panel.scrollTop = 0;
+		panel.focus({ preventScroll: true });
+	}
+}
+
+async function openPreview(file, trigger, view = beginPreview(file.id, trigger)) {
+	if (!canUsePreview(view) || view.file) { return; }
+	if (file.id !== view.id) { failPreview(view, new PreviewDisplayError("File metadata does not match the preview.")); return; }
+	file = Object.freeze({ ...file });
+	view.file = file;
+	view.sha256 = file.sha256 || null;
+	view.trigger ||= trigger;
 	const previewable = isPreviewable(file);
-	closePreview();
-
-	const modal = document.getElementById("preview-modal");
-	if (!modal) { return; }
-
 	const mime = String(file.mime || "").toLowerCase();
 	const isPDF = mime === "application/pdf";
-	previewFile = file;
-	previewTrigger = trigger || null;
-
 	const nameEl = document.getElementById("preview-file-name");
 	if (nameEl) { nameEl.textContent = nameEl.title = file.name; }
-	const img = document.getElementById("preview-image");
-	const spinner = document.getElementById("preview-spinner");
-	const errorEl = document.getElementById("preview-error");
-	if (img) { img.hidden = true; img.removeAttribute("src"); img.alt = ""; }
-	if (spinner) { spinner.hidden = !previewable; }
+	document.getElementById("preview-spinner").hidden = !previewable;
 	document.getElementById("preview-download").hidden = isPDF;
 	document.getElementById("pdf-download").hidden = !isPDF;
-	document.getElementById("preview-title").textContent = previewable ? "Preview" : "File information";
+	const kind = !previewable ? "information" : isPDF ? "pdf" : extraPreviewKind(file) || "image";
+	if (kind !== "image" && view.gallery) {
+		// Metadata may have changed since the catalog snapshot.
+		failPreview(view, new PreviewDisplayError("This image is no longer available for preview."));
+		return;
+	}
+	document.getElementById("preview-modal").setAttribute("data-viewer", kind);
+	document.getElementById("preview-title").textContent = !previewable ? "File information" : isPDF ? "PDF Preview" :
+		kind[0].toUpperCase() + kind.slice(1) + " Preview";
+	document.getElementById("preview-info").hidden = !previewable;
+	if (kind === "image") { imageControls?.show(); }
 	const details = document.getElementById("preview-details");
 	details.hidden = previewable;
-	const size = fileSize(file);
-	const metadata = [size.text, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
-	const headerMeta = document.getElementById("preview-meta");
-	headerMeta.hidden = !previewable;
-	headerMeta.textContent = metadata;
-	headerMeta.title = [size.exact, file.mime, formatDate(file.created_at)].filter(Boolean).join(" · ");
-	if (!previewable) { renderFileInformation(details, file, trigger?.dataset.fileLocation); }
-	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ""; }
-	updatePDFControls();
-	showDialog(modal);
-
-	const closeBtn = document.getElementById("preview-close");
-	if (closeBtn) { closeBtn.focus({ preventScroll: true }); }
-	if (!previewable) { return; }
-
-	const controller = new AbortController();
-	previewRequest = controller;
-    activeTransfers.add(controller);
-
-	try {
-        const cap = isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES;
-        checkPreviewSize(file,cap);
-        if (isPDF) { await loadPDF(file,controller); }
-        else if (img) {
-            const epoch=session.read()?.epoch;
-            const res = await fetchWithAuth(`/api/v1/files/${encodeURIComponent(file.id)}/content`,{signal:controller.signal,cache:"no-store"});
-            if (!res.ok) { await res.body?.cancel(); throw new Error(`Preview failed (${res.status})`); }
-            const bytes=await readPreviewBytes(res,cap,controller.signal);
-            if (session.read()?.epoch!==epoch) { throw abortError(); }
-            previewUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
-            const imageError = message => {
-                if (controller.signal.aborted || previewRequest !== controller) { return; }
-                img.removeAttribute("src");
-                URL.revokeObjectURL(previewUrl);
-                previewUrl = null;
-                showPreviewError(message);
-            };
-            img.onerror = () => imageError("This image could not be displayed.");
-            img.onload = () => {
-                if (controller.signal.aborted || previewRequest !== controller) { return; }
-                if (img.naturalWidth * img.naturalHeight > PREVIEW_PIXELS) {
-                    imageError("Image exceeds the preview pixel limit");
-                } else {
-                    spinner.hidden = true;
-                    img.hidden = false;
-                }
-            };
-            img.alt = file.name;
-            img.src = previewUrl;
-        }
-	} catch (err) {
-		if (controller.signal.aborted) { return; }
-		if (err && err.name === "AbortError") { return; }
-		showPreviewError(errorMessage(err) || "Could not load this preview.");
+	updatePreviewSummary(view);
+	if (!previewable) {
+		renderFileInformation(details, file, trigger?.dataset.fileLocation, [["Name", file.name]]);
+		view.adapter = { kind: "information" };
+		view.state = "unsupported";
+		return;
 	}
+	view.state = "loading";
+	try {
+		if (kind === "image" && file.size === 0) { throw new PreviewImage.Failure("invalid"); }
+		if (isPDF || kind === "image") { checkPreviewSize(file, isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES); }
+		if (preview.retiring) { await waitForPDFRelease(view.controller.signal); }
+		if (!canUsePreview(view)) { return; }
+		if (kind === "text") { await PreviewMedia.openText(view); return; }
+		if (kind === "audio" || kind === "video") { await PreviewMedia.openPlayer(view, kind); return; }
+		const transport = createPreviewTransport({
+			file, epoch: view.epoch, signal: view.controller.signal,
+			current: () => preview.active === view,
+			limit: isPDF ? PDF_PREVIEW_BYTES : IMAGE_PREVIEW_BYTES,
+		});
+		if (isPDF) { await loadPDF(view, transport); }
+		else { await loadPreviewImage(view, mime, transport); }
+	} catch (error) {
+		failPreview(view, error);
+	}
+}
+
+let imageControls;
+
+function showGallery(view) {
+	document.getElementById("preview-modal").setAttribute("data-viewer", "image");
+	document.getElementById("preview-title").textContent = "Image Preview";
+	imageControls.gallery(view.gallery);
 }
 
 function bindPreview() {
 	const modal = document.getElementById("preview-modal");
-	if (!modal) { return; }
-
-	const closeBtn = document.getElementById("preview-close");
-	if (closeBtn) { closeBtn.addEventListener("click", dismissPreview); }
-
-	const downloadBtn = document.getElementById("preview-download");
-	if (downloadBtn) {
-		downloadBtn.addEventListener("click", () => {
-			if (previewFile) { downloadFile(previewFile); }
-		});
-	}
-
-	const pdfDownload = document.getElementById("pdf-download");
-	if (pdfDownload) {
-		pdfDownload.addEventListener("click", () => {
-			if (previewFile) { downloadFile(previewFile); }
+	if (!modal || preview.bound) { return; }
+	preview.bound = true;
+	document.getElementById("preview-info").addEventListener("click", togglePreviewInfo);
+	document.getElementById("preview-close").addEventListener("click", dismissPreview);
+	for (const id of ["preview-download", "pdf-download"]) {
+		document.getElementById(id).addEventListener("click", () => {
+			const view = preview.active;
+			if (currentPreview(view) && view.file) { void downloadFile(view.file); }
 		});
 	}
 
@@ -1538,18 +1880,29 @@ function bindPreview() {
 	const zoomIn = document.getElementById("pdf-zoom-in");
 	if (zoomIn) { zoomIn.addEventListener("click", () => { void changePDFZoom(1.2); }); }
 
-	bindDialog(modal, dismissPreview);
+	imageControls = ImageViewer.bind(modal, {
+		active: () => currentPreview(preview.active) ? preview.active : null,
+		navigate: changeGalleryImage,
+		info: togglePreviewInfo,
+	});
+	bindDialog(modal, () => {
+		if (!imageControls.exitFullscreen()) { dismissPreview(); }
+	});
+}
+
+async function readProfile() {
+	const res = await api("/api/v1/me", { signal: AbortSignal.timeout(15000) }).catch(() => null);
+	return res?.ok ? res.data : null;
 }
 
 let profileRequest = 0;
 
 async function loadProfile() {
 	const request = ++profileRequest;
-	const res = await api("/api/v1/me").catch(() => null);
+	const profile = await readProfile();
 	if (request !== profileRequest) { return; }
 	const adminLink = document.getElementById("admin-link");
-	if (adminLink) { adminLink.hidden = !res?.ok || res.data?.role !== "admin"; }
-	const profile = res?.ok ? res.data : null;
+	if (adminLink) { adminLink.hidden = profile?.role !== "admin"; }
 	document.getElementById("profile-role").textContent = profile?.role === "admin" ? "Administrator" : "Account";
 	const email = profile?.email || "";
 	if (email) {
@@ -1708,7 +2061,7 @@ const fileFormatNames = new Map([
 	["video/mp4", "MP4 video"], ["video/webm", "WebM video"], ["video/quicktime", "QuickTime video"],
 ]);
 
-function renderFileInformation(list, file, location) {
+function renderFileInformation(list, file, location, extra = []) {
 	const mime = (file.mime || "").split(";", 1)[0].trim().toLowerCase();
 	if (!location) {
 		if (file.folder_id === null) { location = driveTitle; }
@@ -1719,6 +2072,7 @@ function renderFileInformation(list, file, location) {
 	const facts = [
 		["Type", fileFormatNames.get(mime) ?? fileVisual(file).label],
 		["Size", fileSize(file).text],
+		...extra,
 		["Location", location],
 		["Created", formatDate(file.created_at)],
 	];
@@ -1823,6 +2177,7 @@ function runItemAction(action, { batch, ...selection }) {
 	} else if (action === "preview") { void navigateTo(`/files/${selection.item.id}`, { trigger: selection.trigger }); }
 	else if (action === "open-folder") { openFolder(selection.item); }
 	else if (action === "download") { void downloadEntries(batch ? [...selectedEntries.values()] : [selection]); }
+	else if (action === "versions" || action === "replace") { void openVersions(selection, action); }
 	else if (action === "details") { openFileDetails(selection.item, selection.trigger); }
 	else if (action === "copy") {
 		openDirectoryBatch(action, selection.trigger, batch ? undefined : [selection]);
@@ -2162,6 +2517,7 @@ async function submitItemAction(event) {
 		return;
 	}
 	if (session.read()?.epoch !== epoch) { return; }
+	if (mode === "delete" || mode === "restore") { thumbnailObserver?.invalidate(); }
 	const dialogStillOpen = itemAction === action;
 	if (dialogStillOpen) { closeItemDialog(); }
 	if (mode === "share") {
@@ -2264,6 +2620,7 @@ async function downloadEntries(entries) {
 		document.body.appendChild(link);
 		link.click();
 		link.remove();
+		showStatus("Archive download requested in your browser.");
 	} catch (error) {
 		if (error?.name !== "AbortError" && session.read()?.epoch === epoch) { showStatus(errorMessage(error), true); }
 	} finally { activeTransfers.delete(controller); }
@@ -2273,7 +2630,7 @@ async function downloadFile(f) {
     const controller=new AbortController(), epoch=session.read()?.epoch;
     activeTransfers.add(controller);
     try {
-        const res=await fetchWithAuth(`/api/v1/files/${encodeURIComponent(f.id)}/download-ticket`,{method:"POST",signal:controller.signal});
+        const res=await fetchWithAuth(`/api/v1/files/${encodeURIComponent(f.id)}${f.historical ? "/versions/" + encodeURIComponent(f.version_id) : ""}/download-ticket`,{method:"POST",signal:controller.signal});
         if(!res.ok){await res.body?.cancel();throw new Error(`Download failed (${res.status})`);}
         const data=await res.json();
         checkAbort(controller.signal);
@@ -2287,6 +2644,7 @@ async function downloadFile(f) {
         }
         const a=document.createElement("a");a.href=url.href;a.download=f.name;a.rel="noreferrer";
         document.body.appendChild(a);a.click();a.remove();
+        showStatus("Download requested in your browser.");
     } catch(error) {
         if(error?.name!=='AbortError'){showStatus(errorMessage(error)||"Download failed",true);}
     } finally {activeTransfers.delete(controller);}
@@ -2312,8 +2670,14 @@ function formatDate(value) {
 
 async function initIndex() {
 	if (!getToken()) { redirectToLogin(); return; }
+	const loading = loadProfile();
+	// Only a fresh root entry needs the profile before rendering. An existing
+	// entry at / is an explicit Home visit, including reload and history restore.
+	const freshRoot = location.pathname === "/" && !(history.state?.path === "/" && history.state.key);
+	const path = freshRoot && startPage(await loading) === "files" ? "/files" : location.pathname;
+	if (redirectingToLogin || pageParked || reloadIfSessionChanged()) { return; }
 	document.getElementById("app").hidden = false;
-	const [, profile] = await Promise.all([initNavigation(), loadProfile()]);
+	const [, profile] = await Promise.all([initNavigation(path), loading]);
 	const epoch = session.read()?.epoch;
 	const restored = profile?.id && await restoreTransfers(profile.id, epoch);
 	if (session.read()?.epoch === epoch) { renderHomeTransfers(restored ? "ready" : "error"); }
@@ -2491,6 +2855,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 	if (loginForm) {
 		if (await continueIfSignedIn()) { return; }
 		loginForm.addEventListener("submit", handleLogin);
+		document.getElementById("show-password").addEventListener("click", event => {
+			const password = document.getElementById("password");
+			if (password.type === "text") { maskLoginPassword(); return; }
+			password.type = "text";
+			event.currentTarget.setAttribute("aria-pressed", "true");
+		});
+		const setup = document.getElementById("initial-setup");
+		if (setup) {
+			document.addEventListener("visibilitychange", async () => {
+				if (document.hidden || setup.hidden) { return; }
+				try {
+					const response = await fetch("/setup", { redirect: "manual", cache: "no-store" });
+					if (response.type === "opaqueredirect") { setup.hidden = true; }
+				} catch { /* The server rechecks installation state at /setup. */ }
+			});
+		}
 		window.addEventListener("pagehide", () => {
 			loginForm.reset();
 			setLoginStep(false);
@@ -2512,7 +2892,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 	const setupForm = document.getElementById("setup-form");
 	if (setupForm) {
 		if (!getToken()) { redirectToLogin(); return; }
+		keySettings = bindKeySettings();
 		bindSettingsNavigation();
+		document.getElementById("start-page").addEventListener("change", saveStartPage);
 		const target = new URLSearchParams(location.search).get("return");
 		if (adminRoutes.has(target)) {
 			document.getElementById("setup-sign-in").href = "/login?" + new URLSearchParams({ return: target });

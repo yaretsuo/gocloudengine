@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
@@ -138,6 +139,10 @@ func (h *Handler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if p, ok := apikey.From(ctx); ok && !p.Permissions.Allows(apikey.Read) {
+		httpx.NoContent(w)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, newFolderResponse(folder))

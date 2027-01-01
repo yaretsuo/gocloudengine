@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
 
@@ -45,7 +46,7 @@ type copyStream struct {
 	done    chan struct{}
 }
 
-func (p *Pipeline) putCopy(ctx context.Context, id storage.UploadIdentity, body io.Reader) (int64, error) {
+func (p *Pipeline) putCopy(ctx context.Context, owner uuid.UUID, id storage.UploadIdentity, body io.Reader) (int64, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stream := &copyStream{Reader: body, idle: p.copyIdle(), done: make(chan struct{})}
@@ -55,7 +56,7 @@ func (p *Pipeline) putCopy(ctx context.Context, id storage.UploadIdentity, body 
 		close(stream.done)
 	})
 	defer stream.stop()
-	size, err := p.receiver.blobs.PutUpload(ctx, id, stream)
+	size, err := p.receiver.putUpload(ctx, owner, id, stream)
 	stream.stop()
 	if errors.Is(context.Cause(ctx), ErrIdleTimeout) {
 		return 0, ErrIdleTimeout

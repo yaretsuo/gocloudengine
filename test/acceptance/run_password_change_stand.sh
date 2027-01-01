@@ -55,7 +55,7 @@ for ((i=0; i<100; i++)); do
 done
 curl -fsS "$url/readyz" >/dev/null || { cat app.log >&2; exit 1; }
 setup_status=$(curl -sS -o /dev/null -w '%{http_code}' --data-urlencode "token=$token" \
-  --data-urlencode email=admin-password@example.invalid --data-urlencode 'password=RC46d1-Admin-Only!' "$url/setup")
+  --data-urlencode email=admin-password@example.invalid --data-urlencode 'password=RC46d1-Admin-Only!' --data-urlencode 'confirm_password=RC46d1-Admin-Only!' "$url/setup")
 [[ $setup_status == 303 ]] || { printf 'Setup returned HTTP %s\n' "$setup_status" >&2; exit 1; }
 
 for email in password@example.invalid password-2fa@example.invalid password-temporary@example.invalid; do

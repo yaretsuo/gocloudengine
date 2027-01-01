@@ -40,7 +40,7 @@ func (s *PostgresStore) SetQuotaByID(ctx context.Context, id uuid.UUID, quota in
 	if quota != resource.UnlimitedQuota {
 		var fits bool
 		err := s.db.QueryRowContext(ctx, `SELECT
-			COALESCE((SELECT sum(size) FROM files WHERE owner_id=$1),0) +
+			COALESCE((SELECT sum(size) FROM file_versions WHERE owner_id=$1),0) +
 			COALESCE((SELECT sum(reserved_bytes) FROM upload_operations WHERE owner_id=$1 AND state='pending'),0)
 			<= $2::bigint`, id, quota).Scan(&fits)
 		if err != nil {

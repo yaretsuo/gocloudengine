@@ -10,7 +10,7 @@ Upload, find, organize, restore and share files on your own infrastructure — w
 TOTP two-factor authentication, streaming transfers and public share links.
 
 [![Go](https://img.shields.io/github/go-mod/go-version/yaretsuo/gocloudengine?logo=go&logoColor=white&label=Go&color=00ADD8)](https://go.dev)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2F%2017-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16.16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 [![CI](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yaretsuo/gocloudengine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -35,6 +35,8 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 
 ## ✨ Features
 
+- **[Personal API keys](docs/API_KEYS.md)** let scripts use the REST API and resumable uploads. Issue a separate expiring key per client in Settings → API Keys. Choose Upload, Read, Write and Delete independently. The secret appears once.
+
 - 🖥️ **Graphite Glass UI with dark / light theme** — compact folders, file cards or list view, breadcrumbs,
   context menus, keyboard selection and drag & drop. Theme and view are remembered locally.
 - 🔐 **Silent refresh** — short-lived access tokens are renewed transparently in the
@@ -49,45 +51,93 @@ See the [RC5 Graphite Glass reference](docs/design/rc5/design.png). The screensh
 - 📤 **Resumable uploads** — the browser sends 32 MiB parts and resumes from the confirmed byte offset after a connection loss. Transfers shows sent and confirmed bytes, pause, resume, cancel, and server verification.
   New installations have no fixed per-file size limit by default. Local disk, staging, quota and the A02 journal govern admission. [Large-file settings and acceptance](docs/BETA7_LARGE_FILES.md)
 - 📥 **Native downloads** — single files support Range. Folder and group downloads stream a Store ZIP with ZIP64 support. An interrupted ZIP needs a new ticket.
-- 🖼️ **Image and PDF preview** — inspect a file in the browser with bounded preview transfers.
-  JPEG cards can display embedded EXIF thumbnails with a bounded authorized range request.
+- 🖼️ **Fullscreen preview** — browse image galleries, search PDFs, play supported audio and video,
+  and read text within preview limits. File cards cache thumbnails.
 - 🗂️ **Organize in batches** — select loaded files or folders and move them or send them to Trash.
 - 📁 **Folders, moves and quota** — nested folder tree with cycle-safe moves, per-user
   storage quota enforced before recording a reservation. New accounts default to Unlimited.
-- 🔎 **Global search** — find active files and folders by name. Results show the type, size and path
-  with an action to open the containing folder.
+- 🔎 **[Advanced search](docs/ADVANCED_SEARCH.md)** — combine a name, file type, size, local dates and
+  location. Filters work without a name. Sort results and open their containing folder.
 - 🗑️ **Trash and restore** — restore files and folder trees during retention, permanently delete
   selected items or empty Trash. Storage is released as the janitor removes the data.
-- **File names** — uploads that conflict with an existing file are saved with a numbered suffix.
+- **File names** — on a name conflict, keep both files with a numbered suffix, replace the current
+  content with version history, or cancel the upload.
   Existing duplicates remain accessible by their own IDs.
 - 🧱 **Clean, testable architecture** — handlers → services → repositories, with storage
   hidden behind an interface and integration tests against real PostgreSQL.
 
+Use **Replace file** in a file’s menu to save the previous content. **Version history**
+lets the owner preview, download, restore or permanently delete earlier versions.
+Replacement and restoration revoke public links. History counts against quota,
+including in Trash. [Retention, recovery and API](docs/FILE_VERSIONS.md)
+
 ## Deployment
 
-The v1.0.0 Stable deployment uses PostgreSQL 16.16 and clean schema 18, as did RC5. The Linux
-amd64 OCI stack has two long-running containers, `app` and `db`, on a single host
-with one App instance and local filesystem storage. Install from the verified
-OCI Stack manifest digest or use the matching offline installation kit, Compose
-and both image archives. The Stable distribution requires a verified signature,
-build provenance and checksums; RC5 predates that trust contract.
+### Quick Start
 
-ST.2 passed a 90-minute test of a complete headless Debian 13 host configured
-with 1 GiB RAM and 1 vCPU and no swap, including Linux, Docker, App and PostgreSQL.
-The load generator ran outside the guest; the test used loopback HTTP and the
-standard OCI resource limits. No OOM kills occurred and data integrity passed.
-This profile covers the measured workload. Public TLS proxy overhead and sustained
-or larger workloads require their own measurements. 2 GiB RAM is recommended.
-[Docker and OCI deployment](docs/DOCKER_DEPLOYMENT.md) · [Stable release verification](docs/RELEASE_VERIFICATION.md) · [Release notes](docs/RELEASE_NOTES.md)
+For v1.2.0 use Linux amd64, rootful Docker Engine 29.7+ with cgroup v2,
+Docker Compose 2.34+, at least 1 GiB RAM and 1 vCPU. Allow local disk space
+for files, staging, PostgreSQL and backups.
 
-For public HTTPS, an optional external reverse proxy such as the tested Caddy
-configuration terminates TLS and must satisfy the trusted ingress policy.
-GoCloudEngine has no built-in ACME client; public ACME issuance was not tested.
+**Existing RC5 installation?** Follow the [direct upgrade procedure](docs/UPGRADE.md)
+before starting v1.2.0. Set `GCE_PORT=8080` to keep the RC5 default port.
+The steps below are for new installations.
+
+[Verify the signed release and OCI mapping](docs/RELEASE_VERIFICATION.md#online-installation-compose)
+before installation. In a new `gocloudengine` directory, save the verifier's
+export as `compose.yaml` or copy the digest-pinned YAML from the
+[official release notes](https://github.com/yaretsuo/gocloudengine/releases)
+and check its SHA-256 against the verified Stack layer digest. The attached
+version-tagged `compose.yaml` is for offline use. Private GHCR packages require
+an authenticated Docker client.
+
+Check `docker compose ls` before first startup. Both the development and
+release files default to project `gocloudengine`. For a separate instance,
+choose a unique `COMPOSE_PROJECT_NAME` and a free `GCE_PORT` in `.env`.
+
+```bash
+docker compose up -d
+# Wait until app is healthy in docker compose ps.
+docker compose exec app /app setup-token
+```
+
+Open the printed **Setup URL** on the Docker host. By default this is
+`http://127.0.0.1:18473/setup`. Until setup finishes, `/` redirects to `/setup`
+and `/login` offers an **Initial setup** link. Setup, Login, My Drive and Administration use one origin.
+Enter the one-time token, email and password, confirm the password and choose
+a quota. The server verifies the token when you create the account. This invalidates
+the token. Select **Continue to sign in** to open Login.
+Keep the token out of URLs and logs. Public access requires a domain, TLS
+certificate and trusted reverse proxy. Keep the app port on loopback.
+GoCloudEngine has no built-in ACME client.
+
+For a different host port, set `GCE_PORT` in the installation directory's
+`.env` and run `docker compose up -d --wait`. **Set `GCE_PORT=8080` before
+upgrading** to keep the previous default. The container still listens on 8080.
+If the browser uses another origin, set `GCE_PUBLIC_URL` to that exact origin.
+See [local access and port conflicts](docs/DOCKER_DEPLOYMENT.md#локальный-доступ),
+[SSH forwarding](docs/DOCKER_DEPLOYMENT.md#ssh-туннель) and
+[HTTPS on a VPS](docs/DOCKER_DEPLOYMENT.md#публичный-https).
+
+Only `app` and `db` stay running. Compose pulls both images, generates
+persistent secrets and prepares PostgreSQL 16.16 with clean schema 23.
+[Online and offline installation](docs/DOCKER_DEPLOYMENT.md#установка) ·
+[Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
+
+The local v1.2.0 candidate (`38602c9`) passed all 10 standalone checks on
+Debian 13.8 with 1 GiB RAM, 1 vCPU and no swap. App memory peaked at
+352.05 MiB against a 352 MiB limit. Allow 2 GiB RAM for headroom and measure
+public TLS proxy overhead and sustained loads separately.
+[Release notes and sizing](docs/RELEASE_NOTES.md#v120)
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
 
 ### Working with files
+
+Choose **Home** (default) or **My Drive** under **Account settings → Preferences → Start Page**.
+Your choice is saved automatically for your account and applies across devices when you
+sign in or open `/`. Direct links and restored history entries keep their destinations.
 
 Home provides shortcuts. In My Drive, use Create → New file for a zero-byte
 upload session finalized without parts. Link manages public shares. Starred
@@ -116,6 +166,11 @@ Absence from a live page cannot establish rollback. Never blindly replay a mutat
 
 ## 🚀 Development Quick Start
 
+The repository's `docker-compose.yml` is for development. It uses CLI account
+creation and has no `/setup` route. Use the [release Compose file](#quick-start)
+for browser setup. Keep projects and volumes separate if both run on one host.
+Use a distinct project name (`-p`) and `GCE_PORT` for the second stack.
+
 ### Prerequisites
 
 - **Go 1.27.5**
@@ -132,14 +187,16 @@ cp .env.example .env
 ```
 
 Open `.env` and set a real `JWT_SECRET` (at least 32 bytes). The rest of the defaults work
-with the bundled Compose file.
+with the bundled Compose file. The development web port now binds to loopback
+only. When reusing an old `.env`, remove a stale `PUBLIC_BASE_URL` to derive
+the URL from `GCE_PORT`, or keep the old local address with `GCE_PORT=8080`.
 
 Uploads and their reconciler initially fail closed behind `UPLOAD_ROLLOUT_ENABLED=false`.
 Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), measure the
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
-and maintenance binaries before migration and activation. v1.0.0 requires clean schema 18
-on the primary. [Upgrade and rollback](docs/UPGRADE.md)
+and maintenance binaries before migration and activation. v1.2.0 requires clean schema 23
+on the primary. RC5 can upgrade directly from clean schema 18. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
 
@@ -148,7 +205,7 @@ docker compose up -d --build
 ```
 
 This builds the distroless image and starts PostgreSQL, a one-shot `migrate` service and
-the app on <http://localhost:8080>. PostgreSQL is published only on `127.0.0.1:5432`.
+the app on <http://127.0.0.1:18473>. PostgreSQL is published only on `127.0.0.1:5432`.
 
 ### 3. Create your first user
 
@@ -165,10 +222,13 @@ unset gce_password
 The example reads the password without echoing it and sends it through stdin;
 the password itself is absent from shell history and command-line arguments.
 
-Sign in at **http://localhost:8080** and choose a permanent password when prompted.
+Sign in at **http://127.0.0.1:18473** and choose a permanent password when prompted.
 
 <details>
 <summary><b>Local development without the app container</b></summary>
+
+The standalone binary uses `APP_ADDR` and `PUBLIC_BASE_URL` directly.
+Its default address is <http://localhost:8080>.
 
 ```bash
 docker compose up -d db
@@ -210,9 +270,10 @@ With a local binary, use `app user reset-password --email you@example.com --pass
 
 ### Administration
 
-On a new OCI installation, run `docker compose run --rm --no-deps -T setup-token`
-and open <http://127.0.0.1:8080/setup>. The one-time token lets you create the first
-`admin` with a permanent password. For development, production Compose and
+For standalone Compose, follow [Quick Start](#quick-start). The Docker operator
+can request the same token again until the first account is created.
+
+For development, production Compose and
 lightweight, create an account with the CLI first. Use `app user status` to check
 for an active administrator and `app user promote-admin --email you@example.com`
 to appoint the first one from an existing unblocked account. Promotion revokes its
@@ -220,10 +281,20 @@ sessions. On an RC2 upgrade, use the same commands to appoint the first administ
 
 The updated Graphite Glass **Administration** panel gives `admin` accounts access to
 Overview, Users, Storage, Security and Audit log. Overview includes runtime metrics
-for the application and its database pool. File access is scoped to the owner. Enroll TOTP in Settings
-before making changes. Each administrative write requires your current password
-and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
+for the application and its database pool. File access is scoped to the owner. Creating a regular
+user requires the administrator's current password and a fresh TOTP code if
+enrolled. Creating another administrator and all other administrative writes
+in the panel require both the password and a fresh TOTP code. Accounts created in the panel or CLI receive a temporary
 password and must choose a permanent password before a session is issued.
+
+Since schema 19, **Administration → Users → Delete account** permanently disables another
+account after password/TOTP confirmation. Sessions, new downloads, shares and
+new writes are denied as soon as the deletion is committed. Already-open download
+streams may finish within their existing HTTP deadlines. Background cleanup
+resumes after restart and removes files, folders, trash and upload reservations.
+The email is released after cleanup completes. Historical UUIDs, upload journal,
+audit and backups remain subject to their existing retention policies. The action
+cannot be undone and cannot target the signed-in administrator.
 
 If the sole active administrator loses TOTP, run
 `app user recover-admin-totp --email you@example.com` from a local Linux TTY.
@@ -254,7 +325,9 @@ The most important ones:
 | `APP_ADDR` | `:8080` | HTTP listen address |
 | `DATABASE_URL` | — | PostgreSQL connection string (required) |
 | `JWT_SECRET` | — | HS256 signing key, **32+ bytes** (required) |
-| `PUBLIC_BASE_URL` | `http://localhost:8080` | Absolute HTTP(S) base URL for share links; HTTPS in production; no credentials/query/fragment |
+| `GCE_PORT` | `18473` | Compose host web port on 127.0.0.1 |
+| `GCE_PUBLIC_URL` | `http://127.0.0.1:$GCE_PORT` | Browser origin for Compose, including the port when nonstandard |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:18473` in Compose | Base for links. Release Compose derives it from the settings above. Development Compose also honors an explicit legacy value when `GCE_PUBLIC_URL` is unset. HTTPS is required in production. |
 | `STORAGE_ROOT` | `./data` | Local directory for file blobs |
 | `MAX_UPLOAD_BYTES` | `0` | No fixed per-file limit at zero. A positive value caps the file in bytes. |
 | `UPLOAD_STAGING_MAX_BYTES` | `0` | Automatic staging budget based on free disk and reserves. A positive value adds a fixed staging cap. |
@@ -378,7 +451,7 @@ storage. It includes genuine JWT expiry (about 32 seconds), a Web Locks barrier 
 two tabs, TOTP enrollment/login/replay, 1001 folders, upload/download and image/PDF preview.
 Test accounts, profiles and containers are isolated and removed after execution.
 CI runs the administration suite and all four real workspace E2E scenarios in
-Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 18.
+Chromium and Firefox against the pinned PostgreSQL 16.16 image and schema 23.
 The workspace checks cover the file lifecycle, partial group Copy, native ZIP
 and independent public sharing and revocation. Both browsers also cover password change and Account
 Settings Back/Forward, with required back-forward cache restores in selected Chromium
@@ -409,7 +482,7 @@ OCI finalization workflow signs the verified App, DB and Stack manifest mapping
 with read-only registry access. Signing uses GitHub OIDC; staging and publication
 remain owner-controlled. The hosted synthetic OIDC smoke succeeded, and signing
 and verification of the actual Stable release must pass on its exact release SHA.
-[Release verification and publication procedure](docs/RELEASE_VERIFICATION.md).
+[Release checklist and owner commands](docs/RELEASE_VERIFICATION.md#v120-release-checklist).
 For a local uncommitted dry-run use `python3 scripts/ci/release.py --allow-dirty --version local-test`; its
 build metadata explicitly records `dirty=true`. Such output is not a release.
 The Linux amd64 executable uses CGO off, trimmed paths, an empty build ID
@@ -454,8 +527,19 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-RC5 → v1.0.0 retains schema 18 on PostgreSQL 16.16. Stop writers, verify a
-paired backup, apply the normal migration/grants sequence and verify the upgraded installation.
+**[Upgrade RC5 directly to v1.2.0](docs/UPGRADE.md#обновление-до-v120).**
+Keep PostgreSQL 16.16. Stop ingress, writers and maintenance. Confirm clean
+schema 18 and test a paired database and storage backup using RC5 tools.
+Keep the project, volumes, secrets and public origin. To retain the RC5 default
+port, set `GCE_PORT=8080` in the project `.env` before starting the new Compose
+file. New installations default to 18473.
+
+Deploy the matching v1.2.0 images together. One migration run applies 19–23.
+There was no v1.1.0 release. Clean intermediate schemas 19–22 can also
+upgrade to 23. Verify grants, `version=23 dirty=false`, readiness and data
+before reopening access. To roll back, restore the original pair on fresh
+volumes with the original tools. Never run older writers on schema 23.
+
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with
 RC4 tools before upgrading. For rollback, restore the paired RC4 backup to
@@ -474,8 +558,11 @@ artifacts, and arbitrary data volumes are outside that measurement.
 
 ### Authentication and transfers
 
-Passwords use Argon2id. Private API requests use bearer access tokens with
-rotating refresh tokens. Rate limits and runtime admission are process-local.
+Passwords use Argon2id. Browser sessions use bearer access tokens with
+rotating refresh tokens. Scripts send a personal key as a bearer token over
+HTTPS. Keys cannot manage accounts, security settings or other keys.
+After either restore procedure, sign in and replace the credentials in your
+scripts. Rate limits and runtime admission are process-local.
 After an uncertain password change, sign in again to check the outcome.
 The password update and session revocation commit together. A lost response
 does not establish which password applies. Do not retry the change automatically.

@@ -1,6 +1,7 @@
 "use strict";
 
 let routeRead;
+let closeSearchDialog;
 let renderedEntry;
 let baseView = "files";
 let directFileParent;
@@ -22,7 +23,7 @@ function newRouteEntry(path, from) {
 	return { key, path, from };
 }
 
-function navigateTo(path, { trigger, replace = false } = {}) {
+function navigateTo(path, { trigger, replace = false, gallery } = {}) {
 	const route = parseFileRoute(path);
 	if (!route) { return; }
 	const entry = history.state;
@@ -36,24 +37,26 @@ function navigateTo(path, { trigger, replace = false } = {}) {
 		else if (!document.getElementById("preview-modal").open) { return renderRoute(trigger); }
 		return;
 	}
-	const from = route.view === "file" && !replace && renderedEntry === entry?.key ? entry.key : null;
+	const switching = route.view === "file" && parseFileRoute(entry?.path)?.view === "file";
+	const from = switching ? entry.from :
+		route.view === "file" && !replace && renderedEntry === entry?.key ? entry.key : null;
 	const next = newRouteEntry(route.path, from);
-	if (replace) { history.replaceState(next, "", route.path); }
+	if (replace || switching) { history.replaceState(next, "", route.path); }
 	else { history.pushState(next, "", route.path); }
-	return renderRoute(trigger);
+	return renderRoute(trigger, true, gallery);
 }
 
-function showRouteSearch(term, debounce = false) {
+function showRouteSearch(term, debounce = false, options) {
 	const key = history.state?.key;
 	if (!key || key !== renderedEntry) { return; }
 	searches.delete(key);
-	if (term) {
-		searches.set(key, term);
+	if (term || options?.filtered) {
+		searches.set(key, { term, options });
 		if (searches.size > 32) { searches.delete(searches.keys().next().value); }
 	}
-	const view = term ? "search" : baseView;
+	const view = searches.has(key) ? "search" : baseView;
 	const changed = view !== (catalog?.view ?? baseView);
-	showCatalog(view, term, debounce);
+	showCatalog(view, term, debounce, options ?? null);
 	if (changed) {
 		animateRouteHeading(currentViewHeading());
 	}
@@ -65,6 +68,7 @@ function showFolderForAction() {
 }
 
 function dismissPreview() {
+	if (preview.active?.file?.historical) { closePreview(); return; }
 	if (!document.getElementById("preview-modal").open) { return; }
 	closePreview();
 	const entry = history.state;
@@ -103,7 +107,7 @@ function resetRouteView() {
 }
 
 function setRouteControls(enabled) {
-	for (const id of ["global-search", "new-folder", "upload"]) {
+	for (const id of ["global-search", "filter-toggle", "new-folder", "upload"]) {
 		document.getElementById(id).disabled = !enabled;
 	}
 }
@@ -118,56 +122,85 @@ async function routeMetadata(path, read) {
 	return res.data;
 }
 
-function routeIsCurrent(read) {
-	return read === routeRead && !read.controller.signal.aborted && getToken() && session.read()?.epoch === read.epoch;
+function routeIsCurrent(read, view) {
+	if (read !== routeRead || read.controller.signal.aborted) { return false; }
+	return view ? canUsePreview(view) : getToken() && session.read()?.epoch === read.epoch;
 }
 
-async function renderRoute(trigger, focus = true) {
+function workspaceGallery(id) {
+	if (explorer.view === "home") { return ImageViewer.snapshot(homeImagesSource, id, true); }
+	const page = explorer.view === "files" ? listings.file : catalog;
+	if (!page || page.epoch !== session.read()?.epoch || page.controller.signal.aborted) { return null; }
+	return ImageViewer.snapshot(explorer.loadedOrder, id, !page.loaded || page.loading || !!page.cursor);
+}
+
+function changeGalleryImage(view, direction) {
+	if (!currentPreview(view) || !view.gallery) { return; }
+	const gallery = ImageViewer.adjacent(view.gallery, direction);
+	if (gallery) { return navigateTo("/files/" + gallery.candidates[gallery.index].id, { gallery }); }
+}
+
+async function renderRoute(trigger, focus = true, gallery) {
 	cancelMarquee();
 	routeRead?.controller.abort();
 	cancelRouteMotion();
 	cancelDirectoryDrag();
 	if (!getToken()) { redirectToLogin(); return; }
-	const read = { controller: new AbortController(), epoch: session.read()?.epoch };
-	routeRead = read;
 	const route = parseFileRoute(location.pathname);
 	const entry = history.state;
 	closeItemMenu();
 	closeFileDetails();
 	closeItemDialog();
 	closeTrashDialog();
+	closeSearchDialog?.();
 	closeShareModal();
-	closePreview();
+	const view = route?.view === "file" ? beginPreview(route.id, trigger) : null;
+	if (!view) { closePreview(); }
+	const read = { controller: view?.controller ?? new AbortController(), epoch: session.read()?.epoch };
+	routeRead = read;
 
 	// The catalog under a preview remains current. Back can restore focus and
 	// pagination without fetching the same catalog again.
 	if (entry?.key && entry.key === renderedEntry) { return; }
-	const overlay = route?.view === "file" && entry?.from && entry.from === renderedEntry;
+	const overlay = gallery || (route?.view === "file" && entry?.from && entry.from === renderedEntry);
+	if (view && overlay) {
+		view.gallery = gallery || workspaceGallery(view.id);
+		if (view.gallery) { showGallery(view); }
+	}
 	if (!overlay) {
 		resetRouteView();
 		setRoutePanel("Loading…");
 	}
 	try {
 		const file = route.view === "file" ? await routeMetadata(`/api/v1/files/${route.id}`, read) : null;
-		if (!routeIsCurrent(read)) { return; }
+		if (!routeIsCurrent(read, view)) { return; }
+		if (view && file?.id !== view.id) { throw new Error("Invalid file metadata"); }
 		if (!overlay) {
 			const folder = file ? file.folder_id : route.view === "folder" ? route.id : null;
 			const crumbs = folder ? await routeMetadata(`/api/v1/folders/${folder}/path`, read) : [];
-			if (!routeIsCurrent(read)) { return; }
+			if (!routeIsCurrent(read, view)) { return; }
 
 			baseView = file || route.view === "folder" ? "files" : route.view;
 			directFileParent = file ? folder : null;
 			renderedEntry = file ? null : entry?.key;
-			const query = searches.get(renderedEntry) ?? "";
+			const search = searches.get(renderedEntry);
+			const query = search?.term ?? "";
 			setRoutePanel("");
 			setRouteControls(true);
 			currentFolderId = folder;
-			showCatalog(query ? "search" : baseView, query);
+			showCatalog(search ? "search" : baseView, query, false, search?.options);
 			document.getElementById("global-search").value = query;
 
 			if (baseView === "files") {
 				folderPath = crumbs;
-				void loadFolder(folder);
+				const loading = loadFolder(folder);
+				if (view) {
+					void loading.then(() => {
+						if (!currentPreview(view) || !view.file || !PreviewImage.supports(view.file.mime?.toLowerCase())) { return; }
+						view.gallery = workspaceGallery(view.id);
+						if (view.gallery) { showGallery(view); }
+					});
+				}
 			} else if (baseView === "home") {
 				void loadHomeFiles();
 			}
@@ -182,10 +215,15 @@ async function renderRoute(trigger, focus = true) {
 			const control = trigger || document.querySelector(
 				`[data-object-path="${path}"], #file-list [data-id="${route.id}"] .card-open`
 			);
-			await openPreview(file, control);
+			await openPreview(file, control, view);
 		}
 	} catch (error) {
-		if (!routeIsCurrent(read)) { return; }
+		if (!routeIsCurrent(read, view)) { return; }
+		if (view?.gallery) {
+			failPreview(view, error.status === 404 ? new PreviewDisplayError("This image is unavailable.") : error);
+			return;
+		}
+		if (view) { closePreview(); }
 		resetRouteView();
 		const item = route?.view === "file" ? "file" : "folder";
 		const missing = error.status === 404;
@@ -193,8 +231,8 @@ async function renderRoute(trigger, focus = true) {
 	}
 }
 
-function initNavigation() {
-	const path = parseFileRoute(location.pathname)?.path ?? "/files";
+function initNavigation(initialPath) {
+	const path = parseFileRoute(initialPath)?.path ?? "/files";
 	const entry = history.state?.path === path && history.state?.key ? history.state : newRouteEntry(path, null);
 	history.replaceState(entry, "", path);
 	window.addEventListener("popstate", () => {
@@ -209,6 +247,7 @@ function initNavigation() {
 		if (current.epoch !== observedEpoch) {
 			document.getElementById("app").hidden = true;
 			routeRead?.controller.abort();
+			closePreview();
 			cancelTransfers();
 			// A restored document can receive queued events from the preceding
 			// sign-in. Boot with the current credentials at this same URL.

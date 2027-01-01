@@ -1,6 +1,43 @@
 # Changelog
 
+## v1.2.0
+
+- [Upgrade directly from RC5](docs/UPGRADE.md#обновление-до-v120) on PostgreSQL 16.16. The v1.2.0 migration applies schemas 19–23 in order. Set `GCE_PORT=8080` before switching Compose to keep the RC5 default.
+- Includes the standalone setup and account management changes listed under v1.1.0 below.
+
+- Preview images in a fullscreen gallery, navigate and search PDFs, play supported media and inspect bounded text. Validate image formats and dimensions before decoding and cache thumbnails.
+- Manage transfers and resume interrupted uploads from confirmed offsets.
+- Filter and sort files with advanced search. Schema 20 records modification dates.
+- Replace files explicitly and manage previous versions. Schema 21 tracks generations, quota and expiry. Replacing or restoring content revokes public links.
+- Choose Home (default) or My Drive in Account settings → Preferences. Schema 22 stores the start page per account.
+- Create expiring personal API keys in Settings. Confirm with the account password and TOTP when enabled. Grant Upload, Read, Write and Delete independently. Schema 23 binds upload sessions and version actions to the issuing key.
+- Restrict upload receipts without Read, keep download errors private and limit concurrent downloads across keys.
+- Include search, version history and API key guides in the deployment kit. Upgrade with stopped writers and a verified paired backup. Both restore procedures invalidate restored keys and cancel their unfinished uploads.
+
+## v1.1.0
+
+Development milestone only. No standalone release was published.
+
+- Install from a verified standalone Compose file with two long-lived services, App and PostgreSQL. The release page includes the digest-pinned online configuration. The signed kit retains version tags for offline loading.
+- Publish one web port on `127.0.0.1:18473` by default. Set `GCE_PORT=8080` before upgrading to retain the old binding.
+- Require a one-time token for first administrator setup. Run `docker compose exec app /app setup-token` after startup for the configured Setup URL and token. The separate token service and experimental bootstrap gateway are gone.
+- Simplify quota selection and temporary password generation. Administrators can permanently delete another account with password and TOTP confirmation. Cleanup resumes after restart or paired restore.
+- Coordinate upload and copy writes with cleanup using storage locks and a fresh check of the pending operation. Preserve the upload journal and cleanup confirmations.
+- Schema 19 adds account deletion and upload cleanup tracking. It runs as part of the direct upgrade to v1.2.0.
+- [Release notes](docs/RELEASE_NOTES.md#v110) · [Deployment](docs/DOCKER_DEPLOYMENT.md) · [Release verification](docs/RELEASE_VERIFICATION.md).
+
+## v1.0.1
+
+- Prepare the first Stable distribution for publication with the RC5 functionality and accepted Stable deployment, security, full-host resource, browser and recovery verification.
+- Accept Docker archive `repositories` metadata only when it matches the verified image tag and final layer digest. Verify both exported OCI images during build-only acceptance and the tagged release workflow.
+- Preserve the signed checksum, build provenance and OCI manifest verification contract. Build-only artifacts remain unsigned.
+- Keep PostgreSQL 16.16, schema 18 and Go 1.27.5. Include the accepted `golang.org/x/net` v0.64.0 security fix.
+- Retain the original `v1.0.0` tag. Its tagged workflow failed during OCI archive verification and no GitHub Release was published for it.
+- [Release notes](docs/RELEASE_NOTES.md) · [Deployment](docs/DOCKER_DEPLOYMENT.md) · [Release verification](docs/RELEASE_VERIFICATION.md).
+
 ## v1.0.0
+
+*Historical tagged candidate. No GitHub Release was published for this tag.*
 
 - Stabilize the RC5 file workspace, resumable uploads, native downloads and streaming ZIP without changing schema 18 or PostgreSQL 16.16.
 - Generate standalone Compose and the offline installation kit from one versioned source; verify all nine service references in the digest-pinned OCI Stack.

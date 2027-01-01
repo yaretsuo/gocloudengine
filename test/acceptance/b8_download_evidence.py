@@ -315,7 +315,7 @@ class DownloadEvidence:
             return
         try:
             value = self.page.evaluate("""() => ({hidden:document.getElementById('preview-modal')?.hidden===true,
-                pdf:typeof pdfDoc!=='undefined' && !!pdfDoc,
+                pdf:typeof preview!=='undefined' && !!preview.active?.adapter?.doc,
                 ready:typeof session!=='undefined' && session.read()?.status==='ready',
                 signals:(window.gceDownloadSignals||[])})""")
             signals = [{"kind": s.get("kind") if s.get("kind") in ("button", "anchor", "preview_close", "epoch") else "other",

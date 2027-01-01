@@ -32,7 +32,7 @@ func (c *Confirmations) ReauthHTTP(w http.ResponseWriter, r *http.Request) {
 		Operation jsontext.Value `json:"operation"`
 	}
 	if err := strictjson.Unmarshal(raw, &req, strictjson.RejectUnknownMembers(true)); err != nil ||
-		req.Password == "" || req.TOTPCode == "" {
+		req.Password == "" {
 		httpx.WriteError(w, r, apperr.Validation("invalid reauthentication request"))
 		return
 	}

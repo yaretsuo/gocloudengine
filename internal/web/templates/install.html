@@ -1,55 +1,98 @@
-<!doctype html>
+{{define "complete"}}<!doctype html>
 <html lang="en">
 <head>
-	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>Set up GoCloudEngine</title>
-	<script src="/static/js/theme-init.js"></script>
-	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
-	<link rel="stylesheet" href="/static/css/app.css">
+	{{template "auth-head"}}
+	<meta http-equiv="refresh" content="0;url={{.}}">
+	<title>Setup complete — GoCloudEngine</title>
 </head>
-<body class="entry-page access-page">
-	<header class="entry-header">
-		<span class="brand">
-			<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-			<span>GoCloudEngine</span>
-		</span>
-		<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>
-			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-moon"><use href="/static/vendor/lucide.svg#moon"></use></svg>
-		</button>
-	</header>
-
-	<main class="access-main">
-		<section class="access-card glass-panel" aria-labelledby="install-title">
-			<div class="access-heading">
-				<h1 id="install-title" class="page-title">Set up your cloud</h1>
-			</div>
-			<form class="access-form" method="post" action="/setup">
-				<label class="field">
-					<span class="field-label">Setup token</span>
-					<input class="input" type="password" name="token" autocomplete="off" minlength="64" maxlength="64" required aria-describedby="token-hint">
-					<span id="token-hint" class="field-hint">Use the token from the <code>setup-token</code> command on your Docker host.</span>
-				</label>
-				<label class="field">
-					<span class="field-label">Email</span>
-					<input class="input" type="email" name="email" autocomplete="username" maxlength="254" required>
-				</label>
-				<label class="field">
-					<span class="field-label">Password</span>
-					<input class="input" type="password" name="password" autocomplete="new-password" minlength="8" maxlength="1024" required>
-				</label>
-				<label class="field">
-					<span class="field-label">Storage quota (GiB)</span>
-					<input class="input" type="number" name="quota_gib" min="1" max="8589934591" step="1" aria-describedby="quota-hint">
-					<span id="quota-hint" class="field-hint">Leave blank for unlimited storage.</span>
-				</label>
-				{{if .Error}}<p class="form-error" role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#circle-alert"></use></svg><span>{{.Error}}</span></p>{{end}}
-				<div class="modal-actions">
-					<button class="btn btn-primary" type="submit">Create account</button>
-				</div>
+<body><p>Setup is complete. <a href="{{.}}">Continue to sign in</a></p></body>
+</html>{{end}}
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+	{{template "auth-head"}}
+	<title>{{.Text "Initial setup" "Первоначальная настройка"}} — GoCloudEngine</title>
+	<script defer src="/static/js/quota.js"></script>
+	<script defer src="/static/js/install.js"></script>
+</head>
+<body class="auth-page wizard">
+	{{template "auth-side" .}}
+	<main class="auth-main">
+		<div class="auth-panel">
+			<ol class="steps" aria-label="{{.Text "Setup progress" "Этапы настройки"}}">
+				<li aria-current="step"><span>{{.Text "Welcome" "Приветствие"}}</span></li>
+				<li><span>{{.Text "Setup token" "Ввод токена"}}</span></li>
+				<li><span>{{.Text "Administrator" "Администратор"}}</span></li>
+				<li><span>{{.Text "Finish" "Завершение"}}</span></li>
+			</ol>
+			<form id="install" method="post" action="/setup" autocomplete="off">
+				<section id="welcome">
+					<h1 tabindex="-1">{{.Text "Set up GoCloudEngine" "Начальная настройка GoCloudEngine"}}</h1>
+					<p>{{.Text "Welcome! Let’s create the first administrator account for your server." "Добро пожаловать! Сейчас мы настроим сервер и создадим учётную запись администратора."}}</p>
+					<div class="requirements">
+						{{template "icon" "info"}}
+						<div>
+							<strong>{{.Text "What you’ll need" "Что потребуется"}}</strong>
+							<ul>
+								<li>{{.Text "A one-time setup token" "Одноразовый токен настройки (Setup Token)"}}</li>
+								<li>{{.Text "An email and password for the administrator" "Электронная почта и пароль администратора"}}</li>
+							</ul>
+						</div>
+					</div>
+					<div class="step-actions"><button class="btn auth-primary" id="start" type="button">{{.Text "Continue" "Продолжить"}}{{template "icon" "arrow-right"}}</button></div>
+				</section>
+				<section id="token-step" hidden>
+					<h1 tabindex="-1">{{.Text "Enter setup token" "Введите Setup Token"}}</h1>
+					<p>{{.Text "Run the command for your deployment on the Docker host." "Выполните на сервере команду для вашего способа установки."}}</p>
+					<div class="commands">
+						<div>Docker Compose</div>
+						<div class="command"><code>docker compose exec app /app setup-token</code><button class="icon-btn" type="button" aria-label="{{.Text "Copy Docker Compose command" "Скопировать команду Docker Compose"}}">{{template "icon" "copy"}}</button></div>
+						<div>{{.Text "OCI stack with the gce helper" "OCI Stack с функцией gce"}}</div>
+						<div class="command"><code>gce exec app /app setup-token</code><button class="icon-btn" type="button" aria-label="{{.Text "Copy OCI command" "Скопировать команду OCI"}}">{{template "icon" "copy"}}</button></div>
+						<div>Setup URL</div>
+						<div class="command"><code>{{.SetupURL}}</code><button class="icon-btn" type="button" aria-label="{{.Text "Copy setup URL" "Скопировать адрес настройки"}}">{{template "icon" "copy"}}</button></div>
+						<p role="status" id="copy-result"></p>
+					</div>
+					<label class="field">
+						<span class="field-label">Setup Token</span>
+						<input class="input" type="password" name="token" autocomplete="off" minlength="64" pattern="[0-9a-f]{64}" required aria-describedby="token-hint">
+						<span id="token-hint" class="field-hint">{{.Text "Paste only the 64 characters after “Setup token”. The server checks the token when you create the account." "Вставьте только 64 символа после «Setup token». Сервер проверит токен при создании аккаунта."}}</span>
+					</label>
+					<div class="step-actions">
+						<button class="btn btn-ghost" type="button">{{.Text "Back" "Назад"}}</button>
+						<button class="btn auth-primary" id="next" type="button">{{.Text "Continue" "Продолжить"}}{{template "icon" "arrow-right"}}</button>
+					</div>
+				</section>
+				<section id="administrator" hidden>
+					<h1 tabindex="-1">{{.Text "Create administrator" "Создание администратора"}}</h1>
+					<label class="field">
+						<span class="field-label">{{.Text "Email" "Электронная почта"}}</span>
+						<input class="input" type="email" name="email" autocomplete="username" maxlength="254" required>
+					</label>
+					<label class="field">
+						<span class="field-label">{{.Text "Password" "Пароль"}}</span>
+						<input class="input" type="password" name="password" autocomplete="new-password" minlength="8" maxlength="1024" placeholder="{{.Text "At least 8 characters" "Не менее 8 символов"}}" required>
+					</label>
+					<label class="field">
+						<span class="field-label">{{.Text "Confirm password" "Повторите пароль"}}</span>
+						<input class="input" type="password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="1024" required>
+					</label>
+					{{template "quota.html" .Lang}}
+					<div class="step-actions">
+						<button class="btn btn-ghost" type="button">{{.Text "Back" "Назад"}}</button>
+						<button class="btn auth-primary" type="submit">{{.Text "Create account" "Создать аккаунт"}}{{template "icon" "arrow-right"}}</button>
+					</div>
+				</section>
 			</form>
-		</section>
+			<p class="form-error" id="install-error" role="alert" {{if not .Error}}hidden{{end}}>{{.Error}}</p>
+			<section id="finished" hidden>
+				{{template "icon" "shield-check"}}
+				<h1 tabindex="-1">{{.Text "Setup complete" "Настройка завершена"}}</h1>
+				<p>{{.Text "Your administrator account is ready. Sign in with your email and password. The setup token is no longer valid." "Аккаунт администратора создан. Войдите с помощью почты и пароля. Токен настройки больше не действует."}}</p>
+				<div class="step-actions"><a class="btn auth-primary" href="/login">{{.Text "Continue to sign in" "Перейти ко входу"}}{{template "icon" "arrow-right"}}</a></div>
+			</section>
+			<noscript>{{.Text "Enable JavaScript to continue." "Для продолжения включите JavaScript."}}</noscript>
+		</div>
 	</main>
 </body>
 </html>

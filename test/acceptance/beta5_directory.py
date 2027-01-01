@@ -63,11 +63,17 @@ class DirectoryUX(BackendFixture):
         self.page.locator("#folder-list").get_by_role("button", name=name, exact=True).dblclick()
         expect(self.page.locator("#directory-heading")).to_have_text(name)
 
-    def upload(self, files, group=None):
+    def upload(self, files, group=None, *, keep_as=None):
         control = (group or self.directory).get_by_role("button", name="Upload files", exact=True)
         with self.page.expect_file_chooser() as picker:
             control.press("Enter")
         picker.value.set_files(files)
+        if keep_as:
+            dialog = self.page.locator("#upload-conflict")
+            expect(dialog).to_be_visible()
+            expect(dialog.locator("#conflict-copy")).to_have_text(keep_as)
+            dialog.get_by_role("button", name="Keep both", exact=True).click()
+            expect(dialog).to_be_hidden()
         count = len(files) if isinstance(files, list) else 1
         expect(self.page.locator("#upload-summary")).to_contain_text(f"{count} of {count} uploaded")
         expect(self.page.locator("#upload-dismiss")).to_be_visible()
@@ -297,6 +303,9 @@ class DirectoryUX(BackendFixture):
         content = self.call("/api/v1/folders")["items"][0]["id"]
         self.open_folder("Content")
         expect(empty).to_be_visible()
+        statuses = []
+        p.on("response", lambda r: statuses.append(r.status)
+             if r.request.method == "POST" and urlsplit(r.url).path == "/api/v1/upload-sessions" else None)
         self.upload([small_file("same.txt"), small_file("other.txt")], actions)
         expect(p.locator("#file-count")).to_have_text("2")
         expect(empty).to_be_hidden()
@@ -306,11 +315,11 @@ class DirectoryUX(BackendFixture):
         expect(p.locator("#directory-heading")).to_have_text("My Drive")
         p.go_forward()
         expect(p.locator("#directory-heading")).to_have_text("Content")
-        self.upload(small_file("same.txt"))
+        self.upload(small_file("same.txt"), keep_as="same (1).txt")
         expect(p.locator("#file-count")).to_have_text("3")
         p.reload()
         expect(p.locator("#directory-heading")).to_have_text("Content")
-        self.upload(small_file("same.txt"))
+        self.upload(small_file("same.txt"), keep_as="same (2).txt")
         expect(p.locator("#file-count")).to_have_text("4")
         # A picker already opened in Content keeps its destination when the
         # page switches routes before the selection is delivered.
@@ -321,7 +330,9 @@ class DirectoryUX(BackendFixture):
         picker.value.set_files(small_file("selected.txt"))
         expect(p.locator("#upload-summary")).to_contain_text("1 of 1 uploaded to My Drive / Content")
         expect(p.locator("#file-count")).to_have_text("0")
-        self.assertEqual(len(self.mutations), 5)
+        # Five admitted uploads plus the two name conflicts resolved explicitly above.
+        self.assertCountEqual(statuses, [201] * 5 + [409] * 2)
+        self.assertEqual(len(self.mutations), 7)
         self.assertTrue(all(method == "POST" and query.get("folder_id") == [content]
                             for method, _, query in self.mutations))
         entries = self.call(f"/api/v1/files?folder_id={content}")["items"]
@@ -477,7 +488,7 @@ class DirectoryUX(BackendFixture):
         expect(page.get_by_role("progressbar", name="Storage usage")).to_have_attribute("aria-valuenow", "100")
         expect(page.locator("#folder-list > .file-card")).to_have_count(200)
         expect(page.locator("#file-list > .file-card")).to_have_count(100)
-        exact_file = page.locator("#file-list .file-card").filter(has=page.get_by_role("button", name="exact.txt", exact=True))
+        exact_file = page.locator("#file-list .file-card").filter(has=page.get_by_role("button", name="Preview exact.txt", exact=True))
         expect(exact_file.locator(".file-size")).to_be_hidden()
         name = exact_file.locator(".card-open")
         name.press("Shift+F10")

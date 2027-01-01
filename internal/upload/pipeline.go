@@ -21,7 +21,7 @@ import (
 )
 
 type PipelineStorage interface {
-	storage.UploadStorage
+	LockedUploadStorage
 	BlobReader
 }
 
@@ -45,14 +45,14 @@ type Pipeline struct {
 
 func (p *Pipeline) WithResources(b *resource.UploadBudget) *Pipeline {
 	receiver := *p.receiver
-	receiver.blobs = guardedStorage{UploadStorage: receiver.blobs, budget: b}
+	receiver.blobs = guardedStorage{LockedUploadStorage: receiver.blobs, budget: b}
 	clone := &Pipeline{receiver: &receiver, finalizer: p.finalizer, policy: p.policy, metrics: p.metrics, resources: b}
 	clone.stopped.Store(p.stopped.Load())
 	return clone
 }
 
 type guardedStorage struct {
-	storage.UploadStorage
+	LockedUploadStorage
 	budget *resource.UploadBudget
 }
 
@@ -60,7 +60,7 @@ func (s guardedStorage) PutUpload(ctx context.Context, id storage.UploadIdentity
 	if err := s.budget.CheckWrite(); err != nil {
 		return 0, err
 	}
-	return s.UploadStorage.PutUpload(ctx, id, &guardedReader{Reader: r, budget: s.budget})
+	return s.LockedUploadStorage.PutUpload(ctx, id, &guardedReader{Reader: r, budget: s.budget})
 }
 
 type guardedReader struct {
@@ -328,9 +328,9 @@ func (p *Pipeline) Upload(parent context.Context, in files.UploadInput) (file fi
 	identity := storage.UploadIdentity{OperationID: op.ID, Key: op.StorageKey}
 	var size int64
 	if expected != nil {
-		size, e = p.putCopy(putCtx, identity, body)
+		size, e = p.putCopy(putCtx, in.OwnerID, identity, body)
 	} else {
-		size, e = p.receiver.blobs.PutUpload(putCtx, identity, body)
+		size, e = p.receiver.putUpload(putCtx, in.OwnerID, identity, body)
 	}
 	if e != nil {
 		var app *apperr.Error
@@ -408,15 +408,6 @@ type observedUploadStorage struct {
 func (s observedUploadStorage) PutUpload(ctx context.Context, id storage.UploadIdentity, r io.Reader) (int64, error) {
 	start := time.Now()
 	defer func() { s.m.fs.Add(uint64(time.Since(start))) }()
-	if locker, ok := s.PipelineStorage.(interface {
-		LockUpload(uuid.UUID, bool) (func(), error)
-	}); ok {
-		release, err := locker.LockUpload(id.OperationID, false)
-		if err != nil {
-			return 0, err
-		}
-		defer release()
-	}
 	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 		return 0, context.DeadlineExceeded
 	}

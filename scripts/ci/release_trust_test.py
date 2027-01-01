@@ -5,11 +5,13 @@ Only this module redirects the Cosign subprocess to the local test CA.
 """
 import base64
 import copy
+from contextlib import redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import shutil
@@ -23,7 +25,7 @@ from bundle import KIT_FILES
 from compose_release import COMPOSE, REPOSITORY, render, references
 from tools import ROOT, install
 
-REL = trust.Release("v1.0.0", "1" * 40, 42, 1)
+REL = trust.Release("v1.0.1", "1" * 40, 42, 1)
 
 
 def obj(value):
@@ -40,16 +42,18 @@ def desc(media_type, content):
     return {"mediaType": media_type, "digest": oci.sha(content), "size": len(content)}
 
 
-def image_archive(path, role, release):
-    layer = io.BytesIO()
-    with tarfile.open(fileobj=layer, mode="w") as archive:
-        add_file(archive, "app", b"fixture application")
-        add_file(archive, "role", role.encode())
-    layer_bytes = layer.getvalue()
-    layer_descriptor = desc(oci.TAR, layer_bytes)
+def image_archive(path, role, release, docker_save=True):
+    layers = []
+    for name, data in (("app", b"fixture application"), ("role", role.encode())):
+        layer = io.BytesIO()
+        with tarfile.open(fileobj=layer, mode="w") as archive:
+            add_file(archive, name, data)
+        layer_bytes = layer.getvalue()
+        layers.append((desc(oci.TAR, layer_bytes), layer_bytes))
+    layer_descriptors = [descriptor for descriptor, _ in layers]
     config = obj({
         "architecture": "amd64", "os": "linux",
-        "rootfs": {"type": "layers", "diff_ids": [layer_descriptor["digest"]]},
+        "rootfs": {"type": "layers", "diff_ids": [layer["digest"] for layer in layer_descriptors]},
         "config": {"Labels": {"org.opencontainers.image.source": "https://github.com/" + REPOSITORY,
                               "org.opencontainers.image.version": release.version,
                               "org.opencontainers.image.revision": release.revision},
@@ -57,17 +61,32 @@ def image_archive(path, role, release):
     })
     config_descriptor = desc("application/vnd.oci.image.config.v1+json", config)
     manifest = obj({"schemaVersion": 2, "mediaType": oci.OCI_MANIFEST,
-                    "config": config_descriptor, "layers": [layer_descriptor]})
+                    "config": config_descriptor, "layers": layer_descriptors})
     manifest_descriptor = desc(oci.OCI_MANIFEST, manifest)
     tag = "gocloudengine:" + release.version if role == "app" else references(release.version, REPOSITORY)[1]
     with tarfile.open(path, "w:gz" if path.name.endswith(".gz") else "w") as archive:
+        legacy = {"Config": oci.blob_name(config_descriptor["digest"]),
+                  "Layers": [oci.blob_name(layer["digest"]) for layer in layer_descriptors], "RepoTags": [tag]}
+        if docker_save:
+            # Docker 29.9.3 classic image store shape from failed run 50525667506.
+            for name in ("blobs", "blobs/sha256"):
+                entry = tarfile.TarInfo(name)
+                entry.type = tarfile.DIRTYPE
+                archive.addfile(entry)
+            repository, version = tag.rsplit(":", 1)
+            manifest_descriptor["annotations"] = {
+                "io.containerd.image.name": "docker.io/library/" + tag if role == "app" else tag,
+                "org.opencontainers.image.ref.name": version,
+            }
+            legacy["LayerSources"] = {layer["digest"]: layer for layer in layer_descriptors}
         add_file(archive, "oci-layout", obj({"imageLayoutVersion": "1.0.0"}))
-        add_file(archive, "index.json", obj({"schemaVersion": 2, "manifests": [manifest_descriptor]}))
-        add_file(archive, "manifest.json", obj([{"Config": oci.blob_name(config_descriptor["digest"]),
-            "Layers": [oci.blob_name(layer_descriptor["digest"])], "RepoTags": [tag]}]))
-        for descriptor, data in ((manifest_descriptor, manifest), (config_descriptor, config),
-                                 (layer_descriptor, layer_bytes)):
+        add_file(archive, "index.json", obj({"schemaVersion": 2, "mediaType": oci.OCI_INDEX,
+                                             "manifests": [manifest_descriptor]}))
+        add_file(archive, "manifest.json", obj([legacy]))
+        for descriptor, data in [(manifest_descriptor, manifest), (config_descriptor, config), *layers]:
             add_file(archive, oci.blob_name(descriptor["digest"]), data)
+        if docker_save:
+            add_file(archive, "repositories", obj({repository: {version: layer_descriptors[-1]["digest"][7:]}}))
     return oci.archive_image(path, tag)
 
 
@@ -224,8 +243,8 @@ class ReleaseFixtures(unittest.TestCase):
         self.assertEqual(predicate, trust.predicate(REL, self.build, self.producer, self.artifact))
 
     def test_modified_artifact(self):
-        for name in ("app-linux-amd64", "compose.yaml", "gocloudengine-v1.0.0-linux-amd64.tar.gz",
-                     "gocloudengine-db-v1.0.0-linux-amd64.tar"):
+        for name in ("app-linux-amd64", "compose.yaml", f"gocloudengine-{REL.version}-linux-amd64.tar.gz",
+                     f"gocloudengine-db-{REL.version}-linux-amd64.tar"):
             with self.subTest(name=name):
                 path = self.directory / name
                 original = path.read_bytes()
@@ -248,7 +267,7 @@ class ReleaseFixtures(unittest.TestCase):
 
     def test_wrong_repository_sha_ref_trigger_and_run(self):
         for number, value in ((12, "https://github.com/other/repo"), (13, "2" * 40),
-                              (14, "refs/tags/v1.0.1"), (20, "workflow_dispatch"),
+                              (14, "refs/tags/v1.0.0"), (20, "workflow_dispatch"),
                               (21, "https://github.com/" + REPOSITORY + "/actions/runs/43/attempts/1"),
                               (21, "https://github.com/" + REPOSITORY + "/actions/runs/42/attempts/2"),
                               (22, "public"), (11, "self-hosted")):
@@ -258,7 +277,7 @@ class ReleaseFixtures(unittest.TestCase):
 
     def test_wrong_version_signed_predicate(self):
         predicate = trust.predicate(REL, self.build, self.producer, self.artifact)
-        predicate["buildDefinition"]["externalParameters"]["version"] = "v1.0.1"
+        predicate["buildDefinition"]["externalParameters"]["version"] = "v1.0.0"
         self.sign(predicate=predicate)
         self.rejects()
 
@@ -307,7 +326,7 @@ class ReleaseFixtures(unittest.TestCase):
         pins = tuple(self.images[role]["manifest_digest"] for role in ("app", "db"))
         pinned = oci.pinned_compose((self.directory / "compose.yaml").read_bytes(), REL.version, pins)
         app, db = references(REL.version, REPOSITORY)
-        services = dict.fromkeys(("app", "secrets-init", "setup-token"), app + "@" + pins[0])
+        services = dict.fromkeys(("app", "secrets-init"), app + "@" + pins[0])
         services.update(dict.fromkeys(("db", "db-bootstrap", "db-grants", "migrate", "backup", "restore"), db + "@" + pins[1]))
         if wrong_role:
             services["migrate"], services["app"] = services["app"], services["migrate"]
@@ -337,6 +356,26 @@ class ReleaseFixtures(unittest.TestCase):
     def test_incorrect_stack_service_mapping(self):
         self.make_registry_map(wrong_role=True)
         self.rejects(lambda: trust.verify_registry_map(self.directory, REL))
+
+    def test_export_verified_online_compose(self):
+        record = self.make_registry_map()
+        registry = Mock()
+        registry.image.side_effect = lambda repo, *_: record["images"]["db" if repo.endswith("-db") else "app"]
+        registry.stack.return_value = record["images"]["stack"]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "compose.yaml"
+            digest = trust.export_compose(self.directory, REL, output, registry)
+            self.assertEqual(digest, record["images"]["stack"]["layer"]["digest"])
+            self.assertEqual(oci.sha(output.read_bytes()), digest)
+            self.assertEqual(output.read_bytes(), oci.pinned_compose(
+                (self.directory / "compose.yaml").read_bytes(), REL.version,
+                tuple(record["images"][role]["manifest_digest"] for role in ("app", "db"))))
+            self.rejects(lambda: trust.export_compose(self.directory, REL, output, registry))
+            self.rejects(lambda: trust.export_compose(self.directory, REL, self.directory / "online.yaml", registry))
+            output.unlink()
+            (self.directory / trust.OCI_SIGNATURE).unlink()
+            self.rejects(lambda: trust.export_compose(self.directory, REL, output, registry))
+            self.assertFalse(output.exists())
 
     def test_missing_oci_signature(self):
         self.make_registry_map()
@@ -373,6 +412,17 @@ class ReleaseFixtures(unittest.TestCase):
             wrong_jobs["jobs"][-1][key] = value
             with patch.object(trust, "gh_json", side_effect=[run, wrong_jobs]):
                 self.rejects(lambda: trust.producer_run(REL, completed=True))
+        for conclusion in ("failure", "skipped", None):
+            with self.subTest(archive_gate=conclusion):
+                wrong_jobs = copy.deepcopy(response)
+                steps = wrong_jobs["jobs"][-1]["steps"]
+                step, = [step for step in steps if step["name"] == "Verify exported release archives"]
+                if conclusion is None:
+                    steps.remove(step)
+                else:
+                    step["conclusion"] = conclusion
+                with patch.object(trust, "gh_json", side_effect=[run, wrong_jobs]):
+                    self.rejects(lambda: trust.producer_run(REL, completed=True))
         jobs[-1]["steps"][0]["conclusion"] = "failure"
         with patch.object(trust, "gh_json", side_effect=[run, response]):
             self.rejects(lambda: trust.producer_run(REL, completed=True))
@@ -391,6 +441,55 @@ class ReleaseFixtures(unittest.TestCase):
         with patch.object(trust, "gh_json", return_value=wrong), patch.object(trust, "execute") as spy:
             self.rejects(lambda: trust.download_artifact(REL, "payload", 99, self.directory / "never"))
             spy.assert_not_called()
+
+    def test_build_only_archive_gate_uses_signed_payload_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dist = Path(temp)
+            deployment = dist / "deployment"
+            deployment.mkdir()
+            for name in REL.payload() - {"release-build.json", "db-image.json"}:
+                target = deployment if name in ("compose.yaml", "image.json") or name.endswith(
+                    ("-image.tar.gz", "-install.tar.gz", "-amd64.tar")) else dist
+                shutil.copyfile(self.directory / name, target / name)
+            before = {p.relative_to(dist): oci.file_hash(p) for p in dist.rglob("*") if p.is_file()}
+            with patch.object(trust, "command", side_effect=[REL.revision, ""]):
+                self.assertEqual(trust.verify_candidate(dist, REL.version, REL.revision), self.images)
+            args = ["release_trust.py", "verify-candidate", "--directory", str(dist), "--version", REL.version,
+                    "--revision", REL.revision, "--run-id", str(REL.run), "--run-attempt", str(REL.attempt)]
+            with patch.object(sys, "argv", args), patch.object(trust, "command", side_effect=[REL.revision, ""]), \
+                 redirect_stdout(io.StringIO()) as output:
+                trust.main()
+            report, verdict = output.getvalue().splitlines()
+            self.assertEqual(verdict, "PASS: verify-candidate")
+            self.assertEqual(json.loads(report), {"version": REL.version, "revision": REL.revision,
+                                                 "run_id": REL.run, "run_attempt": REL.attempt, "images": self.images})
+            self.assertEqual(before, {p.relative_to(dist): oci.file_hash(p) for p in dist.rglob("*") if p.is_file()})
+            with patch.object(trust, "command", side_effect=[REL.revision, " M go.mod"]):
+                with self.assertRaisesRegex(ValueError, "clean approved source"):
+                    trust.verify_candidate(dist, REL.version, REL.revision)
+            db = deployment / f"gocloudengine-db-{REL.version}-linux-amd64.tar"
+            with tarfile.open(db, "a") as archive:
+                add_file(archive, "unexpected", b"extra")
+            with patch.object(trust, "command", side_effect=[REL.revision, ""]):
+                with self.assertRaisesRegex(ValueError, "unexpected OCI archive entry"):
+                    trust.verify_candidate(dist, REL.version, REL.revision)
+
+    def test_dispatch_cannot_prepare_or_sign(self):
+        environment = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": REPOSITORY,
+                       "GITHUB_SHA": REL.revision, "GITHUB_REF": REL.ref,
+                       "GITHUB_WORKFLOW_REF": REPOSITORY + "/" + trust.BUILD_WORKFLOW + "@" + REL.ref,
+                       "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "yaretsuo",
+                       "GITHUB_TRIGGERING_ACTOR": "yaretsuo", "GITHUB_RUN_ID": str(REL.run),
+                       "GITHUB_RUN_ATTEMPT": str(REL.attempt), "GITHUB_JOB": "candidate"}
+        target = self.directory / "never"
+        with patch.dict(os.environ, environment, clear=True), patch.object(trust, "download_artifact") as download:
+            with self.assertRaisesRegex(ValueError, "unexpected signing workflow context"):
+                trust.prepare(self.directory, target, REL)
+            os.environ["GITHUB_JOB"] = "sign"
+            with self.assertRaisesRegex(ValueError, "unexpected signing workflow context"):
+                trust.sign_build(target, REL, 1)
+            download.assert_not_called()
+        self.assertFalse(target.exists())
 
     def test_remote_tag_exact_commit_and_annotated_tag(self):
         ref = {"ref": REL.ref, "object": {"type": "tag", "sha": "2" * 40}}
@@ -430,7 +529,11 @@ class ReleaseFixtures(unittest.TestCase):
                 return self.ca.verify(args, **kwargs)
             calls.append(args[2])
             if args[2] == "create":
-                self.assertEqual(args[args.index("--notes") + 1], trust.release_notes(REL))
+                notes = args[args.index("--notes") + 1]
+                self.assertTrue(notes.startswith(trust.release_notes(REL) + "\n\n"))
+                compose = notes.split("```yaml\n", 1)[1].split("```", 1)[0].encode()
+                self.assertEqual(oci.sha(compose), record["images"]["stack"]["layer"]["digest"])
+                self.assertIn(record["images"]["stack"]["layer"]["digest"], notes)
             if args[2] == "download":
                 dest = Path(args[args.index("--dir") + 1])
                 for path in self.directory.iterdir():
@@ -479,10 +582,10 @@ class ReleaseNotesMetadata(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="gce-release-notes-") as temp, patch.object(trust, "ROOT", Path(temp)):
             path = Path(temp) / "docs/RELEASE_NOTES.md"
             path.parent.mkdir()
-            path.write_text("# Notes\n\n## v1.0.0\n\nStable notes.\n\n### Recovery\nDetails.\n\n## v1.0.0-rc.5\nHistorical notes.\n")
+            path.write_text("# Notes\n\n## v1.0.1\n\nStable notes.\n\n### Recovery\nDetails.\n\n## v1.0.0\nUnpublished.\n\n## v1.0.0-rc.5\nHistorical notes.\n")
             self.assertEqual(trust.release_notes(REL), "Stable notes.\n\n### Recovery\nDetails.")
-            for content in ("## v1.0.0-rc.5\nHistorical notes.\n", "## v1.0.0\n\n",
-                            "## v1.0.0\nFirst.\n## v1.0.0\nSecond.\n"):
+            for content in ("## v1.0.0\nUnpublished.\n", "## v1.0.1\n\n",
+                            "## v1.0.1\nFirst.\n## v1.0.1\nSecond.\n"):
                 with self.subTest(content=content), patch.object(trust, "expected_source"), patch.object(trust, "Registry") as registry:
                     path.write_text(content)
                     with self.assertRaisesRegex(ValueError, "missing or ambiguous release notes"):
@@ -564,6 +667,83 @@ class WorkflowPathCompatibility(unittest.TestCase):
                              (REL.version, REL.ref), "finalizer workflow did not succeed")
 
 
+class DockerArchiveCompatibility(unittest.TestCase):
+    def test_actual_docker_save_format(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for role, filename in (("app", "app.tar.gz"), ("db", "db.tar")):
+                with self.subTest(role=role):
+                    path = Path(temp) / filename
+                    expected = image_archive(path, role, REL, docker_save=False)
+                    self.assertEqual(image_archive(path, role, REL), expected)
+
+    def test_repositories_must_match_verified_graph(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "image.tar"
+            tag = "gocloudengine:" + REL.version
+            graph = image_archive(path, "app", REL, docker_save=False)
+            original = path.read_bytes()
+            last = graph["layers"][-1]["digest"][7:]
+            valid = {"gocloudengine": {REL.version: last}}
+            cases = [
+                ("wrong repository", obj({"other": {REL.version: last}})),
+                ("wrong version", obj({"gocloudengine": {"v1.0.0": last}})),
+                ("wrong layer", obj({"gocloudengine": {REL.version: graph["layers"][0]["digest"][7:]}})),
+                ("extra tag", obj({"gocloudengine": {REL.version: last, "latest": last}})),
+                ("extra repository", obj({**valid, "other": {REL.version: last}})),
+                ("malformed JSON", b"{"),
+                ("duplicate key", b'{"gocloudengine":{},' + obj(valid)[1:]),
+                ("oversized", b" " * (oci.MAX_JSON + 1)),
+            ]
+            for name, data in cases:
+                with self.subTest(name=name):
+                    path.write_bytes(original)
+                    with tarfile.open(path, "a") as archive:
+                        add_file(archive, "repositories", data)
+                    with self.assertRaises(ValueError):
+                        oci.archive_image(path, tag)
+
+    def test_repositories_does_not_allow_unsafe_members(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "image.tar"
+            tag = "gocloudengine:" + REL.version
+            graph = image_archive(path, "app", REL, docker_save=False)
+            original = path.read_bytes()
+            valid = obj({"gocloudengine": {REL.version: graph["layers"][-1]["digest"][7:]}})
+            cases = [("repositories", tarfile.SYMTYPE), ("repositories", tarfile.LNKTYPE),
+                     ("repositories", tarfile.DIRTYPE), ("../repositories", tarfile.REGTYPE),
+                     ("/repositories", tarfile.REGTYPE), ("unexpected", tarfile.REGTYPE)]
+            for name, kind in cases:
+                with self.subTest(name=name, kind=kind):
+                    path.write_bytes(original)
+                    with tarfile.open(path, "a") as archive:
+                        entry = tarfile.TarInfo(name)
+                        entry.type = kind
+                        entry.linkname = "manifest.json"
+                        archive.addfile(entry)
+                    with self.assertRaises(ValueError):
+                        oci.archive_image(path, tag)
+            path.write_bytes(original)
+            with tarfile.open(path, "a") as archive:
+                add_file(archive, "repositories", valid)
+                add_file(archive, "repositories", valid)
+            with self.assertRaises(ValueError):
+                oci.archive_image(path, tag)
+
+    def test_valid_repositories_cannot_hide_modified_layer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "image.tar"
+            graph = image_archive(path, "app", REL)
+            with tarfile.open(path) as archive:
+                layer = archive.getmember(oci.blob_name(graph["layers"][-1]["digest"]))
+            with path.open("r+b") as output:
+                output.seek(layer.offset_data)
+                value = output.read(1)
+                output.seek(layer.offset_data)
+                output.write(bytes([value[0] ^ 1]))
+            with self.assertRaisesRegex(ValueError, "archive layer hash mismatch"):
+                oci.archive_image(path, "gocloudengine:" + REL.version)
+
+
 class OCITransport(unittest.TestCase):
     def test_explicit_isolated_registry_config(self):
         with tempfile.TemporaryDirectory(prefix="gce-registry-config-") as temp, \
@@ -592,9 +772,9 @@ class OCITransport(unittest.TestCase):
             subprocess.run([oras, "blob", "fetch", "--oci-layout", "--output", str(path / "fetched"),
                             layout + "@" + layer["digest"]], check=True, stdout=subprocess.PIPE)
             self.assertEqual((path / "fetched").read_bytes(), (path / "compose.yaml").read_bytes())
-            subprocess.run([oras, "tag", "--oci-layout", layout + "@" + digest, "v1.0.0"],
+            subprocess.run([oras, "tag", "--oci-layout", layout + "@" + digest, REL.version],
                            check=True, stdout=subprocess.PIPE)
-            self.assertEqual(raw, subprocess.check_output([oras, "manifest", "fetch", "--oci-layout", layout + ":v1.0.0"]))
+            self.assertEqual(raw, subprocess.check_output([oras, "manifest", "fetch", "--oci-layout", layout + ":" + REL.version]))
 
     def test_real_image_graph_by_digest(self):
         with tempfile.TemporaryDirectory(prefix="gce-oci-image-") as temp:

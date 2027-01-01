@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("backup", ROOT / "scripts/backup.py")
@@ -71,6 +72,65 @@ class BackupVerification(unittest.TestCase):
         self.assertIn("objects/.tmp/uploads/pending/attempt", hashes)
         self.assertEqual(len(list(backup.rows(self.root / "journal.csv"))), 3)
 
+    def test_versions_and_replacement_identity(self):
+        for op in self.journal:
+            op.update(session_request_id="", replace_file_id="")
+        key = "ef/ab/12345678-1234-1234-1234-123456789abc"
+        self.files[0].update(file_id="file", current_version_id="v2", archived_at="2026-01-01")
+        self.files.append(dict(self.files[0], id="v2", storage_key=key, archived_at="", upload_operation_id="replacement"))
+        self.journal.append(dict(self.journal[0], id="replacement", storage_key=key, file_id="v2", replace_file_id="file"))
+        with tarfile.open(self.root / "storage.tar", "a") as archive:
+            obj = tarfile.TarInfo("objects/" + key)
+            obj.size = len(self.body)
+            archive.addfile(obj, io.BytesIO(self.body))
+        self.write_rows()
+        for version in (21, 22, 23):
+            self.seal(version)
+            backup.verify(self.root)
+        self.journal[-1]["replace_file_id"] = "foreign"
+        self.write_rows()
+        self.seal(22)
+        with self.assertRaisesRegex(ValueError, "invariant"):
+            backup.verify(self.root)
+        self.journal[-1]["replace_file_id"] = "file"
+        self.write_rows()
+        self.archive(name="objects/" + key)
+        self.seal(21)
+        with self.assertRaisesRegex(ValueError, "missing/corrupt blob"):
+            backup.verify(self.root)
+
+    def test_key_invalidation_precedes_runtime_grants(self):
+        for op in self.journal:
+            op.update(session_request_id="", replace_file_id="", api_key_id="")
+        self.files[0].update(file_id="file", current_version_id="file", archived_at="")
+        self.write_rows()
+        self.seal(23)
+        deployment = Mock(spec=backup.Deployment)
+        deployment.storage.return_value = b""
+        deployment.restored_storage_hashes.return_value = backup.verify(self.root)
+        steps = []
+
+        def sql(query):
+            if query == backup.VERSIONS_SQL:
+                return (self.root / "files.csv").read_bytes()
+            if query == backup.JOURNAL_SQL:
+                steps.append("original journal")
+                return (self.root / "journal.csv").read_bytes()
+            if "schema_migrations" in query:
+                return b"23:false"
+            if "personal_api_keys" in query:
+                self.assertIn("revocation_reason='restore'", query)
+                self.assertIn("DELETE FROM public.personal_api_keys", query)
+                self.assertIn("TRUNCATE public.refresh_tokens", query)
+                steps.append("invalidate")
+            return b"0"
+
+        deployment.sql.side_effect = sql
+        deployment.compose.side_effect = lambda *args: steps.append(args[-1])
+        backup.restore(deployment, self.root)
+        self.assertEqual(steps, ["db", "db-bootstrap", "version", "original journal",
+                                 "invalidate", "db-bootstrap", "fsck"])
+
     def test_corrupt_dump(self):
         (self.root / "database.dump").write_bytes(b"damaged")
         with self.assertRaisesRegex(ValueError, "artifact SHA-256"):
@@ -126,7 +186,7 @@ class BackupVerification(unittest.TestCase):
         hashes = backup.verify(self.root)
         self.assertEqual(hashes[extra.name], hashes[extra.linkname])
 
-    def test_resumable_prefix_is_verified_in_schema_15_and_16(self):
+    def test_resumable_prefix_is_verified_in_supported_schemas(self):
         operation = "01234567-1234-1234-1234-123456789abc"
         key = "ef/ab/" + operation
         chunk = 1 << 20
@@ -140,7 +200,7 @@ class BackupVerification(unittest.TestCase):
                                chunk_bytes=chunk, prefix_sha256="\\x" + prefix)
         self.write_rows()
 
-        for version in (15, 16):
+        for version in (15, 16, 19, 20):
             with self.subTest(version=version):
                 for payload in (body, b"y" + body[1:]):
                     self.archive()
@@ -230,10 +290,26 @@ class ComposeContracts(unittest.TestCase):
         self.assertEqual(app["environment"]["APP_UNIX_SOCKET"], "/run/gce/backend.sock")
         self.assertFalse(app["volumes"][1]["bind"]["create_host_path"])
 
-    def test_dev_compose_still_renders_with_original_ports(self):
-        services = self.config("docker-compose.yml")["services"]
-        self.assertEqual(services["app"]["ports"][0]["target"], 8080)
-        self.assertEqual(services["db"]["ports"][0]["host_ip"], "127.0.0.1")
+    def test_web_port_and_origin(self):
+        self.env.update(GCE_APP_IMAGE="gocloudengine:b2-test", GCE_DB_IMAGE="gocloudengine-db:b2-test")
+        for key in ("PUBLIC_BASE_URL", "GCE_PORT", "GCE_PUBLIC_URL"):
+            self.env.pop(key, None)
+        for port, origin in (("", ""), ("8080", ""), ("19123", ""),
+                             ("18473", "http://127.0.0.1:19000"), ("19123", "https://cloud.example.org")):
+            self.env.update(GCE_PORT=port, GCE_PUBLIC_URL=origin)
+            published = port or "18473"
+            for filename in ("docker-compose.yml", "deploy/oci/compose.yaml"):
+                with self.subTest(profile=filename, port=port, origin=origin):
+                    services = self.config(filename)["services"]
+                    app = services["app"]
+                    binding, = app["ports"]
+                    self.assertEqual(binding["target"], 8080)
+                    self.assertEqual(binding["host_ip"], "127.0.0.1")
+                    self.assertEqual(binding["published"], published)
+                    self.assertEqual(app["environment"]["PUBLIC_BASE_URL"],
+                                     origin or f"http://127.0.0.1:{published}")
+                    if filename == "docker-compose.yml":
+                        self.assertEqual(services["db"]["ports"][0]["host_ip"], "127.0.0.1")
 
     def test_dev_service_env_file_remains_required(self):
         (self.root / ".env").unlink()

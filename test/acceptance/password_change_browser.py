@@ -13,7 +13,7 @@ SECRET = "JBSWY3DPEHPK3PXP"
 CHANGE = "**/api/v1/auth/password/change"
 
 
-def sign_in(page, url, email, password, code=None, destination="/files"):
+def sign_in(page, url, email, password, code=None, destination="/"):
     expect(page.locator("#login-form:not([inert])")).to_be_visible()
     page.locator("#email").fill(email)
     page.locator("#password").fill(password)
@@ -202,7 +202,7 @@ def verify_account(browser, url, enabled, screenshot):
             time.sleep(max(0, change_step * 30 + 0.1 - time.time()))
             page.locator("#totp").fill(totp(SECRET, change_step + 1))
             page.locator("#totp").press("Enter")
-            page.wait_for_url(url + "/files")
+            page.wait_for_url(url + "/")
         else:
             sign_in(page, url, email, NEW)
         assert not errors, errors

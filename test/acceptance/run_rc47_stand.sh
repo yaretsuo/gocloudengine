@@ -53,9 +53,12 @@ for ((i=0; i<100; i++)); do
   if grep -q 'server listening' app.log && curl -fsS "$url/readyz" >/dev/null 2>&1; then break; fi
   sleep .1
 done
-grep -q 'server listening' app.log && curl -fsS "$url/readyz" >/dev/null || { cat app.log >&2; exit 1; }
+if ! grep -q 'server listening' app.log || ! curl -fsS "$url/readyz" >/dev/null; then
+  cat app.log >&2
+  exit 1
+fi
 setup_status=$(curl -sS -o /dev/null -w '%{http_code}' --data-urlencode "token=$token" \
-  --data-urlencode "email=$admin" --data-urlencode "password=$admin_password" "$url/setup")
+  --data-urlencode "email=$admin" --data-urlencode "password=$admin_password" --data-urlencode "confirm_password=$admin_password" "$url/setup")
 [[ $setup_status == 303 ]] || { printf 'Setup returned HTTP %s\n' "$setup_status" >&2; exit 1; }
 printf '%s\n' "$user_password" | "${app_env[@]}" ./app user create --email "$user" --password-stdin >/dev/null
 

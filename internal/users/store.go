@@ -18,6 +18,7 @@ type Store interface {
 	ByEmail(ctx context.Context, email string) (User, error)
 	ByID(ctx context.Context, id uuid.UUID) (User, error)
 	Profile(ctx context.Context, id uuid.UUID) (Profile, error)
+	SetStartPage(ctx context.Context, id uuid.UUID, page string) error
 	SetOTPSecretPending(ctx context.Context, id uuid.UUID, secret string) error
 	ActivateOTPSecret(ctx context.Context, id uuid.UUID, pendingSecret string) error
 }
@@ -71,7 +72,7 @@ func (s *PostgresStore) ByEmail(ctx context.Context, email string) (User, error)
 	const query = `
 		SELECT ` + authColumns + `
 		FROM users
-		WHERE email = $1`
+		WHERE email = $1 AND deletion_started_at IS NULL`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, email))
 }
 
@@ -79,7 +80,7 @@ func (s *PostgresStore) ByID(ctx context.Context, id uuid.UUID) (User, error) {
 	const query = `
 		SELECT ` + authColumns + `
 		FROM users
-		WHERE id = $1`
+		WHERE id = $1 AND deletion_started_at IS NULL`
 	return s.scanUser(s.db.QueryRowContext(ctx, query, id))
 }
 
@@ -130,16 +131,16 @@ func (s *PostgresStore) ActivateOTPSecret(ctx context.Context, id uuid.UUID, pen
 func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, error) {
 	const query = `
 		SELECT u.id, u.email, u.quota_bytes, u.created_at,
-		       COALESCE((SELECT sum(size) FROM files WHERE owner_id=u.id), 0),
+		       COALESCE((SELECT sum(size) FROM file_versions WHERE owner_id=u.id), 0),
 		       LEAST(COALESCE((SELECT sum(reserved_bytes) FROM upload_operations
 		                     WHERE owner_id=u.id AND state='pending'),0),9223372036854775807)::bigint,
-		       COALESCE(u.otp_secret,'') <> ''
+		       COALESCE(u.otp_secret,'') <> '', u.start_page
 		FROM users u
-		WHERE u.id = $1`
+		WHERE u.id = $1 AND u.deletion_started_at IS NULL`
 
 	var p Profile
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
-		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes, &p.ReservedBytes, &p.TOTPEnabled,
+		&p.ID, &p.Email, &p.QuotaBytes, &p.CreatedAt, &p.UsedBytes, &p.ReservedBytes, &p.TOTPEnabled, &p.StartPage,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Profile{}, apperr.NotFound("user not found")
@@ -148,6 +149,23 @@ func (s *PostgresStore) Profile(ctx context.Context, id uuid.UUID) (Profile, err
 		return Profile{}, fmt.Errorf("load user profile: %w", err)
 	}
 	return p, nil
+}
+
+// SetStartPage changes only the preference, preserving active sessions.
+func (s *PostgresStore) SetStartPage(ctx context.Context, id uuid.UUID, page string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE users SET start_page = $2
+		WHERE id = $1 AND deletion_started_at IS NULL`, id, page)
+	if err != nil {
+		return fmt.Errorf("update start page: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count updated profiles: %w", err)
+	}
+	if n == 0 {
+		return apperr.NotFound("user not found")
+	}
+	return nil
 }
 
 func (s *PostgresStore) scanUser(row *sql.Row) (User, error) {

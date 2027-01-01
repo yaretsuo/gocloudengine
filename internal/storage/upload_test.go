@@ -344,3 +344,30 @@ func TestUploadProcessCrashAroundPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestCommittedStageCleanupRequiresPurgedObjectAndPreservesUnknownEntries(t *testing.T) {
+	l, _, id := uploadLocal(t)
+	_, err := l.PutUpload(t.Context(), id, strings.NewReader("committed"))
+	require.NoError(t, err)
+	tmp, err := l.uploadTemp(id)
+	require.NoError(t, err)
+	require.NoError(t, l.root.MkdirAll(filepath.Dir(tmp), 0o750))
+	require.NoError(t, l.root.WriteFile(tmp, []byte("residual"), 0o600))
+	unknown := filepath.Join(filepath.Dir(tmp), "unrecognized")
+	require.NoError(t, l.root.WriteFile(unknown, []byte("keep"), 0o600))
+	require.ErrorIs(t, l.DeleteCommittedUploadStage(t.Context(), id), ErrStageIntegrity)
+	_, err = l.Stat(t.Context(), id.Key)
+	require.NoError(t, err)
+	_, err = l.root.Stat(tmp)
+	require.NoError(t, err)
+	require.NoError(t, l.Delete(t.Context(), id.Key))
+	require.NoError(t, l.DeleteCommittedUploadStage(t.Context(), id))
+	_, err = l.root.Stat(tmp)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = l.root.Stat(unknown)
+	require.NoError(t, err)
+	require.ErrorIs(t, l.VerifyAccountUploadCleanup(t.Context(), id), ErrStageIntegrity)
+	require.NoError(t, l.root.Remove(unknown))
+	require.NoError(t, l.DeleteCommittedUploadStage(t.Context(), id))
+	require.NoError(t, l.VerifyAccountUploadCleanup(t.Context(), id))
+}

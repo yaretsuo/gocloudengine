@@ -68,8 +68,9 @@ func auditRequest(r *http.Request) (auditFilters, error) {
 	f := auditFilters{limit: limit, action: Action(query.Get("action"))}
 	if query.Has("action") {
 		switch f.action {
-		case ActionCreateUser, ActionUpdateUser, ActionResetPassword, ActionChangePassword, ActionRevokeSessions,
-			ActionRevokeSession, ActionBootstrapAdmin, ActionPromoteAdmin, ActionRecoverAdminTOTP:
+		case ActionCreateUser, ActionUpdateUser, ActionDeleteUser, ActionResetPassword, ActionChangePassword, ActionRevokeSessions,
+			ActionRevokeSession, ActionBootstrapAdmin, ActionPromoteAdmin, ActionRecoverAdminTOTP,
+			"create_api_key", "revoke_api_key", "invalidate_api_key", "invalidate_restored_key":
 		default:
 			return f, apperr.Validation("invalid audit action")
 		}
@@ -131,14 +132,16 @@ type auditChanges struct {
 }
 
 type auditView struct {
-	OperationID uuid.UUID     `json:"operation_id"`
-	OccurredAt  time.Time     `json:"occurred_at"`
-	Source      Source        `json:"source"`
-	Action      Action        `json:"action"`
-	ActorID     *uuid.UUID    `json:"actor_id"`
-	TargetID    uuid.UUID     `json:"target_id"`
-	FamilyID    *uuid.UUID    `json:"family_id,omitempty"`
-	Changes     *auditChanges `json:"changes,omitempty"`
+	APIKeyID          *uuid.UUID    `json:"api_key_id,omitempty"`
+	APIKeyPermissions *int          `json:"api_key_permissions,omitempty"`
+	OperationID       uuid.UUID     `json:"operation_id"`
+	OccurredAt        time.Time     `json:"occurred_at"`
+	Source            Source        `json:"source"`
+	Action            Action        `json:"action"`
+	ActorID           *uuid.UUID    `json:"actor_id"`
+	TargetID          uuid.UUID     `json:"target_id"`
+	FamilyID          *uuid.UUID    `json:"family_id,omitempty"`
+	Changes           *auditChanges `json:"changes,omitempty"`
 }
 
 type auditPage struct {
@@ -165,7 +168,7 @@ func (s *Service) auditHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) listAudit(ctx context.Context, f auditFilters) (auditPage, error) {
 	// Keep the predicates indexable even when PostgreSQL reuses a generic
 	// plan. Every caller-supplied value goes through a bind parameter.
-	const selectAudit = `SELECT id,occurred_at,source,action,actor_id,target_id,family_id,
+	const selectAudit = `SELECT id,occurred_at,source,action,actor_id,target_id,family_id,api_key_id,api_key_permissions,
 		old_email,new_email,old_role,new_role,old_blocked,new_blocked,old_quota_bytes,new_quota_bytes
 		FROM admin_audit WHERE true`
 	clauses := make([]string, 0, 8)
@@ -211,7 +214,7 @@ func (s *Service) listAudit(ctx context.Context, f auditFilters) (auditPage, err
 		}
 		var e auditView
 		var c auditChanges
-		if err := rows.Scan(&e.OperationID, &e.OccurredAt, &e.Source, &e.Action, &e.ActorID, &e.TargetID, &e.FamilyID,
+		if err := rows.Scan(&e.OperationID, &e.OccurredAt, &e.Source, &e.Action, &e.ActorID, &e.TargetID, &e.FamilyID, &e.APIKeyID, &e.APIKeyPermissions,
 			&c.OldEmail, &c.NewEmail, &c.OldRole, &c.NewRole, &c.OldBlocked, &c.NewBlocked, &c.OldQuota, &c.NewQuota); err != nil {
 			return auditPage{}, err
 		}
@@ -219,7 +222,7 @@ func (s *Service) listAudit(ctx context.Context, f auditFilters) (auditPage, err
 		switch e.Action {
 		case ActionCreateUser, ActionBootstrapAdmin:
 			e.Changes = &auditChanges{NewEmail: c.NewEmail, NewRole: c.NewRole, NewQuota: c.NewQuota}
-		case ActionUpdateUser:
+		case ActionUpdateUser, ActionDeleteUser:
 			e.Changes = &c
 		case ActionPromoteAdmin:
 			e.Changes = &auditChanges{OldRole: c.OldRole, NewRole: c.NewRole}

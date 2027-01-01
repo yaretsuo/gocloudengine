@@ -1,0 +1,42 @@
+{{define "auth-head"}}
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="color-scheme" content="light dark">
+	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+	<script src="/static/js/theme-init.js"></script>
+	<link rel="stylesheet" href="/static/vendor/tailwind.min.css">
+	<link rel="stylesheet" href="/static/css/app.css">
+	<link rel="stylesheet" href="/static/css/auth.css">
+{{end}}
+
+{{define "icon"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#{{.}}"></use></svg>{{end}}
+
+{{define "auth-side"}}
+	<button id="theme-toggle" type="button" class="icon-btn" aria-label="{{.Text "Dark theme" "Тёмная тема"}}">
+		<span class="theme-icon-sun">{{template "icon" "sun"}}</span>
+		<span class="theme-icon-moon">{{template "icon" "moon"}}</span>
+	</button>
+	<aside class="identity">
+		<div class="identity-content">
+			{{template "brand"}}
+			<p>{{if .Wizard}}{{.Text "Your private cloud. Simple and secure." "Личное облако. Просто и безопасно."}}{{else}}Lightweight. Smooth. Private.{{end}}</p>
+			<ul class="benefits">
+				<li>
+					<span class="benefit-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zm0 5 10 5 10-5M2 17l10 5 10-5"/></svg></span>
+					{{if .Wizard}}<div><strong>{{.Text "Storage and access" "Хранение и доступ"}}</strong>{{.Text "Keep your files on your own server" "Ваши файлы на собственном сервере"}}</div>
+					{{else}}<div>{{.Text "All your files" "Ваши файлы"}}<br>{{.Text "in one place" "в одном месте"}}</div>{{end}}
+				</li>
+				<li>
+					<span class="benefit-icon">{{template "icon" "shield-check"}}</span>
+					{{if .Wizard}}<div><strong>{{.Text "Privacy" "Приватность"}}</strong>{{.Text "Choose who can access your data" "Вы решаете, кому доступны данные"}}</div>
+					{{else}}<div>{{.Text "Secure" "Безопасный"}}<br>{{.Text "access" "доступ"}}</div>{{end}}
+				</li>
+				<li>
+					<span class="benefit-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M14 2 3 14h8l-1 8 11-12h-8Z"/></svg></span>
+					{{if .Wizard}}<div><strong>{{.Text "Quick setup" "Лёгкий запуск"}}</strong>{{.Text "Deploy with Docker Compose" "Развёртывание через Docker Compose"}}</div>
+					{{else}}<div>{{.Text "Simple" "Простой"}}<br>{{.Text "setup" "запуск"}}</div>{{end}}
+				</li>
+			</ul>
+		</div>
+	</aside>
+{{end}}

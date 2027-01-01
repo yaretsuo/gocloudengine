@@ -26,6 +26,16 @@ type fakeStore struct {
 	foldersErr  error
 }
 
+func (*fakeStore) HistoryKeys(context.Context, FileRef) ([]string, error) { return nil, nil }
+func (*fakeStore) DueVersions(context.Context) ([]FileRef, error)         { return nil, nil }
+func (*fakeStore) ClaimVersion(context.Context, FileRef) (bool, error)    { panic("unexpected claim") }
+func (*fakeStore) LockedVersion(context.Context, FileRef) (string, error) {
+	panic("unexpected version read")
+}
+func (*fakeStore) DeleteVersion(context.Context, uuid.UUID, uuid.UUID) error {
+	panic("unexpected version delete")
+}
+
 func (s *fakeStore) WithTx(database.Querier) Store { return s }
 
 func (s *fakeStore) ExpiredFiles(_ context.Context, _ time.Time, after *VictimCursor, limit int) ([]FileRef, error) {

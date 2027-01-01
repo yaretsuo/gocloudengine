@@ -129,9 +129,10 @@ def archive_image(path, tag):
     with tarfile.open(path, "r:*") as archive, tempfile.TemporaryDirectory(prefix="gce-oci-layer-") as temp:
         members = {}
         for member in archive:
-            require(member.name not in members and (member.isfile() or member.isdir()),
+            directory = member.name in ("blobs", "blobs/sha256")
+            require(member.name not in members and (member.isdir() if directory else member.isfile()),
                     "duplicate or nonregular OCI archive member")
-            require(member.name in ("index.json", "manifest.json", "oci-layout", "blobs", "blobs/sha256")
+            require(member.name in ("index.json", "manifest.json", "oci-layout", "repositories", "blobs", "blobs/sha256")
                     or re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", member.name),
                     "unexpected OCI archive entry")
             members[member.name] = member
@@ -175,6 +176,13 @@ def archive_image(path, tag):
         require(legacy["Config"] == blob_name(result["config"]["digest"])
                 and legacy["Layers"] == [blob_name(layer["digest"]) for layer in result["layers"]]
                 and legacy["RepoTags"] == [tag], "Docker load manifest differs from OCI graph or expected tag")
+        # Docker save may also emit the backward-compatible repository/tag
+        # map. Its layer ID must identify the verified final image layer.
+        if "repositories" in members:
+            repository, version = tag.rsplit(":", 1)
+            layer_id = result["layers"][-1]["digest"].removeprefix("sha256:")
+            require(decode(read("repositories")) == {repository: {version: layer_id}},
+                    "Docker repositories differs from OCI graph or expected tag")
         return result
 
 

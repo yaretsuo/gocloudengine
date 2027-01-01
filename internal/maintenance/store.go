@@ -33,6 +33,11 @@ type FileRecord struct {
 // Store is the maintenance SQL used by the janitor. Keeping these queries in a
 // dedicated package avoids leaking retention concerns into the domain services.
 type Store interface {
+	HistoryKeys(context.Context, FileRef) ([]string, error)
+	DueVersions(context.Context) ([]FileRef, error)
+	ClaimVersion(context.Context, FileRef) (bool, error)
+	LockedVersion(context.Context, FileRef) (string, error)
+	DeleteVersion(context.Context, uuid.UUID, uuid.UUID) error
 	WithTx(q database.Querier) Store
 
 	ExpiredFiles(context.Context, time.Time, *VictimCursor, int) ([]FileRef, error)
@@ -48,7 +53,8 @@ type Store interface {
 }
 
 type PostgresStore struct {
-	db database.Querier
+	legacy bool
+	db     database.Querier
 }
 
 func NewPostgresStore(db database.Querier) *PostgresStore {
@@ -202,7 +208,8 @@ func (s *PostgresStore) OldestTrash(ctx context.Context, cutoff time.Time) (*tim
 func (s *PostgresStore) EarlyPurgePending(ctx context.Context, cutoff time.Time) (bool, error) {
 	var pending bool
 	err := s.db.QueryRowContext(ctx, `SELECT
-	    EXISTS(SELECT 1 FROM files WHERE deleted_at>=$1 AND purge_started) OR
+	    EXISTS(SELECT 1 FROM file_versions WHERE archived_at IS NOT NULL AND cleanup_next_at<=now()) OR
+        EXISTS(SELECT 1 FROM files WHERE deleted_at>=$1 AND purge_started) OR
 	    EXISTS(SELECT 1 FROM folders WHERE deleted_at>=$1 AND purge_started)`, cutoff).Scan(&pending)
 	return pending, err
 }

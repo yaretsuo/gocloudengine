@@ -38,6 +38,14 @@ def request(url, path, *, data=None, token="", headers=None, method=None):
         return response.status, response.read()
 
 
+def login(url):
+    status, body = request(url, "/api/v1/auth/login",
+                           data=b'{"email":"b2@example.com","password":"fixture-password-only"}',
+                           headers={"Content-Type": "application/json"})
+    assert status == 200, f"fixture login returned HTTP {status}"
+    return json.loads(body)["access_token"]
+
+
 def wait_status(url, path, want):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -127,10 +135,7 @@ def main():
                                 data=b'{"email":"b2@example.com","temporary_password":"fixture-temporary-password","new_password":"fixture-password-only"}',
                                 headers={"Content-Type": "application/json"})
             assert status == 200, "fixture password change failed"
-            status, body = request(url, "/api/v1/auth/login", data=b'{"email":"b2@example.com","password":"fixture-password-only"}',
-                                   headers={"Content-Type": "application/json"})
-            assert status == 200, body
-            token = json.loads(body)["access_token"]
+            token = login(url)
             payload = b"B2 paired restore drill\x00\xff"
             multipart = b'--b2\r\nContent-Disposition: form-data; name="file"; filename="drill.bin"\r\nContent-Type: application/octet-stream\r\n\r\n' + payload + b'\r\n--b2--\r\n'
             status, body = request(url, "/api/v1/files", data=multipart, token=token,
@@ -158,8 +163,14 @@ def main():
             target = deployment()
             backup.restore(target, archive)
             target_url = start(target)
-            status, body = request(target_url, "/api/v1/files/" + file["id"] + "/content", token=token)
-            assert status == 200 and body == payload
+            # Restore invalidates login sessions but preserves the user's pending upload.
+            content = "/api/v1/files/" + file["id"] + "/content"
+            status, _ = request(target_url, content, token=token)
+            assert status == 401, f"expected HTTP 401 for pre-restore session, got {status}"
+            token = login(target_url)
+            status, body = request(target_url, content, token=token)
+            assert status == 200, f"restored download returned HTTP {status}"
+            assert body == payload
             assert hashlib.sha256(body).hexdigest() == file["sha256"]
             status, body = request(target_url, session, token=token)
             assert status == 200 and json.loads(body)["confirmed_bytes"] == len(part)

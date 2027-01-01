@@ -1,0 +1,12 @@
+<fieldset class="storage-choice">
+	<legend class="field-label">{{if eq . "ru"}}Квота хранилища{{else}}Storage quota{{end}}</legend>
+	<div class="quota-options">
+		<label><input name="quota_mode" type="radio" value="unlimited" checked>{{if eq . "ru"}}Без ограничений{{else}}Unlimited storage{{end}}</label>
+		<label><input name="quota_mode" type="radio" value="limited">{{if eq . "ru"}}Задать лимит{{else}}Custom storage limit{{end}}</label>
+	</div>
+	<div class="quota-limit" hidden>
+		<input class="input" type="text" inputmode="numeric" name="quota_gib" aria-label="Storage limit in GiB" autocomplete="off" disabled>
+		{{if eq . "admin"}}<select class="input" aria-label="Quota unit"><option>GiB</option><option>Bytes</option></select>
+		{{else}}<span aria-hidden="true">GiB</span>{{end}}
+	</div>
+</fieldset>

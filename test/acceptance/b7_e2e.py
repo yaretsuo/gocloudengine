@@ -136,9 +136,9 @@ class BackendFixture(unittest.TestCase):
             cls.downloads = cls.temp/"downloads"
             cls.browser = cls.launch_browser()
             cls.cleanup.callback(cls.browser.close)
-            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "18:false":
-                raise RuntimeError("E2E backend schema is not clean version 18")
-            print(f"Real backend schema=18, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
+            if cls.sql("SELECT version::text||':'||dirty::text FROM schema_migrations;") != "23:false":
+                raise RuntimeError("E2E backend schema is not clean version 23")
+            print(f"Real backend schema=23, {cls.browser.browser_type.name}={cls.browser.version}", flush=True)
         except BaseException:
             cls.cleanup.close()
             raise
@@ -225,6 +225,8 @@ class BackendFixture(unittest.TestCase):
             expect(page.locator("#totp-group")).to_be_visible()
             page.locator("#totp").fill(code)
         page.locator("#login-submit").click()
+        page.wait_for_url((origin or self.url)+"/")
+        page.locator("#home-open-drive").click()
         page.wait_for_url((origin or self.url)+"/files")
         expect(page.locator("#folder-count")).to_have_text("200" if self.paginated else "0")
 
@@ -419,8 +421,9 @@ class RealBackend(BackendFixture):
         self.assertEqual(Path(evidence.completed_path(received_pdf.value)).read_bytes(),small_pdf())
         evidence.checkpoint("verified_bytes")
         evidence.checkpoint("preview_close_requested")
+        self.page.evaluate("window.closedPDF = preview.active.adapter")
         self.page.locator("#preview-close").click()
-        self.assertTrue(self.page.evaluate("pdfDoc===null && pdfLoadingTask===null"))
+        self.assertTrue(self.page.evaluate("preview.active === null && closedPDF.doc === null && closedPDF.pdfLoadingTask === null"))
         self.page.get_by_role("button",name="Preview preview.pdf",exact=True).dblclick()
         expect(self.page.locator("#pdf-page-info")).to_have_text("Page 1 of 2")
         color([255,0,0])

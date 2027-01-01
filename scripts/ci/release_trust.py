@@ -45,6 +45,7 @@ MATERIALS = ("go.mod", "go.sum", "Dockerfile", COMPOSE, BUILD_WORKFLOW, FINAL_WO
 GATE_STEPS = ("Runtime vulnerability gate", "Test dependency audit (independently visible and blocking)",
               "Deployment PostgreSQL image vulnerability gate",
               "Export candidate image, installation kit and final checksums",
+              "Verify exported release archives",
               "Prepare trusted release payload", "Upload successful payload")
 CI_JOBS = ("Go unit, race, vet, lint baseline and dependencies",
            "PostgreSQL 16 full SQL suite with race", "PostgreSQL 17 full SQL suite with race",
@@ -108,9 +109,14 @@ def command(*args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True, timeout=120).strip()
 
 
-def expected_source(release, tag=True):
-    require(command("git", "rev-parse", "HEAD") == release.revision
+def expected_checkout(revision):
+    require(bool(re.fullmatch(r"[a-f0-9]{40}", revision))
+            and command("git", "rev-parse", "HEAD") == revision
             and not command("git", "status", "--porcelain"), "use the clean approved source checkout")
+
+
+def expected_source(release, tag=True):
+    expected_checkout(release.revision)
     if tag:
         require(command("git", "rev-parse", release.ref + "^{commit}") == release.revision,
                 "release tag does not identify approved commit")
@@ -163,8 +169,10 @@ def verify_sboms(directory):
                 "missing or invalid CycloneDX inventory: " + name)
 
 
-def verify_archives(directory, release):
-    name = f"gocloudengine-{release.version}-linux-amd64"
+def verify_archives(directory, version, revision, deployment=None):
+    # Producer diagnostics use dist/deployment; signed payloads are flat.
+    deployment = directory if deployment is None else deployment
+    name = f"gocloudengine-{version}-linux-amd64"
     with tarfile.open(directory / (name + ".tar.gz")) as archive:
         members = archive.getmembers()
         require(len(members) == 2 and {m.name for m in members} == {"app", "LICENSE"}
@@ -173,34 +181,41 @@ def verify_archives(directory, release):
             require(hashlib_file(binary) == file_hash(directory / "app-linux-amd64"), "binary archive hash mismatch")
         with archive.extractfile("LICENSE") as license_file:
             require(hashlib_file(license_file) == file_hash(ROOT / "LICENSE"), "license differs from source")
-    with tarfile.open(directory / (name + "-install.tar.gz")) as archive:
+    with tarfile.open(deployment / (name + "-install.tar.gz")) as archive:
         members = archive.getmembers()
         require(len(members) == len(KIT_FILES) and {m.name for m in members} ==
                 {"gocloudengine/" + filename for filename in KIT_FILES}
                 and all(m.isfile() for m in members), "installation kit entry mismatch")
         with archive.extractfile("gocloudengine/" + COMPOSE) as compose:
-            require(compose.read() == (directory / "compose.yaml").read_bytes(),
+            require(compose.read() == (deployment / "compose.yaml").read_bytes(),
                     "install kit Compose differs")
-    expected = render((ROOT / COMPOSE).read_text(), release.version, REPOSITORY).encode()
-    require((directory / "compose.yaml").read_bytes() == expected, "Compose differs from approved source")
-    app = archive_image(directory / (name + "-image.tar.gz"), "gocloudengine:" + release.version)
-    db = archive_image(directory / f"gocloudengine-db-{release.version}-linux-amd64.tar",
-                       references(release.version, REPOSITORY)[1])
+    expected = render((ROOT / COMPOSE).read_text(), version, REPOSITORY).encode()
+    require((deployment / "compose.yaml").read_bytes() == expected, "Compose differs from approved source")
+    app = archive_image(deployment / (name + "-image.tar.gz"), "gocloudengine:" + version)
+    db = archive_image(deployment / f"gocloudengine-db-{version}-linux-amd64.tar",
+                       references(version, REPOSITORY)[1])
     for role, graph, runtime_name in (("app", app, "runtime.json"), ("db", db, "deployment-db-runtime.json")):
-        check_image_identity(graph, release.version, release.revision, role)
+        check_image_identity(graph, version, revision, role)
         runtime = read_json(directory / runtime_name)
-        require(runtime["version"] == release.version and runtime["binary_equal"] is True
+        require(runtime["version"] == version and runtime["binary_equal"] is True
                 and runtime["diff_ids"] == graph["diff_ids"] and runtime["labels"] == graph["labels"]
                 and runtime["uid"] == graph["user"]
                 and runtime["sbom_sha256"] == file_hash(directory / ("image.cdx.json" if role == "app"
                                                                     else "deployment-db.cdx.json")),
                 "export or SBOM differs from checked runtime image")
-    old_meta = read_json(directory / "image.json")
+    old_meta = read_json(deployment / "image.json")
     require(old_meta["config_digest"] == app["config"]["digest"]
             and old_meta["archive_manifest_digest"] == app["manifest_digest"]
-            and old_meta["revision"] == release.revision and old_meta["version"] == release.version,
+            and old_meta["revision"] == revision and old_meta["version"] == version,
             "App archive metadata mismatch")
     return {"app": app, "db": db}
+
+
+def verify_candidate(directory, version, revision):
+    references(version, REPOSITORY)
+    expected_checkout(revision)
+    verify_sboms(directory)
+    return verify_archives(directory, version, revision, deployment=directory / "deployment")
 
 
 def hashlib_file(source):
@@ -238,7 +253,7 @@ def verify_build_data(directory, release, graphs=None):
             "incomplete security evidence")
     verify_sboms(directory)
     if graphs is None:
-        graphs = verify_archives(directory, release)
+        graphs = verify_archives(directory, release.version, release.revision)
     require(build["images"] == graphs and read_json(directory / "db-image.json") == graphs["db"],
             "signed archive graph mismatch")
     return build
@@ -284,7 +299,7 @@ def prepare(dist, directory, release):
             source = dist / "deployment" / name
         require(source.is_file() and not source.is_symlink(), "missing producer output: " + name)
         shutil.copyfile(source, directory / name)
-    graphs = verify_archives(directory, release)
+    graphs = verify_archives(directory, release.version, release.revision)
     output_json(directory / "db-image.json", graphs["db"])
     output_json(directory / "release-build.json", {
         "release": release.identity(), "workflow": BUILD_WORKFLOW, "job": "candidate",
@@ -630,6 +645,15 @@ def registry_record(directory, release, images, finalizer):
             "images": images, "finalizer": finalizer}
 
 
+def verified_compose(directory, release, record):
+    images = record["images"]
+    pins = tuple(images[role]["manifest_digest"] for role in ("app", "db"))
+    compose = pinned_compose((directory / "compose.yaml").read_bytes(), release.version, pins)
+    require(images["stack"]["layer"]["digest"] == sha(compose)
+            and images["stack"]["layer"]["size"] == len(compose), "signed Stack bytes mismatch")
+    return compose
+
+
 def sign_registry(directory, release, signed_artifact_id, digests):
     assert_ci_context(release, FINAL_WORKFLOW, "workflow_dispatch")
     require(os.environ.get("GITHUB_JOB") == "finalize", "unexpected registry signer job")
@@ -671,9 +695,7 @@ def verify_registry_map(directory, release, build=None):
     digests = {role: image["manifest_digest"] for role, image in images.items()}
     require(all(DIGEST.fullmatch(digest) for digest in digests.values()), "invalid signed OCI digest")
     pins = (digests["app"], digests["db"])
-    compose = pinned_compose((directory / "compose.yaml").read_bytes(), release.version, pins)
-    require(images["stack"]["layer"]["digest"] == sha(compose)
-            and images["stack"]["layer"]["size"] == len(compose), "signed Stack bytes mismatch")
+    verified_compose(directory, release, record)
     verify({"services": {name: {"image": ref} for name, ref in images["stack"]["services"].items()}},
            release.version, REPOSITORY, pins)
     return record, build
@@ -687,6 +709,16 @@ def verify_release(directory, release, phase, registry=None, build=None):
     actual = verify_registry(directory, release, build, digests, phase, registry)
     require(actual == images, "registry differs from signed OCI map")
     return record
+
+
+def export_compose(directory, release, output, registry=None):
+    require(not output.resolve().is_relative_to(directory.resolve()),
+            "write the online Compose outside the signed payload directory")
+    record = verify_release(directory, release, "published", registry)
+    compose = verified_compose(directory, release, record)
+    with output.open("xb") as target:
+        target.write(compose)
+    return sha(compose)
 
 
 def release_confirmation(release, confirmation):
@@ -786,6 +818,16 @@ def publish_release(directory, release, confirmation):
     registry = Registry()
     record = verify_release(directory, release, "staged", registry, build=build)
     finalizer_run(release, record)
+    compose = verified_compose(directory, release, record)
+    docs = f"https://github.com/{REPOSITORY}/blob/{release.revision}/docs"
+    notes += ("\n\n### Online installation\n\n"
+              f"[Verify the published release and OCI mapping]({docs}/RELEASE_VERIFICATION.md#online-installation-compose) "
+              "before installation. "
+              "Copy the following verified configuration into `compose.yaml` in a new directory "
+              "and check its SHA-256 against the independently verified Stack layer digest. "
+              f"Run `docker compose up -d`. Once ready, run `docker compose exec app /app setup-token`. See the [installation guide]({docs}/DOCKER_DEPLOYMENT.md#online-installation) "
+              "for readiness and first setup.\n\n"
+              f"Compose digest: `{sha(compose)}`\n\n```yaml\n{compose.decode('utf-8')}```\n")
     free_tags(registry, release, staged=False)
     # Require the release to be absent before moving any final tag. API errors
     # (including permission failures) propagate rather than mean "absent".
@@ -823,7 +865,7 @@ def publish_release(directory, release, confirmation):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("prepare", "sign-build", "verify-build", "verify-signed-run", "sign-registry",
+    parser.add_argument("operation", choices=("verify-candidate", "prepare", "sign-build", "verify-build", "verify-signed-run", "sign-registry",
                                              "verify-release", "verify-offline", "stage", "publish"))
     parser.add_argument("--version", required=True)
     parser.add_argument("--revision", required=True)
@@ -836,10 +878,21 @@ def main():
     parser.add_argument("--db-digest")
     parser.add_argument("--stack-digest")
     parser.add_argument("--phase", choices=("staged", "published"))
+    parser.add_argument("--compose-output", type=Path,
+                        help="export verified published Stack bytes outside the signed payload")
     parser.add_argument("--confirm")
     args = parser.parse_args()
-    release = Release(args.version, args.revision, args.run_id, args.run_attempt)
+    if args.compose_output is not None and (args.operation != "verify-release" or args.phase != "published"):
+        parser.error("--compose-output requires verify-release --phase published")
     directory = args.directory.absolute()
+    if args.operation == "verify-candidate":
+        require(args.run_id > 0 and args.run_attempt > 0, "expected positive run and attempt")
+        graphs = verify_candidate(directory, args.version, args.revision)
+        print(json.dumps({"version": args.version, "revision": args.revision, "run_id": args.run_id,
+                          "run_attempt": args.run_attempt, "images": graphs}, sort_keys=True))
+        print("PASS: verify-candidate")
+        return
+    release = Release(args.version, args.revision, args.run_id, args.run_attempt)
     if args.operation == "prepare":
         require(args.dist is not None, "producer dist required")
         prepare(args.dist, directory, release)
@@ -864,7 +917,11 @@ def main():
     elif args.operation == "verify-release":
         require(args.phase is not None, "registry verification phase required")
         expected_source(release)
-        verify_release(directory, release, args.phase)
+        if args.compose_output is None:
+            verify_release(directory, release, args.phase)
+        else:
+            digest = export_compose(directory, release, args.compose_output)
+            print("Verified online Compose digest:", digest)
     elif args.operation == "stage":
         stage_release(directory, release, args.confirm)
     else:

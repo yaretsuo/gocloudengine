@@ -53,6 +53,9 @@ type copyTestStore struct {
 	put func(context.Context, io.Reader) (int64, error)
 }
 
+// This in-memory test store has no filesystem namespace.
+func (copyTestStore) LockUpload(uuid.UUID, bool) (func(), error) { return func() {}, nil }
+
 func (s copyTestStore) PutUpload(ctx context.Context, _ storage.UploadIdentity, r io.Reader) (int64, error) {
 	return s.put(ctx, r)
 }
@@ -203,7 +206,7 @@ func (fn copyReadFunc) Read(b []byte) (int, error) { return fn(b) }
 
 func TestCopyProgressAndEOF(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := Pipeline{policy: copyTestPolicy(), receiver: &Receiver{}}
+		p := Pipeline{policy: copyTestPolicy(), receiver: &Receiver{policy: copyTestPolicy(), journal: &journalStub{op: files.UploadOperation{State: files.UploadPending}, ttl: time.Hour}}}
 		p.receiver.blobs = copyTestStore{put: func(ctx context.Context, r io.Reader) (int64, error) {
 			n, err := io.Copy(io.Discard, r)
 			require.NoError(t, err)
@@ -212,7 +215,7 @@ func TestCopyProgressAndEOF(t *testing.T) {
 			return n, nil
 		}}
 		reads := 0
-		n, err := p.putCopy(t.Context(), storage.UploadIdentity{}, copyReadFunc(func(buf []byte) (int, error) {
+		n, err := p.putCopy(t.Context(), uuid.Nil, storage.UploadIdentity{}, copyReadFunc(func(buf []byte) (int, error) {
 			time.Sleep(45 * time.Second)
 			reads++
 			if reads == 3 {
@@ -224,7 +227,7 @@ func TestCopyProgressAndEOF(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 2, n)
 		p.receiver.blobs = copyTestStore{put: func(_ context.Context, r io.Reader) (int64, error) { return io.Copy(io.Discard, r) }}
-		_, err = p.putCopy(t.Context(), storage.UploadIdentity{}, copyReadFunc(func([]byte) (int, error) {
+		_, err = p.putCopy(t.Context(), uuid.Nil, storage.UploadIdentity{}, copyReadFunc(func([]byte) (int, error) {
 			time.Sleep(31 * time.Second)
 			return 0, nil
 		}))

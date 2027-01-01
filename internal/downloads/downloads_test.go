@@ -29,16 +29,16 @@ type testFiles struct {
 	serve     http.HandlerFunc
 }
 
-func (f *testFiles) CheckDownload(_ context.Context, owner, id uuid.UUID) error {
+func (f *testFiles) CheckDownload(_ context.Context, owner, id uuid.UUID) (int64, error) {
 	if f.deleted || owner != f.owner || id != f.id {
-		return apperr.NotFound("file not found")
+		return 0, apperr.NotFound("file not found")
 	}
-	return nil
+	return 1, nil
 }
 func (f *testFiles) Download(w http.ResponseWriter, r *http.Request) {
 	owner, _ := httpx.UserID(r.Context())
 	id, _ := uuid.Parse(chi.URLParam(r, "id"))
-	if err := f.CheckDownload(r.Context(), owner, id); err != nil {
+	if _, err := f.CheckDownload(r.Context(), owner, id); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}

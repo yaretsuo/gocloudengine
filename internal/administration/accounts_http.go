@@ -31,6 +31,7 @@ func (c *Confirmations) AccountRoutes(r chi.Router, defaultQuota int64) {
 		r.Post("/users", c.accountWrite(ActionCreateUser, defaultQuota))
 		r.Get("/users/{id}", c.readAccountHTTP)
 		r.Patch("/users/{id}", c.accountWrite(ActionUpdateUser, defaultQuota))
+		r.Delete("/users/{id}", c.accountWrite(ActionDeleteUser, defaultQuota))
 		r.Post("/users/{id}/reset-password", c.accountWrite(ActionResetPassword, defaultQuota))
 		r.Get("/users/{id}/sessions", c.listSessionsHTTP)
 		r.Delete("/users/{id}/sessions", c.accountWrite(ActionRevokeSessions, defaultQuota))

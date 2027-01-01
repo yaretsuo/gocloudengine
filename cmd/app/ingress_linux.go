@@ -48,28 +48,36 @@ func bindUnixIngress(path string, dir *os.File) (*net.UnixListener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, 0660); err != nil { // #nosec G302 -- the dedicated ingress group needs permission to connect.
+	if err := os.Chmod(path, 0660); err != nil { // #nosec G302 -- the dedicated ingress group may need permission to connect.
 		_ = listener.Close()
 		return nil, err
 	}
 	return listener, nil
 }
 
+func unixPeerCredentials(conn net.Conn) *unix.Ucred {
+	peer, ok := conn.(*net.UnixConn)
+	if !ok {
+		return nil
+	}
+	raw, err := peer.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var credentials *unix.Ucred
+	var optErr error
+	if err := raw.Control(func(fd uintptr) {
+		credentials, optErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil || optErr != nil {
+		return nil
+	}
+	return credentials
+}
+
 func unixProxyContext(uid uint32) func(context.Context, net.Conn) context.Context {
 	localUID := int64(os.Geteuid())
 	return func(ctx context.Context, conn net.Conn) context.Context {
-		peer, ok := conn.(*net.UnixConn)
-		if !ok {
-			return httpx.WithUnixPeer(ctx, false, false)
-		}
-		raw, err := peer.SyscallConn()
-		if err != nil {
-			return httpx.WithUnixPeer(ctx, false, false)
-		}
-		var credentials *unix.Ucred
-		if err := raw.Control(func(fd uintptr) {
-			credentials, _ = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		}); err == nil && credentials != nil {
+		if credentials := unixPeerCredentials(conn); credentials != nil {
 			return httpx.WithUnixPeer(ctx, int64(credentials.Uid) == localUID, credentials.Uid == uid)
 		}
 		return httpx.WithUnixPeer(ctx, false, false)

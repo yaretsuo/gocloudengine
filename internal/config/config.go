@@ -43,12 +43,13 @@ type Config struct {
 	DBMaxOpen   int
 	DBMaxIdle   int
 
-	StorageRoot      string
-	PublicURL        string
-	TrustProxy       bool
-	TrustedProxies   []netip.Prefix
-	Production       bool
-	OCI              bool
+	StorageRoot    string
+	PublicURL      string
+	TrustProxy     bool
+	TrustedProxies []netip.Prefix
+	Production     bool
+	OCI            bool
+
 	SetupTokenHash   string
 	MetricsEnabled   bool
 	ArgonHeapReclaim bool
@@ -284,6 +285,7 @@ func (c Config) validate() error {
 		if _, err := hex.DecodeString(c.SetupTokenHash); err != nil || len(c.SetupTokenHash) != 64 {
 			return fmt.Errorf("OCI deployment requires a SHA-256 setup token digest")
 		}
+
 	}
 	if c.Production {
 		if !c.TrustProxy {

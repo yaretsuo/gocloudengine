@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 )
@@ -68,6 +68,7 @@ type SearchResult struct {
 	Ancestors     json.RawMessage `json:"ancestors"`
 	ParentID      *uuid.UUID      `json:"parent_id"`
 	CreatedAt     time.Time       `json:"created_at"`
+	ModifiedAt    time.Time       `json:"modified_at"`
 	Size          *int64          `json:"size,omitempty"`
 	SizeExact     string          `json:"size_exact,omitempty"`
 	MIME          string          `json:"mime,omitempty"`
@@ -75,61 +76,151 @@ type SearchResult struct {
 	DuplicateName bool            `json:"duplicate_name,omitempty"`
 }
 
-type objectPage[T any] struct {
+// ObjectPage holds a page of catalog items and an optional continuation cursor.
+type ObjectPage[T any] struct {
 	Items      []T    `json:"items"`
 	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 var escapeSearch = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
-// Search finds active names across all directories belonging to the owner.
-func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limit int, cursor string) (objectPage[SearchResult], error) {
-	term = strings.TrimSpace(term)
-	if term == "" || !utf8.ValidString(term) || utf8.RuneCountInString(term) > 255 || strings.ContainsRune(term, 0) {
-		return objectPage[SearchResult]{}, apperr.Validation("q must contain 1 to 255 characters")
-	}
-	limit, err := catalogLimit(limit)
+// Search retains the original name-only service entry point.
+func (s *Service) Search(ctx context.Context, owner uuid.UUID, term string, limit int, cursor string) (ObjectPage[SearchResult], error) {
+	return s.search(ctx, owner, url.Values{"q": {term}, "cursor": {cursor}}, limit)
+}
+
+func (s *Service) search(ctx context.Context, owner uuid.UUID, query url.Values, limit int) (ObjectPage[SearchResult], error) {
+	var page ObjectPage[SearchResult]
+	f, err := parseSearch(query)
 	if err != nil {
-		return objectPage[SearchResult]{}, err
+		return page, err
 	}
-	after, err := decodeObjectCursor(cursor)
+	limit, err = catalogLimit(limit)
 	if err != nil {
-		return objectPage[SearchResult]{}, err
+		return page, err
+	}
+	after, err := s.searchAfter(owner, f, query.Get("cursor"))
+	if err != nil {
+		return page, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, catalogReadTimeout)
 	defer cancel()
-	pattern := "%" + escapeSearch.Replace(norm.NFC.String(term)) + "%"
-	items, err := s.repo.Search(ctx, owner, pattern, after, limit+1)
+	items, err := s.repo.Search(ctx, owner, f, after, limit+1)
 	if err != nil {
-		return objectPage[SearchResult]{}, err
+		return page, err
 	}
-	page := objectPage[SearchResult]{Items: items}
+	page.Items = items
 	if len(items) > limit {
-		last := items[limit-1]
-		page.Items, page.NextCursor = items[:limit], (objectCursor{last.CreatedAt, last.ID, last.Kind}).encode()
+		page.Items = items[:limit]
+		page.NextCursor = s.searchCursor(owner, f, items[limit-1])
 	}
 	return page, nil
 }
 
-// Build paths only for the selected page. Folder traversal is owner-scoped at
-// each step and active folder membership is maintained by the tree mutations.
-const searchSQL = `
-WITH page AS MATERIALIZED (
-    SELECT * FROM (
-        (SELECT id,folder_id AS parent_id,name,created_at,size,mime,'file'::text AS kind,starred_at IS NOT NULL AS starred FROM files
-         WHERE owner_id=$1 AND deleted_at IS NULL AND lower(name) LIKE lower($2)
-           AND (created_at,id)<=(COALESCE($3::timestamptz,'infinity'),$4)
-           AND ((created_at,id,'file'::text)<(COALESCE($3::timestamptz,'infinity'),$4,$5))
-         ORDER BY created_at DESC,id DESC LIMIT $6)
-        UNION ALL
-        (SELECT id,parent_id,name,created_at,NULL::bigint,''::text,'folder'::text,starred_at IS NOT NULL FROM folders
-         WHERE owner_id=$1 AND deleted_at IS NULL AND lower(name) LIKE lower($2)
-           AND (created_at,id)<=(COALESCE($3::timestamptz,'infinity'),$4)
-           AND ((created_at,id,'folder'::text)<(COALESCE($3::timestamptz,'infinity'),$4,$5))
-         ORDER BY created_at DESC,id DESC LIMIT $6)
-    ) results ORDER BY created_at DESC,id DESC,kind DESC LIMIT $6
-)
-SELECT p.id,p.kind,p.name,anc.path || '/' || p.name,anc.items,p.parent_id,p.created_at,p.size,p.mime,p.starred,
+const mimeCategory = `CASE
+ WHEN mime_type LIKE 'image/%' THEN 'image'
+ WHEN mime_type LIKE 'audio/%' THEN 'audio'
+ WHEN mime_type LIKE 'video/%' THEN 'video'
+ WHEN mime_type LIKE 'text/%' OR mime_type IN ('application/json','application/xml') THEN 'text'
+ WHEN mime_type='application/pdf' THEN 'pdf'
+ WHEN mime_type IN ('application/zip','application/x-zip-compressed','application/x-tar','application/gzip',
+ 'application/x-gzip','application/x-7z-compressed','application/vnd.rar','application/x-rar-compressed','application/x-bzip2') THEN 'archive'
+ WHEN mime_type IN ('application/msword','application/vnd.ms-excel','application/vnd.ms-powerpoint')
+ OR mime_type LIKE 'application/vnd.openxmlformats-officedocument.%'
+ OR mime_type LIKE 'application/vnd.oasis.opendocument.%' THEN 'office'
+ ELSE 'other' END`
+
+// Only fixed expressions, operators and placeholders enter SQL. Bound each
+// source before merging, then build paths and duplicate flags for one page.
+func searchQuery(owner uuid.UUID, f searchFilters, after *searchPosition, limit int) (string, []any) {
+	args := []any{owner, limit}
+	bind := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	dir, op := " DESC", "<"
+	if f.Direction == "asc" {
+		dir, op = " ASC", ">"
+	}
+	order := " ORDER BY sort_value" + dir + ",id" + dir
+	merged := order + `,kind COLLATE "C"` + dir + " LIMIT $2"
+	where := "owner_id=$1 AND deleted_at IS NULL"
+	if f.Query != "" {
+		where += " AND lower(name) LIKE lower(" + bind("%"+escapeSearch.Replace(f.Query)+"%") + ")"
+	}
+	for _, b := range []struct {
+		expr string
+		at   *time.Time
+	}{
+		{"created_at >= ", f.CreatedFrom}, {"created_at < ", f.CreatedBefore},
+		{"COALESCE(modified_at,created_at) >= ", f.ModifiedFrom}, {"COALESCE(modified_at,created_at) < ", f.ModifiedBefore},
+	} {
+		if b.at != nil {
+			where += " AND " + b.expr + bind(*b.at)
+		}
+	}
+	location := ""
+	if f.Folder == "root" {
+		location = " IS NULL"
+	} else if f.Folder != "" {
+		location = "=" + bind(f.Folder) + "::uuid"
+	}
+	var position string
+	if after != nil {
+		switch f.Sort {
+		case "name":
+			position = "lower(" + bind(after.Name) + ")"
+		case "size":
+			position = bind(after.Size)
+		default:
+			position = bind(time.UnixMicro(after.At))
+		}
+		position = "(" + position + "," + bind(after.ID) + ")"
+	}
+	var branches []string
+	branch := func(kind, table, parent, columns, predicate string) {
+		key := searchSort[f.Sort]
+		if kind == "folder" && f.Sort == "size" {
+			key = "(-1::bigint)"
+		}
+		if location != "" {
+			predicate += " AND " + parent + location
+		}
+		if after != nil {
+			// A UUID can occur in both tables. In C order file < folder.
+			compare := op
+			if (op == "<" && kind < after.Kind) || (op == ">" && kind > after.Kind) {
+				compare += "="
+			}
+			predicate += " AND (" + key + ",id)" + compare + position
+		}
+		branches = append(branches, "(SELECT id,"+parent+" AS parent_id,name,created_at,COALESCE(modified_at,created_at) AS modified_at,"+
+			columns+",'"+kind+"'::text AS kind,starred_at IS NOT NULL AS starred,"+key+" AS sort_value FROM "+table+
+			" WHERE "+where+predicate+order+" LIMIT $2)")
+	}
+	if f.Type != "folder" {
+		predicate := ""
+		if f.MinSize != nil {
+			predicate += " AND size >= " + bind(*f.MinSize)
+		}
+		if f.MaxSize != nil {
+			predicate += " AND size <= " + bind(*f.MaxSize)
+		}
+		if f.Type != "" && f.Type != "file" {
+			category := strings.ReplaceAll(mimeCategory, "mime_type", "lower(btrim(split_part(mime,';',1)))")
+			predicate += " AND (" + category + ")=" + bind(f.Type)
+		}
+		branch("file", "files", "folder_id", "size,mime", predicate)
+	}
+	if (f.Type == "" || f.Type == "folder") && f.MinSize == nil && f.MaxSize == nil {
+		branch("folder", "folders", "parent_id", "NULL::bigint AS size,''::text AS mime", "")
+	}
+	query := "WITH page AS MATERIALIZED (SELECT * FROM (" + strings.Join(branches, " UNION ALL ") + ") results" + merged + ")" + searchDetails + merged
+	return query, args
+}
+
+const searchDetails = `
+SELECT p.id,p.kind,p.name,anc.path || '/' || p.name,anc.items,p.parent_id,p.created_at,p.modified_at,p.size,p.mime,p.starred,
        CASE
            WHEN p.kind<>'file' THEN false
            WHEN p.parent_id IS NULL THEN EXISTS (
@@ -154,11 +245,12 @@ FROM page p CROSS JOIN LATERAL (
            COALESCE(jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY depth DESC),'[]') AS items
     FROM tree
 ) anc
-ORDER BY p.created_at DESC,p.id DESC,p.kind DESC`
+`
 
-// Search reads matching objects in creation order using a keyset cursor.
-func (r *PostgresRepository) Search(ctx context.Context, owner uuid.UUID, pattern string, after objectCursor, limit int) ([]SearchResult, error) {
-	rows, err := r.db.QueryContext(ctx, searchSQL, owner, pattern, cursorTime(after.at), after.id, after.kind, limit)
+// Search reads a bounded page of matching live objects.
+func (r *PostgresRepository) Search(ctx context.Context, owner uuid.UUID, f searchFilters, after *searchPosition, limit int) ([]SearchResult, error) {
+	query, args := searchQuery(owner, f, after, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +260,7 @@ func (r *PostgresRepository) Search(ctx context.Context, owner uuid.UUID, patter
 	for rows.Next() {
 		var item SearchResult
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Path, &item.Ancestors, &item.ParentID,
-			&item.CreatedAt, &item.Size, &item.MIME, &item.Starred, &item.DuplicateName); err != nil {
+			&item.CreatedAt, &item.ModifiedAt, &item.Size, &item.MIME, &item.Starred, &item.DuplicateName); err != nil {
 			return nil, err
 		}
 		if item.Size != nil {

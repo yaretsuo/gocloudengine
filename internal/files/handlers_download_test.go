@@ -89,3 +89,20 @@ func TestDownloadHandlerOwnsReaderThroughHEADAndRange(t *testing.T) {
 		})
 	}
 }
+
+func TestPersonalKeyGlobalDownloadLimit(t *testing.T) {
+	h := NewHandler(nil, 0)
+	var releases []func()
+	for range 32 {
+		release, ok := h.acquireKeyDownload(uuid.New())
+		require.True(t, ok)
+		releases = append(releases, release)
+	}
+	_, ok := h.acquireKeyDownload(uuid.New())
+	require.False(t, ok)
+	for _, release := range releases {
+		release()
+	}
+	require.Empty(t, h.keyDownloads.owners)
+	require.Zero(t, h.keyDownloads.active)
+}

@@ -32,7 +32,7 @@ Usage:
   app fsck [--batch N] [--samples N] [--metadata-only]  read-only audit
   app healthcheck [--ready]          probe local liveness or readiness
   app diagnostics                   print local operational metrics
-  app setup-token                   show the pending OCI installation token
+  app setup-token                   show the pending OCI setup URL and token
   app version                       print the build version
 
 Environment is documented in .env.example.
@@ -40,6 +40,10 @@ Environment is documented in .env.example.
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, errInitialized) {
+			fmt.Fprintln(os.Stderr, "GoCloudEngine is already initialized.\nInitial administrator setup is no longer available.")
+			os.Exit(2)
+		}
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}

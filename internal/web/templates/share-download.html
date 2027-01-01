@@ -4,6 +4,7 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<meta name="color-scheme" content="light dark">
+	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 	<title>{{if .}}Shared file{{else}}This link is unavailable{{end}} — GoCloudEngine</title>
 	<script src="/static/js/theme-init.js"></script>
 	<link rel="stylesheet" href="/static/css/app.css">
@@ -16,8 +17,7 @@
 	<header class="entry-header">
 		<div class="workspace-toolbar">
 			<div class="brand">
-				<span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="/static/vendor/lucide.svg#cloud"></use></svg></span>
-				<span>GoCloudEngine</span>
+				{{template "brand"}}
 			</div>
 			<button id="theme-toggle" type="button" class="icon-btn toolbar-theme" aria-label="Dark theme" title="Switch to dark theme">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="theme-icon-sun"><use href="/static/vendor/lucide.svg#sun"></use></svg>

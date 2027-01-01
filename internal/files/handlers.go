@@ -10,28 +10,38 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 	"github.com/yaretsuo/gocloudengine/internal/httpx"
 )
 
 type Handler struct {
-	svc       *Service
-	maxUpload int64
+	svc          *Service
+	maxUpload    int64
+	keyDownloads struct {
+		sync.Mutex
+		active int
+		owners map[uuid.UUID]int
+	}
 }
 
 func NewHandler(svc *Service, maxUpload int64) *Handler {
 	return &Handler{svc: svc, maxUpload: maxUpload}
 }
 
+// MediaSource shares the owner-scoped metadata and storage checks with downloads.
+func (h *Handler) MediaSource() *Service { return h.svc }
+
 // CheckDownload performs owner/active-file admission without opening a reader.
-func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) error {
-	_, err := h.svc.Get(ctx, owner, file)
-	return err
+func (h *Handler) CheckDownload(ctx context.Context, owner, file uuid.UUID) (int64, error) {
+	f, err := h.svc.Get(ctx, owner, file)
+	return f.Generation, err
 }
 
 func (h *Handler) uploadLimit() (int64, bool) {
@@ -98,6 +108,14 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", "/api/v1/files/"+f.ID.String())
+	if key, ok := apikey.From(r.Context()); ok && !key.Permissions.Allows(apikey.Read) {
+		// As with resumable uploads, an auto-renamed file would disclose
+		// existing names. Return only the identifier of the new object.
+		httpx.JSON(w, http.StatusCreated, struct {
+			ID uuid.UUID `json:"id"`
+		}{f.ID})
+		return
+	}
 	httpx.JSON(w, http.StatusCreated, newFileResponse(f))
 }
 
@@ -153,13 +171,57 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, newFileResponse(f))
 }
 
+// Bound long-lived readers separately from request rate, using the same
+// per-owner and process ceilings as the media player. Never queue readers.
+func (h *Handler) acquireKeyDownload(owner uuid.UUID) (release func(), ok bool) {
+	const perOwner, global = 4, 32
+	d := &h.keyDownloads
+	d.Lock()
+	defer d.Unlock()
+	if d.active >= global || d.owners[owner] >= perOwner {
+		return nil, false
+	}
+	if d.owners == nil {
+		d.owners = make(map[uuid.UUID]int)
+	}
+	d.active++
+	d.owners[owner]++
+	return func() {
+		d.Lock()
+		defer d.Unlock()
+		d.active--
+		d.owners[owner]--
+		if d.owners[owner] == 0 {
+			delete(d.owners, owner)
+		}
+	}, true
+}
+
 func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ownerID, id, ok := h.ownerAndID(w, r, "file")
 	if !ok {
 		return
 	}
+	if _, personal := apikey.From(r.Context()); personal {
+		release, ok := h.acquireKeyDownload(ownerID)
+		if !ok {
+			w.Header().Set("Retry-After", "1")
+			httpx.WriteError(w, r, apperr.New(http.StatusTooManyRequests, "rate_limited", "too many active downloads"))
+			return
+		}
+		defer release()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), metadataTimeout)
+	if chi.URLParam(r, "vid") != "" {
+		ref, err := RequestContent(r)
+		if err != nil {
+			cancel()
+			httpx.WriteError(w, r, err)
+			return
+		}
+		ctx = WithContent(ctx, ref)
+	}
 	d, err := h.svc.Download(ctx, ownerID, id)
 	cancel()
 	if err != nil {
@@ -176,7 +238,8 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("X-Content-SHA256", hex.EncodeToString(d.File.SHA256))
 
-	httpx.ServeDownload(w, r, d.File.Name, d.File.CreatedAt, d.Body)
+	w.Header().Set("ETag", `"`+d.File.VersionID.String()+"-"+strconv.FormatInt(d.File.Generation, 10)+`"`)
+	httpx.ServeDownload(w, r, d.File.Name, time.Time{}, d.Body)
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +273,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if p, ok := apikey.From(ctx); ok && !p.Permissions.Allows(apikey.Read) {
+		httpx.NoContent(w)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, newFileResponse(f))
@@ -249,19 +316,22 @@ func (h *Handler) ownerAndID(w http.ResponseWriter, r *http.Request, kind string
 }
 
 type fileResponse struct {
-	ID        uuid.UUID  `json:"id"`
-	FolderID  *uuid.UUID `json:"folder_id"`
-	Name      string     `json:"name"`
-	Size      int64      `json:"size"`
-	SizeExact string     `json:"size_exact,omitempty"`
-	MIME      string     `json:"mime"`
-	SHA256    string     `json:"sha256"`
-	Starred   bool       `json:"starred"`
-	CreatedAt time.Time  `json:"created_at"`
+	VersionID  uuid.UUID  `json:"version_id"`
+	Generation int64      `json:"generation"`
+	ID         uuid.UUID  `json:"id"`
+	FolderID   *uuid.UUID `json:"folder_id"`
+	Name       string     `json:"name"`
+	Size       int64      `json:"size"`
+	SizeExact  string     `json:"size_exact,omitempty"`
+	MIME       string     `json:"mime"`
+	SHA256     string     `json:"sha256"`
+	Starred    bool       `json:"starred"`
+	CreatedAt  time.Time  `json:"created_at"`
 }
 
 func newFileResponse(f File) fileResponse {
 	return fileResponse{
+		VersionID: f.VersionID, Generation: f.Generation,
 		ID:        f.ID,
 		FolderID:  f.FolderID,
 		Name:      f.Name,

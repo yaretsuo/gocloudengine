@@ -113,10 +113,15 @@ jobs:
           kit="$(mktemp -d)"
           tar -xzf "dist/deployment/gocloudengine-$VERSION-linux-amd64-install.tar.gz" -C "$kit"
           cmp dist/deployment/compose.yaml "$kit/gocloudengine/deploy/oci/compose.yaml"
-          python3 test/acceptance/compose_deployment.py "$kit/gocloudengine/deploy/oci/compose.yaml" > dist/docker-deployment.log 2>&1
+          python3 test/acceptance/compose_deployment.py "$kit/gocloudengine/deploy/oci/compose.yaml" --offline > dist/docker-deployment.log 2>&1
+          python3 test/acceptance/bootstrap_deployment.py "$kit/gocloudengine/deploy/oci/compose.yaml" > dist/bootstrap-deployment.log 2>&1
           docker image save --platform linux/amd64 -o "dist/deployment/gocloudengine-db-$VERSION-linux-amd64.tar" "$GHCR_DB_IMAGE"
           PYTHONPATH=scripts/ci python3 -c 'from pathlib import Path; from release import checksums; checksums(Path("dist/deployment")); checksums(Path("dist"))'
           (cd dist && sha256sum -c SHA256SUMS)
+      - name: Verify exported release archives
+        run: |
+          python3 scripts/ci/release_trust.py verify-candidate --directory dist \
+            --version "$VERSION" --revision "$REVISION" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
       - name: Prepare trusted release payload
         if: github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
         run: |

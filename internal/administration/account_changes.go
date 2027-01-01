@@ -33,6 +33,8 @@ func (c *Confirmations) changeAccount(ctx context.Context, session httpx.Session
 			account, event, err = createConfirmedAccount(ctx, q, op, hash, defaultQuota)
 		case ActionUpdateUser:
 			account, event, err = updateConfirmedAccount(ctx, q, op)
+		case ActionDeleteUser:
+			event, err = admitAccountDeletion(ctx, q, op)
 		case ActionResetPassword:
 			err = users.NewPostgresStore(q).ResetPasswordByID(ctx, op.TargetID(), hash)
 		case ActionRevokeSessions:
@@ -48,6 +50,15 @@ func (c *Confirmations) changeAccount(ctx context.Context, session httpx.Session
 		return event, err
 	})
 	if err != nil {
+		var unknown *CommitOutcomeUnknown
+		if op.Action() == ActionDeleteUser && errors.As(err, &unknown) {
+			// Resolve on a new primary transaction after the administrative lock.
+			resolve, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if c.admin.confirmDeletion(resolve, op.TargetID(), unknown.OperationID) {
+				return account, nil
+			}
+		}
 		return accountView{}, err
 	}
 	return account, nil
@@ -75,7 +86,7 @@ func createConfirmedAccount(ctx context.Context, q database.Querier, op Operatio
 		return accountView{}, AuditEvent{}, err
 	}
 	account := accountView{
-		ID: u.ID, Email: u.Email, Role: u.Role, QuotaBytes: quotaJSON(u.QuotaBytes),
+		ID: u.ID, Email: &u.Email, Role: u.Role, QuotaBytes: quotaJSON(u.QuotaBytes),
 		CreatedAt: u.CreatedAt, PasswordChangeRequired: u.PasswordChangeRequired,
 	}
 	event := AuditEvent{NewEmail: &u.Email, NewRole: &u.Role, NewQuota: &u.QuotaBytes}
@@ -91,10 +102,11 @@ func updateConfirmedAccount(ctx context.Context, q database.Querier, op Operatio
 	after := before
 	v := op.Values()
 	if v.Email.Present {
-		after.Email, err = users.NormalizeEmail(v.Email.Value)
+		email, err := users.NormalizeEmail(v.Email.Value)
 		if err != nil {
 			return accountView{}, AuditEvent{}, err
 		}
+		after.Email = &email
 	}
 	if v.Role.Present {
 		after.Role = v.Role.Value
@@ -105,8 +117,8 @@ func updateConfirmedAccount(ctx context.Context, q database.Querier, op Operatio
 		blocked = v.Blocked.Value
 	}
 	var event AuditEvent
-	if before.Email != after.Email {
-		event.OldEmail, event.NewEmail = &before.Email, &after.Email
+	if *before.Email != *after.Email {
+		event.OldEmail, event.NewEmail = before.Email, after.Email
 	}
 	if before.Role != after.Role {
 		event.OldRole, event.NewRole = &before.Role, &after.Role

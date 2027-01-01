@@ -39,6 +39,10 @@ KIT_FILES = (
     "docs/RELEASE_VERIFICATION.md",
     "docs/LIGHTWEIGHT.md",
     "docs/DOCKER_DEPLOYMENT.md",
+    "VERSION",
+    "docs/ADVANCED_SEARCH.md",
+    "docs/FILE_VERSIONS.md",
+    "docs/API_KEYS.md",
     "docs/UPGRADE.md",
     "docs/RC3_DESIGN.md",
     "docs/RC3_ACCEPTANCE.md",
@@ -108,6 +112,8 @@ def installation(version, repository, revision, output):
                 data = source.read_bytes()
                 if name == COMPOSE:
                     data = compose
+                elif name == "VERSION":
+                    data = (version + "\n").encode()
                 elif name.endswith(".env.example"):
                     data = data.replace(b"APP_IMAGE=\n", f"APP_IMAGE=gocloudengine:{version}\n".encode())
                     data = data.replace(b"VERSION=\n", f"VERSION={version}\n".encode())

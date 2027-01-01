@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/apikey"
 	"github.com/yaretsuo/gocloudengine/internal/apperr"
 )
 
@@ -35,6 +36,10 @@ func SessionFrom(ctx context.Context) (SessionIdentity, bool) {
 func RequireAuth(verifier AccessVerifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := apikey.From(r.Context()); ok {
+				next.ServeHTTP(w, r)
+				return
+			}
 			raw := bearerToken(r)
 			if raw == "" {
 				w.Header().Set("WWW-Authenticate", "Bearer")
@@ -84,4 +89,17 @@ func bearerToken(r *http.Request) string {
 		return ""
 	}
 	return parts[1]
+}
+
+// MediaCookieName identifies the browser binding for native playback.
+const MediaCookieName = "gce_media"
+
+// SetMediaBinding limits the browser credential to native playback requests.
+// A new sign-in removes any previous account's binding, even if logout failed.
+func SetMediaBinding(w http.ResponseWriter, r *http.Request, value string, seconds int, secure bool) {
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows TLS ingress and request scheme to support local HTTP.
+		Name: MediaCookieName, Value: value, HttpOnly: true,
+		Secure: secure || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		Path:   "/api/v1/media/", SameSite: http.SameSiteStrictMode, MaxAge: seconds,
+	})
 }

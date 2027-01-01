@@ -38,20 +38,20 @@ type TrashItem struct {
 }
 
 // Trash returns one page of deleted objects with their retention status.
-func (s *Service) Trash(ctx context.Context, owner uuid.UUID, limit int, cursor string) (objectPage[TrashItem], error) {
+func (s *Service) Trash(ctx context.Context, owner uuid.UUID, limit int, cursor string) (ObjectPage[TrashItem], error) {
 	limit, err := catalogLimit(limit)
 	if err != nil {
-		return objectPage[TrashItem]{}, err
+		return ObjectPage[TrashItem]{}, err
 	}
 	after, err := decodeObjectCursor(cursor)
 	if err != nil {
-		return objectPage[TrashItem]{}, err
+		return ObjectPage[TrashItem]{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, catalogReadTimeout)
 	defer cancel()
 	items, err := s.repo.ListTrash(ctx, owner, after, limit+1)
 	if err != nil {
-		return objectPage[TrashItem]{}, err
+		return ObjectPage[TrashItem]{}, err
 	}
 	now := s.now()
 	for i := range items {
@@ -59,7 +59,7 @@ func (s *Service) Trash(ctx context.Context, owner uuid.UUID, limit int, cursor 
 		item.ExpiresAt = item.DeletedAt.Add(s.trashRetention)
 		item.Restorable = item.Restorable && now.Before(item.ExpiresAt)
 	}
-	page := objectPage[TrashItem]{Items: items}
+	page := ObjectPage[TrashItem]{Items: items}
 	if len(items) > limit {
 		last := items[limit-1]
 		page.Items, page.NextCursor = items[:limit], (objectCursor{last.DeletedAt, last.ID, last.Kind}).encode()
@@ -74,7 +74,8 @@ type TrashRestore struct {
 	DestinationID    *uuid.UUID
 }
 
-type trashRecord struct {
+// TrashRecord holds the metadata needed to restore a deleted object.
+type TrashRecord struct {
 	parent, root *uuid.UUID
 	deletedAt    time.Time
 	purging      bool
@@ -207,7 +208,7 @@ func (r *PostgresRepository) ListTrash(ctx context.Context, owner uuid.UUID, aft
 }
 
 // TrashRecord reads the tombstone and its durable purge state under the owner lock.
-func (r *PostgresRepository) TrashRecord(ctx context.Context, owner, id uuid.UUID, kind string) (trashRecord, error) {
+func (r *PostgresRepository) TrashRecord(ctx context.Context, owner, id uuid.UUID, kind string) (TrashRecord, error) {
 	source := "files t"
 	parent, blob := "t.folder_id", "t.storage_key,t.size"
 	if kind == "folder" {
@@ -218,10 +219,10 @@ func (r *PostgresRepository) TrashRecord(ctx context.Context, owner, id uuid.UUI
 	    FROM ` + source + `
 	    LEFT JOIN folders root ON root.id=t.trash_root_id AND root.owner_id=t.owner_id AND root.deleted_at IS NOT NULL
 	    WHERE t.owner_id=$1 AND t.id=$2 AND t.deleted_at IS NOT NULL`
-	var item trashRecord
+	var item TrashRecord
 	err := r.db.QueryRowContext(ctx, query, owner, id).Scan(&item.parent, &item.root, &item.deletedAt, &item.name, &item.key, &item.size, &item.purging)
 	if errors.Is(err, sql.ErrNoRows) {
-		return trashRecord{}, apperr.NotFound("trash item not found")
+		return TrashRecord{}, apperr.NotFound("trash item not found")
 	}
 	return item, err
 }

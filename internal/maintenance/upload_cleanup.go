@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yaretsuo/gocloudengine/internal/files"
 	"github.com/yaretsuo/gocloudengine/internal/storage"
 )
 
@@ -47,4 +48,22 @@ func (c *UploadCleanup) Cleanup(ctx context.Context, ownerID, operationID uuid.U
 		return err
 	}
 	return c.blobs.DeleteUpload(ctx, id)
+}
+
+// A deleting account needs a fresh proof of absence after successful cleanup.
+// This also catches unknown staging entries that ordinary cleanup preserves.
+func deleteConfirmedUpload(ctx context.Context, blobs UploadCleanupStorage, ticket files.CleanupTicket) error {
+	if err := blobs.DeleteUpload(ctx, ticket.Identity); err != nil {
+		return err
+	}
+	if ticket.AccountDeletion {
+		verifier, ok := blobs.(interface {
+			VerifyAccountUploadCleanup(context.Context, storage.UploadIdentity) error
+		})
+		if !ok {
+			return fmt.Errorf("account cleanup verification unavailable")
+		}
+		return verifier.VerifyAccountUploadCleanup(ctx, ticket.Identity)
+	}
+	return nil
 }
