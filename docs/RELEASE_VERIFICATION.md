@@ -18,10 +18,12 @@ entitlement is required by this workflow.
 Use this checklist for owner review. Record approvals and completed runs in
 the release record. Local acceptance alone cannot authorize publication.
 
-- [ ] **PENDING** Run the exact unsigned local candidate on a dedicated Debian 13
-  amd64 VM with 1 GiB RAM, one vCPU and no swap. Record image identities,
-  confirmed upload resume, version history and quota across paired restore,
-  planned restarts, OOM events and memory samples. Retain the report and SHA.
+- [x] Local acceptance passed on 2026-12-31. The unsigned candidate at
+  `38602c9887f11ff794cc130091c367bed47a5610` passed 10/10 checks.
+  Retain the V1.2-O report, image identities and checksums with the release record.
+- [x] Direct migration from the RC5 release binary passed on PostgreSQL 16.16
+  and separately on 17.11. The P.2 test checked schema 18 → 23, a second
+  migration run, prior data, versions, file hashes, partial upload and fsck.
 - [ ] Review the [notes](RELEASE_NOTES.md#v120), [upgrade](UPGRADE.md) and
   changes since acceptance. Integrate through the reviewed PR and approve
   the resulting full `main` SHA containing these docs. Confirm PR checks
@@ -35,15 +37,12 @@ the release record. Local acceptance alone cannot authorize publication.
 - [ ] Explicitly approve promotion and release. Independently download and
   verify the published assets, tags and online Compose. Run Published Smoke.
 
-Historical v1.1.0 baseline only. The F.2.2 report records 811 samples, zero sampling errors and 950.601 s
-elapsed. The Debian 13 VM ran Docker Engine 29.10.2 and Compose 5.8.1.
-On 1 vCPU with about 900 MiB visible and no swap, VM usage peaked
-at 600.9 MiB, minimum MemAvailable was 299.3 MiB and sampled aggregate cgroup
-usage peaked at 387.5 MiB. CPU reached 100%. The restore job and restored app
-each reached 352 MiB. The three recorded restarts were planned. No OOM,
-unexpected exit or automatic restart was observed. Final inspection data
-was missing for individual `secrets-init`, `backup` and `restore` containers.
-The local offline image identities do not establish published manifest
+The dedicated Debian 13.8 amd64 VM had 1 GiB RAM, 1 vCPU and no swap.
+The 929.912 s run covered upload resume, version history and quota across
+paired restore. It recorded 797 samples without sampling errors, three planned
+restarts, no OOM events and no unplanned restarts. VM memory peaked at
+615.55 MiB with 284.62 MiB minimum available. App memory peaked at 352.05 MiB
+against a 352 MiB limit. Local image identities do not establish registry
 digests or a signed producer identity.
 
 For operators, start at [preflight](#owner-preflight). For installation,
@@ -72,6 +71,60 @@ The original v1.0.0 tag remains at its original commit. Its tagged workflow
 failed at archive verification and no GitHub Release was published for it.
 Use the new v1.2.0 tag only after the approved build-only archive gate passes
 on the exact new release commit.
+
+## Actions storage plan for v1.2.0
+
+Use one PR from `feat/v1.2.0` to `main`. Its history includes the v1.1.0
+changes. Skip the intermediate release. Run the seven workflows in order,
+waiting for each result. Both release builds include reusable CI.
+
+| Runs | Work | Large artifacts retained at the peak |
+| --- | --- | --- |
+| 1–2 | PR CI, then push CI on the approved integration commit | None |
+| 3–4 | Manual audit and OIDC smoke on that same commit | None |
+| 5 | Build-only dispatch and local archive verification | Dispatch diagnostics |
+| 6 | Approved tag push, producer, signing and signature verification | Payload, tag diagnostics and signed build |
+| 7 | After staging, dispatch the tag finalizer with the exact signed artifact ID | Payload, signed build and final delivery |
+
+Plan in decimal MB. The local candidate compressed to about 158 MB using
+DEFLATE level 6. Diagnostics also contain logs and security results. Three
+large uploads need roughly 474 MB plus diagnostics overhead, CI artifacts and
+other account usage. Without cleanup five copies would need about 790 MB.
+These are estimates. Before dispatch and again before tagging and finalizing,
+check account storage and inventory all pages of live artifacts by
+`size_in_bytes`. Include other repositories and any concurrent uploads.
+[GitHub storage accounting](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+can lag by 6–12 hours. Deletion does not reverse accrued usage.
+
+1. After verifying the build-only archives, save the dispatch diagnostics
+   locally. With owner authorization remove only that
+   `release-diagnostics-RUN-ATTEMPT` by artifact ID. Wait for capacity to
+   recover **before tagging**. Use its actual ZIP size to budget three large
+   uploads plus the tag run's CI and a margin for variation. Signing starts
+   automatically, so budget for all three at once.
+2. Keep the tag diagnostics until the entire producer run, including
+   `verify-signatures`, succeeds and the signed build is independently verified.
+   Archive the tag diagnostics and, with authorization, remove only that
+   diagnostics ID. Recheck capacity before finalization. Budget the current
+   total including payload and signed build plus one more signed-size ZIP
+   with room for OCI proofs. Stop if either projected peak lacks headroom
+   under 500 MB. Wait for expiry or arrange additional capacity.
+3. Preserve `release-payload-*` and `release-signed-*` on GitHub through
+   publication and post-publication verification. The finalizer downloads
+   the signed artifact. Publication rechecks both artifact IDs and digests
+   against GitHub. Keep `release-final-*` through independent download,
+   published verification and Published Smoke. Archive all three and retain
+   the run records, approvals and audit evidence. Let normal retention apply
+   after successful verification. Finish before any required artifact expires.
+
+For each archive, record repository, SHA, event, run ID, attempt, artifact
+name, ID, size and digest. Download the original ZIP and metadata via the
+[artifact API](https://docs.github.com/en/rest/actions/artifacts) into protected
+storage outside the checkout. Verify ZIP SHA-256 against the API digest,
+test ZIP integrity and verify the extracted contents. Retain the metadata
+and hashes with the archive. A directory extracted by `gh run download`
+alone cannot reproduce the ZIP digest. Recheck the exact ID before removal.
+Never delete a workflow run, use a bulk purge or retry a tag to reclaim space.
 
 ## Owner preflight
 
@@ -109,7 +162,8 @@ check_main() {
   test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$approved_sha"
 }
 check_main
-git diff --stat "${accepted_sha:?set the full v1.2.0 VM-tested commit}" "$approved_sha"
+accepted_sha=38602c9887f11ff794cc130091c367bed47a5610
+git diff --stat "$accepted_sha" "$approved_sha"
 gh pr checks "${pr_number:?set the reviewed PR number}" --repo "$repo"
 gh run list -R "$repo" -w ci.yml -e push -b main -c "$approved_sha"
 ```
@@ -214,7 +268,8 @@ reproducibility, both image inventories, SBOMs, production
 restore, lightweight, offline Compose and token-only setup evidence. Require
 runtime, test and deployment DB vulnerability gates, export/checksums and
 `Verify exported release archives`. The dispatch skips Stable payload upload
-and signing. Never promote diagnostics or the F.2.2 images.
+and signing. Never promote diagnostics or local acceptance images.
+Complete the [dispatch cleanup](#actions-storage-plan-for-v120) before tagging.
 
 ### Owner-approved tag and producer
 
@@ -344,6 +399,7 @@ python3 "$trusted_source/scripts/ci/release_trust.py" stage \
 ```
 
 Record the three actual staging manifest digests printed by the command.
+Confirm [tag diagnostics cleanup and finalizer capacity](#actions-storage-plan-for-v120).
 With the owner's approval, run the manual workflow **Release OCI verification**
 on the exact approved Stable tag. It requires the signed artifact ID from the
 successful tag workflow and the three expected staging digests.

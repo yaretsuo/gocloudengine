@@ -2,6 +2,9 @@
 
 ## v1.2.0
 
+- [Upgrade directly from RC5](docs/UPGRADE.md#обновление-до-v120) on PostgreSQL 16.16. The v1.2.0 migration applies schemas 19–23 in order. Set `GCE_PORT=8080` before switching Compose to keep the RC5 default.
+- Includes the standalone setup and account management changes listed under v1.1.0 below.
+
 - Preview images in a fullscreen gallery, navigate and search PDFs, play supported media and inspect bounded text. Validate image formats and dimensions before decoding and cache thumbnails.
 - Manage transfers and resume interrupted uploads from confirmed offsets.
 - Filter and sort files with advanced search. Schema 20 records modification dates.
@@ -13,12 +16,14 @@
 
 ## v1.1.0
 
+Development milestone only. No standalone release was published.
+
 - Install from a verified standalone Compose file with two long-lived services, App and PostgreSQL. The release page includes the digest-pinned online configuration. The signed kit retains version tags for offline loading.
 - Publish one web port on `127.0.0.1:18473` by default. Set `GCE_PORT=8080` before upgrading to retain the old binding.
 - Require a one-time token for first administrator setup. Run `docker compose exec app /app setup-token` after startup for the configured Setup URL and token. The separate token service and experimental bootstrap gateway are gone.
 - Simplify quota selection and temporary password generation. Administrators can permanently delete another account with password and TOTP confirmation. Cleanup resumes after restart or paired restore.
 - Coordinate upload and copy writes with cleanup using storage locks and a fresh check of the pending operation. Preserve the upload journal and cleanup confirmations.
-- Migrate clean schema 18 to 19 on PostgreSQL 16.16. Verify a paired backup with the source tools first. Restore it on fresh volumes for rollback. See the [v1.0.0 upgrade caveat](docs/UPGRADE.md).
+- Schema 19 adds account deletion and upload cleanup tracking. It runs as part of the direct upgrade to v1.2.0.
 - [Release notes](docs/RELEASE_NOTES.md#v110) · [Deployment](docs/DOCKER_DEPLOYMENT.md) · [Release verification](docs/RELEASE_VERIFICATION.md).
 
 ## v1.0.1

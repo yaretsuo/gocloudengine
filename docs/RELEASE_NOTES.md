@@ -2,22 +2,35 @@
 
 ## v1.2.0
 
-### Compatibility and recovery
+### Upgrade from v1.0.0-rc.5
 
-| Source | Procedure on PostgreSQL 16.16 |
-| --- | --- |
-| New standalone installation | Bootstrap a clean schema 23 with the matching App and DB images. |
-| v1.1.0, clean 19 | Stop writers, back up with v1.1.0, migrate through 20, 21 and 22 to 23 and reapply grants. |
-| Intermediate build, clean 20, 21 or 22 | Back up with its own tools, migrate to 23 and reapply grants. |
-| v1.0.x, clean 18 | Complete the documented upgrade to 19 first. |
-| v1.2.0 OCI archive | Restore clean 23 into empty volumes. Restore older pairs with their matching tools before upgrading. |
+**Upgrade directly from RC5 to v1.2.0 on PostgreSQL 16.16.** v1.1.0 was
+never published. Its changes ship here, including one-time setup for new
+installations, quota controls and permanent account deletion by an administrator.
+Existing installations skip setup. The setup-token command in the installation
+instructions is for new deployments only.
 
-Never mix writer versions. Roll back from the original pair. Keep the same project,
-secrets and public origin. See [upgrade checks](UPGRADE.md).
+1. Close ingress and stop all writers and maintenance jobs. Confirm
+   `version=18 dirty=false`. Back up the database and storage together,
+   including upload staging. Test recovery on fresh volumes with RC5 tools.
+2. Keep the project name, volumes, secrets and public origin. **Set
+   `GCE_PORT=8080` in the project `.env` before starting the new Compose file**
+   to retain the RC5 default. Keep any custom port. The new default is 18473.
+3. Switch Compose and both images together. The v1.2.0 migrator applies
+   19 → 20 → 21 → 22 → 23 in one run. Allow space for indexes and WAL.
+   Verify grants, `version=23 dirty=false`, readiness, sign-in, file hashes,
+   Trash, versions, quota, links and upload resume before reopening access.
+4. For rollback, restore the original pair with RC5 tools on fresh volumes.
+   Never run RC5 against schema 23 or use a down migration.
+
+New installations start on schema 23. Clean intermediate builds on 19–22
+can migrate directly to 23 after the same precautions. The v1.2.0 OCI restore
+tool accepts only clean schema 23. Restore older archives with their matching
+tools before upgrading. See [upgrade and rollback](https://github.com/yaretsuo/gocloudengine/blob/v1.2.0/docs/UPGRADE.md).
 
 ### Changes and limits
 
-[Personal API keys](API_KEYS.md) are available in Settings. Both restore tools invalidate all restored keys and cancel their unfinished uploads. Issue replacement keys after recovery.
+[Personal API keys](https://github.com/yaretsuo/gocloudengine/blob/v1.2.0/docs/API_KEYS.md) are available in Settings. Both restore tools invalidate all restored keys and cancel their unfinished uploads. Issue replacement keys after recovery.
 
 The fullscreen viewer supports image galleries, PDF navigation and search,
 native media and bounded text. Codec support depends on the browser. Large PDFs
@@ -25,20 +38,25 @@ can generate repeated thumbnail requests. Cached metadata can still be revalidat
 After reload, reselect the original file. Resume checks the confirmed
 prefix with SHA-256 before sending the remaining bytes. ZIP downloads restart with a new ticket.
 
-[Search](ADVANCED_SEARCH.md) sees current files and can change between pages.
+[Search](https://github.com/yaretsuo/gocloudengine/blob/v1.2.0/docs/ADVANCED_SEARCH.md) sees current files and can change between pages.
 Existing files start with one version. For a matching file in the same folder,
 choose Keep both, Replace or Cancel. Keep both adds a numeric suffix.
 Explicit replacement and restore invalidate shares. Up to ten previous versions
 remain available for 30 days each, including time in Trash. Budget quota for
-history, pending uploads and delayed cleanup. [Version rules](FILE_VERSIONS.md)
+history, pending uploads and delayed cleanup. [Version rules](https://github.com/yaretsuo/gocloudengine/blob/v1.2.0/docs/FILE_VERSIONS.md)
 
-The minimum-profile test uses 1 GiB RAM, 1 vCPU and no swap. Use the report
-for the exact candidate revision to check its result and measured headroom.
-Allow 2 GiB for headroom. The v1.1.0 measurements below apply only to that build.
+### Local acceptance
+
+The unsigned candidate `38602c9` passed 10/10 standalone checks on Debian
+13.8 with 1 GiB RAM, 1 vCPU and no swap. There were no OOM events or
+unplanned restarts. App memory peaked at 352.05 MiB against a 352 MiB limit.
+Allow 2 GiB RAM for headroom. A separate direct migration test verified RC5
+data, file hashes and a partially uploaded file across a second migration run.
 
 ## v1.1.0
 
-**GoCloudEngine 1.1.0 Stable**
+**Unpublished development milestone.** These notes describe the local
+candidate. Use [v1.2.0](#v120) for installation and upgrades from RC5.
 
 One verified Compose file starts a private file cloud on a single Linux amd64
 host. Only the app and PostgreSQL stay running. One-shot jobs generate persistent
@@ -85,25 +103,10 @@ Keep the token out of URLs and logs. Existing installations skip setup.
 - Uploads and copies recheck pending operations under a storage lock so
   cleanup can safely coordinate with writers.
 
-### Upgrading from schema 18
+### Schema 19
 
-The default published port changes from 8080 to 18473. To keep the old port,
-set `GCE_PORT=8080` before starting the new Compose file. Otherwise update
-proxy upstreams, SSH forwarding and any explicit local URL. Keep the public
-HTTPS origin if unchanged. The container still listens on 8080.
-
-The original v1.0.0 tag had a failed release build and no published GitHub
-Release. For a known deployment of that source or v1.0.1, follow
-`docs/UPGRADE.md`. Keep PostgreSQL at 16.16. Close ingress, stop writers
-and maintenance, confirm clean schema 18 and verify a paired database and
-storage backup with the original tools. Preserve the project, volumes and
-secrets. Deploy both new images together and check migration, grants,
-clean schema 19, readiness, login, file hashes and resumable uploads.
-
-Never run the old app against schema 19. Once deletion starts, migration
-downgrade is blocked. Roll back by restoring the pre-upgrade pair with the
-original tools on fresh volumes. Reconcile later changes, including deletions,
-before reopening access.
+Account deletion and upload cleanup tracking are included in the v1.2.0
+migration. No intermediate images are required.
 
 ### System acceptance and sizing
 

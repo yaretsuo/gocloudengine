@@ -77,8 +77,11 @@ including in Trash. [Retention, recovery and API](docs/FILE_VERSIONS.md)
 
 For v1.2.0 use Linux amd64, rootful Docker Engine 29.7+ with cgroup v2,
 Docker Compose 2.34+, at least 1 GiB RAM and 1 vCPU. Allow local disk space
-for files, staging, PostgreSQL and backups. For existing data, follow the
-[upgrade procedure](docs/UPGRADE.md) first.
+for files, staging, PostgreSQL and backups.
+
+**Existing RC5 installation?** Follow the [direct upgrade procedure](docs/UPGRADE.md)
+before starting v1.2.0. Set `GCE_PORT=8080` to keep the RC5 default port.
+The steps below are for new installations.
 
 [Verify the signed release and OCI mapping](docs/RELEASE_VERIFICATION.md#online-installation-compose)
 before installation. In a new `gocloudengine` directory, save the verifier's
@@ -121,10 +124,11 @@ persistent secrets and prepares PostgreSQL 16.16 with clean schema 23.
 [Online and offline installation](docs/DOCKER_DEPLOYMENT.md#установка) ·
 [Backup and restore](docs/DOCKER_DEPLOYMENT.md#backup-и-restore)
 
-The minimum test profile is 1 GiB RAM, 1 vCPU and no swap on Debian. Check
-the acceptance report for the exact revision and measured workload. Allow 2 GiB RAM for
-more headroom and measure public TLS proxy overhead and sustained loads
-separately. [Release notes and sizing](docs/RELEASE_NOTES.md#v120)
+The local v1.2.0 candidate (`38602c9`) passed all 10 standalone checks on
+Debian 13.8 with 1 GiB RAM, 1 vCPU and no swap. App memory peaked at
+352.05 MiB against a 352 MiB limit. Allow 2 GiB RAM for headroom and measure
+public TLS proxy overhead and sustained loads separately.
+[Release notes and sizing](docs/RELEASE_NOTES.md#v120)
 
 Production Compose with HAProxy and the two-container lightweight profile are
 also available. [Production installation](docs/INSTALL.md) · [Lightweight](docs/LIGHTWEIGHT.md)
@@ -192,7 +196,7 @@ Before enabling them, follow [A02 rollout and recovery](docs/A02_STAGE7.md), mea
 storage/ingress budgets, and configure `UPLOAD_JOURNAL_MAX_BYTES`. Reads remain available;
 there is no fallback to the old uploader. Existing installations must stop all old writers
 and maintenance binaries before migration and activation. v1.2.0 requires clean schema 23
-on the primary. Released v1.1.0 requires schema 19. [Upgrade and rollback](docs/UPGRADE.md)
+on the primary. RC5 can upgrade directly from clean schema 18. [Upgrade and rollback](docs/UPGRADE.md)
 
 ### 2. Start the stack
 
@@ -523,10 +527,18 @@ python3 scripts/backup.py verify backups/NEW_EMPTY_DIRECTORY
 python3 scripts/backup.py --env-file .env.recovery restore backups/NEW_EMPTY_DIRECTORY
 ```
 
-Keep PostgreSQL 16.16 and upgrade clean schema 19, 20, 21 or 22 to 23. From v1.0.x,
-complete the upgrade to 19 first. Stop writers and maintenance, verify a paired
-backup with the original tools and check migrations and grants before reopening
-access. For rollback, restore the original pair on fresh volumes. Do not run older writers on schema 23.
+**[Upgrade RC5 directly to v1.2.0](docs/UPGRADE.md#обновление-до-v120).**
+Keep PostgreSQL 16.16. Stop ingress, writers and maintenance. Confirm clean
+schema 18 and test a paired database and storage backup using RC5 tools.
+Keep the project, volumes, secrets and public origin. To retain the RC5 default
+port, set `GCE_PORT=8080` in the project `.env` before starting the new Compose
+file. New installations default to 18473.
+
+Deploy the matching v1.2.0 images together. One migration run applies 19–23.
+There was no v1.1.0 release. Clean intermediate schemas 19–22 can also
+upgrade to 23. Verify grants, `version=23 dirty=false`, readiness and data
+before reopening access. To roll back, restore the original pair on fresh
+volumes with the original tools. Never run older writers on schema 23.
 
 RC4 → RC5 upgrades schema 17 to 18 on PostgreSQL 16.16. Stop writers and maintenance and verify a
 paired database and storage backup before updating. Restore RC4 archives with
